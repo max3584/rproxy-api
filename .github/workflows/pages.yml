@@ -31,7 +31,7 @@ jobs:
     # master のものだけ（ほかのブランチからの workflow_dispatch で見ていない JS を載せない）
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
-    container: alpine:3.24
+    container: alpine:3.25
     steps:
       - name: packages
         run: |

@@ -60,7 +60,7 @@ jobs:
     name: load (${{ matrix.variant }})
     runs-on: ubuntu-latest
     container:
-      image: alpine:3.24
+      image: alpine:3.25
       # network namespaces, veth and tc netem (the host's kernel); /lib/modules to load sch_netem
       options: --privileged -v /lib/modules:/lib/modules:ro
     timeout-minutes: 340
