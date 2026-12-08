@@ -919,6 +919,12 @@ async fn issues_certificates_from_pebble() {
 	let bad = unix_post(&socket, "/acme/revoke", r#"{"resolver": "dns", "domains": ["wild.example.test"], "reason": "nope"}"#).await;
 	assert!(bad.starts_with("HTTP/1.1 400"), "{bad}");
 	let before = served_cert(p_dns, "x.wild.example.test", &[]).await.unwrap().0;
+	// the issued key is P-256 (what DTLS rules can serve), whatever rcgen's default is
+	let (_, issued) = x509_parser::parse_x509_certificate(&before).unwrap();
+	let spki = issued.public_key();
+	assert_eq!(spki.algorithm.algorithm, x509_parser::oid_registry::OID_KEY_TYPE_EC_PUBLIC_KEY, "an EC key");
+	let curve = spki.algorithm.parameters.as_ref().and_then(|p| p.as_oid().ok());
+	assert_eq!(curve, Some(x509_parser::oid_registry::OID_EC_P256), "P-256");
 	let r = unix_post(&socket, "/acme/revoke", body).await;
 	assert!(r.starts_with("HTTP/1.1 200"), "{r}");
 	// the log is written by a background thread: wait for the lines
