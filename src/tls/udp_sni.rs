@@ -695,7 +695,7 @@ pub(crate) mod tests {
 
 	/// The ClientHello (a handshake message, no record layer) that rustls sends for `name`.
 	pub(crate) fn tls_hello(name: &str, alpn: &[&str]) -> Vec<u8> {
-		let mut config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
+		let mut config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(crate::tls::crypto_provider()))
 			.with_safe_default_protocol_versions()
 			.unwrap()
 			.with_root_certificates(rustls::RootCertStore::empty())

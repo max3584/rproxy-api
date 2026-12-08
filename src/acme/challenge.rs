@@ -66,7 +66,7 @@ pub fn tls_alpn_config(hello: &rustls::server::ClientHello<'_>) -> Option<Arc<ru
 	}
 	let name = hello.server_name()?.to_ascii_lowercase();
 	let key = pending().read().ok()?.tls_alpn.get(&name).cloned()?;
-	let provider = Arc::new(rustls::crypto::ring::default_provider());
+	let provider = Arc::new(crate::tls::crypto_provider());
 	let mut config = rustls::ServerConfig::builder_with_provider(provider)
 		.with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
 		.ok()?

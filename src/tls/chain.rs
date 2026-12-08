@@ -170,7 +170,7 @@ pub fn order(certs: Vec<CertificateDer<'static>>, key_spki: Option<&[u8]>, now: 
 /// `order` with the public key of `key` (PEM-decoded private key). When ring
 /// cannot load the key, the leaf is the first certificate that is not a CA.
 pub fn order_for_key(certs: Vec<CertificateDer<'static>>, key: &PrivateKeyDer<'_>, now: i64) -> Result<Ordered, OrderError> {
-	let signing = rustls::crypto::ring::default_provider().key_provider.load_private_key(key.clone_key()).ok();
+	let signing = crate::tls::crypto_provider().key_provider.load_private_key(key.clone_key()).ok();
 	let spki = signing.as_ref().and_then(|s| s.public_key());
 	order(certs, spki.as_ref().map(|k| k.as_ref()), now)
 }

@@ -857,7 +857,7 @@ async fn run(opts: Options, perf: rproxy_api::config::performance::Effective, ha
 	let tls: Arc<OnceCell<RustlsConfig>> = Arc::default();
 	let tls_files = api_tls_files(&opts);
 	if let Some(files) = &tls_files {
-		let _ = rustls::crypto::ring::default_provider().install_default();
+		let _ = rproxy_api::tls::crypto_provider().install_default();
 		match files.rustls() {
 			Ok(config) => {
 				let _ = tls.set(config);

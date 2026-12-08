@@ -68,14 +68,14 @@ impl ServerCertVerifier for Capture {
 		Ok(HandshakeSignatureValid::assertion())
 	}
 	fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-		rustls::crypto::ring::default_provider().signature_verification_algorithms.supported_schemes()
+		rproxy_api::tls::crypto_provider().signature_verification_algorithms.supported_schemes()
 	}
 }
 
 /// The leaf certificate a TLS server on `port` sends for `name` (and the ALPN agreed).
 async fn served_cert(port: u16, name: &str, alpn: &[&str]) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
 	let capture = Arc::new(Capture::default());
-	let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+	let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(rproxy_api::tls::crypto_provider()))
 		.with_safe_default_protocol_versions()
 		.unwrap()
 		.dangerous()

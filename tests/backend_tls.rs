@@ -20,7 +20,7 @@ use common::*;
 /// An HTTPS backend answering the SNI it got and the client certificate's CN as JSON;
 /// with `client_ca`, it requires a client certificate from that CA.
 async fn https_backend(cert: &Issued, client_ca: Option<&Pki>) -> SocketAddr {
-	let provider = Arc::new(rustls::crypto::ring::default_provider());
+	let provider = Arc::new(rproxy_api::tls::crypto_provider());
 	let builder = rustls::ServerConfig::builder_with_provider(provider.clone()).with_safe_default_protocol_versions().unwrap();
 	let builder = match client_ca {
 		Some(ca) => builder.with_client_cert_verifier(WebPkiClientVerifier::builder_with_provider(Arc::new(ca.roots()), provider).build().unwrap()),

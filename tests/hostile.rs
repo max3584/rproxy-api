@@ -523,7 +523,7 @@ async fn echo_exchange<S: AsyncRead + AsyncWrite + Unpin + Send>(s: S, len: usiz
 
 /// A real ClientHello from rustls for `name`.
 fn real_hello(name: &str) -> Vec<u8> {
-	let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+	let config = rustls::ClientConfig::builder_with_provider(Arc::new(rproxy_api::tls::crypto_provider()))
 		.with_safe_default_protocol_versions()
 		.unwrap()
 		.with_root_certificates(rustls::RootCertStore::empty())
@@ -1337,7 +1337,7 @@ const ALPN: &[u8] = b"echo";
 
 /// A QUIC echo server: `tag` + what came on each stream.
 async fn quic_backend(issued: &Issued, tag: &'static str) -> SocketAddr {
-	let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+	let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(rproxy_api::tls::crypto_provider()))
 		.with_protocol_versions(&[&rustls::version::TLS13])
 		.unwrap()
 		.with_no_client_auth()
@@ -1365,7 +1365,7 @@ async fn quic_backend(issued: &Issued, tag: &'static str) -> SocketAddr {
 }
 
 fn quic_client(pki: &Pki) -> Result<quinn::Endpoint, String> {
-	let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+	let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(rproxy_api::tls::crypto_provider()))
 		.with_protocol_versions(&[&rustls::version::TLS13])
 		.unwrap()
 		.with_root_certificates(pki.roots())
