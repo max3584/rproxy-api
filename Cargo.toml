@@ -124,7 +124,7 @@ tokio-rustls = { version = "0.26.5", default-features = false, features = ["ring
 webpki-roots = "1.0.9"
 x509-parser = { version = "0.18.1", features = ["verify"] }
 async-trait = "0.1.92"
-if-addrs = "0.15"
+if-addrs = "0.16"
 serde-saphyr = { version = "2.0.0", default-features = false, features = ["deserialize"] }
 regex = "1.13.1"
 hyper = { version = "1.11.1", features = ["server", "client", "http1", "http2"] }
