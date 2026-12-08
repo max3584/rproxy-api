@@ -125,7 +125,7 @@ fn respond(status: StatusCode, body: &str) -> Outcome {
 
 fn redirect(location: &str, cookies: Vec<HeaderValue>) -> Outcome {
 	let mut headers = vec![];
-	if let Ok(v) = HeaderValue::from_str(location) {
+	if let Ok(v) = crate::l7::header_value(location) {
 		headers.push((header::LOCATION, v));
 	}
 	headers.extend(cookies.into_iter().map(|c| (header::SET_COOKIE, c)));
@@ -524,7 +524,7 @@ impl Oidc {
 		let secret = self.client_secret.get().ok_or("the client secret file cannot be read")?;
 		let mut headers = accept_json();
 		let basic = STANDARD.encode(format!("{}:{}", encode(&self.client_id), encode(&secret)));
-		headers.insert(header::AUTHORIZATION, HeaderValue::from_str(&format!("Basic {basic}")).map_err(|e| e.to_string())?);
+		headers.insert(header::AUTHORIZATION, crate::l7::header_value(&format!("Basic {basic}")).map_err(|e| e.to_string())?);
 		headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/x-www-form-urlencoded"));
 		// at most MAX_TOKEN_CALLS at once (#356): sign-ins and refreshes cannot pile up calls
 		let Ok(Ok(_permit)) = tokio::time::timeout(TOKEN_WAIT, self.token_calls.acquire()).await else {
@@ -665,7 +665,7 @@ impl Oidc {
 		}
 		strip_cookies(headers, &[&self.cookie, &self.state_cookie()]);
 		let mut set = |name: &'static str, v: &str| {
-			if let Ok(v) = HeaderValue::from_str(v) {
+			if let Ok(v) = crate::l7::header_value(v) {
 				headers.insert(HeaderName::from_static(name), v);
 			}
 		};
@@ -837,7 +837,7 @@ fn strip_cookies(headers: &mut HeaderMap, names: &[&str]) {
 		.collect();
 	headers.remove(header::COOKIE);
 	if !kept.is_empty() {
-		if let Ok(v) = HeaderValue::from_str(&kept.join("; ")) {
+		if let Ok(v) = crate::l7::header_value(&kept.join("; ")) {
 			headers.insert(header::COOKIE, v);
 		}
 	}
@@ -911,7 +911,7 @@ fn set_cookie(name: &str, value: &str, https: bool, max_age: Option<u64>) -> Opt
 	if let Some(a) = max_age {
 		c.push_str(&format!("; Max-Age={a}"));
 	}
-	HeaderValue::from_str(&c).ok()
+	crate::l7::header_value(&c).ok()
 }
 
 #[cfg(test)]

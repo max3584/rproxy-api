@@ -1304,7 +1304,7 @@ mod tests {
 		let mut r = Response::new(full(Bytes::from_static(body.as_bytes())));
 		*r.status_mut() = StatusCode::from_u16(status).unwrap();
 		for (k, v) in headers {
-			r.headers_mut().append(HeaderName::from_bytes(k.as_bytes()).unwrap(), HeaderValue::from_str(v).unwrap());
+			r.headers_mut().append(HeaderName::from_bytes(k.as_bytes()).unwrap(), crate::l7::header_value(v).unwrap());
 		}
 		r
 	}

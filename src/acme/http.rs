@@ -51,7 +51,7 @@ pub async fn send(tls: &tokio_rustls::TlsConnector, req: Request<Bytes>) -> Resu
 			.map_err(|e| e.to_string())?;
 		tokio::spawn(conn);
 		parts.uri = uri.path_and_query().map(|p| p.as_str()).unwrap_or("/").parse::<Uri>().map_err(|e| e.to_string())?;
-		parts.headers.insert(header::HOST, HeaderValue::from_str(authority.as_str()).map_err(|e| e.to_string())?);
+		parts.headers.insert(header::HOST, crate::l7::header_value(authority.as_str()).map_err(|e| e.to_string())?);
 		parts
 			.headers
 			.entry(header::USER_AGENT)

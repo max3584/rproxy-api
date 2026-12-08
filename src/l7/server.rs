@@ -537,9 +537,9 @@ fn xfcc(t: &TlsInfo) -> Option<HeaderValue> {
 	match t.client_subject.as_deref().filter(|_| t.client_verified) {
 		Some(subject) => {
 			let subject = subject.replace('\\', "\\\\").replace('"', "\\\"");
-			HeaderValue::from_str(&format!("Hash={hash};Subject=\"{subject}\"")).ok()
+			crate::l7::header_value(&format!("Hash={hash};Subject=\"{subject}\"")).ok()
 		}
-		None => HeaderValue::from_str(&format!("Hash={hash}")).ok(),
+		None => crate::l7::header_value(&format!("Hash={hash}")).ok(),
 	}
 }
 
@@ -556,7 +556,7 @@ impl Conn {
 			if trusted && headers.contains_key(&name) {
 				return;
 			}
-			if let Ok(v) = HeaderValue::from_str(value) {
+			if let Ok(v) = crate::l7::header_value(value) {
 				headers.insert(name, v);
 			}
 		};
@@ -566,10 +566,10 @@ impl Conn {
 			vec![]
 		};
 		let forwarded_for = chain.iter().map(String::as_str).chain([peer.to_string().as_str()]).collect::<Vec<_>>().join(", ");
-		if let Ok(v) = HeaderValue::from_str(&forwarded_for) {
+		if let Ok(v) = crate::l7::header_value(&forwarded_for) {
 			headers.insert(HeaderName::from_static("x-forwarded-for"), v);
 		}
-		if let Ok(v) = HeaderValue::from_str(&client_ip.to_string()) {
+		if let Ok(v) = crate::l7::header_value(&client_ip.to_string()) {
 			headers.insert(HeaderName::from_static("x-real-ip"), v);
 		}
 		set(headers, "x-forwarded-proto", if self.https { "https" } else { "http" });
@@ -798,7 +798,7 @@ fn oidc_response(outcome: oidc::Outcome) -> Response<Body> {
 /// RFC 9112 §3.2.2 says replaces the Host field), else the Host field.
 fn request_authority(uri: &Uri, headers: &HeaderMap) -> Option<HeaderValue> {
 	match uri.authority() {
-		Some(a) => HeaderValue::from_str(a.as_str()).ok(),
+		Some(a) => crate::l7::header_value(a.as_str()).ok(),
 		None => headers.get(header::HOST).cloned(),
 	}
 }
@@ -893,7 +893,7 @@ fn drop_connection_listed(headers: &mut HeaderMap) {
 	for name in &listed {
 		headers.remove(name);
 	}
-	match HeaderValue::from_str(&kept.join(", ")) {
+	match crate::l7::header_value(&kept.join(", ")) {
 		Ok(v) if !kept.is_empty() => {
 			headers.insert(header::CONNECTION, v);
 		}
@@ -946,7 +946,7 @@ fn upgrade_of(headers: &HeaderMap) -> Option<HeaderValue> {
 	if kept.len() == value.split(',').filter(|p| !p.trim().is_empty()).count() {
 		return headers.get(header::UPGRADE).cloned();
 	}
-	HeaderValue::from_str(&kept.join(", ")).ok()
+	crate::l7::header_value(&kept.join(", ")).ok()
 }
 
 enum Failure {
@@ -1152,7 +1152,7 @@ impl Conn {
 			accept_encoding: header_text(header::ACCEPT_ENCODING),
 			head: req.method() == hyper::Method::HEAD,
 			host: request_authority(req.uri(), req.headers())
-				.unwrap_or_else(|| HeaderValue::from_str(&host).unwrap_or(HeaderValue::from_static("localhost"))),
+				.unwrap_or_else(|| crate::l7::header_value(&host).unwrap_or(HeaderValue::from_static("localhost"))),
 			tickets: vec![],
 			caches: vec![],
 			cached: None,
@@ -1422,7 +1422,7 @@ impl Conn {
 		// tell HTTP/1.1 and HTTP/2 clients that HTTP/3 is answered on the same port
 		if !self.h3 && self.https && !resp.headers().contains_key(header::ALT_SVC) {
 			if let Some(port) = self.rt.h3.port() {
-				if let Ok(v) = HeaderValue::from_str(&format!("h3=\":{port}\"; ma=86400")) {
+				if let Ok(v) = crate::l7::header_value(&format!("h3=\":{port}\"; ma=86400")) {
 					resp.headers_mut().insert(header::ALT_SVC, v);
 				}
 			}
@@ -1446,7 +1446,7 @@ impl Conn {
 					}
 					if let Some(h) = &b.user_header {
 						st.parts.headers.remove(h);
-						if let Ok(v) = HeaderValue::from_str(&user) {
+						if let Ok(v) = crate::l7::header_value(&user) {
 							st.parts.headers.insert(h.clone(), v);
 						}
 					}
@@ -1647,7 +1647,7 @@ impl Conn {
 	async fn error_page(&self, router: &Router, service: &Arc<Service>, path: &str, host: &HeaderValue) -> Option<Response<Body>> {
 		let index = service.pick(None)?;
 		let server = &service.servers[index];
-		let host = if service.pass_host { host.clone() } else { HeaderValue::from_str(&server.authority).ok()? };
+		let host = if service.pass_host { host.clone() } else { crate::l7::header_value(&server.authority).ok()? };
 		let req = Request::get(format!("{}{path}", server.prefix)).header(header::HOST, host).body(empty_body()).ok()?;
 		match self.send(router, service, index, req, None).await {
 			Ok(resp) => {
@@ -1726,7 +1726,7 @@ impl Conn {
 		// the auth server sees the client certificate as rproxy did, never a client's claim (#238)
 		self.client_cert_headers(req.headers_mut());
 		// Envoy's HTTP ext_authz (client_request): the client's Host, and the length of what is sent
-		let host_value = if fa.client_request { HeaderValue::from_str(&authority) } else { HeaderValue::from_str(&server.authority) };
+		let host_value = if fa.client_request { crate::l7::header_value(&authority) } else { crate::l7::header_value(&server.authority) };
 		let Ok(host_value) = host_value else {
 			return AuthOutcome::Deny(error_response(StatusCode::BAD_REQUEST));
 		};
@@ -2098,7 +2098,7 @@ impl Conn {
 			let host_value = match (p.extensions.get::<HostOverride>().map(|h| h.0.clone()).or_else(|| host_override.clone()), &original_host, service.pass_host) {
 				(Some(h), _, _) => h,
 				(None, Some(h), true) => h.clone(),
-				_ => HeaderValue::from_str(&server.authority).unwrap_or(HeaderValue::from_static("localhost")),
+				_ => crate::l7::header_value(&server.authority).unwrap_or(HeaderValue::from_static("localhost")),
 			};
 			p.headers.insert(header::HOST, host_value);
 			if trailers {
@@ -2236,7 +2236,7 @@ impl Conn {
 		let Ok(uri) = format!("{}{pq}", server.prefix).parse::<Uri>() else { return };
 		let host = match (request_authority(&copy.uri, &copy.headers), service.pass_host) {
 			(Some(h), true) => h,
-			_ => HeaderValue::from_str(&server.authority).unwrap_or(HeaderValue::from_static("localhost")),
+			_ => crate::l7::header_value(&server.authority).unwrap_or(HeaderValue::from_static("localhost")),
 		};
 		let trailers = te_trailers(&copy.headers);
 		let original_host = request_authority(&copy.uri, &copy.headers);

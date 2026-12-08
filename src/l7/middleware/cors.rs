@@ -52,7 +52,7 @@ impl CorsFilterSpec {
 			}
 		}
 		for v in self.allow_origins.iter().chain(&self.allow_methods).chain(&self.allow_headers).chain(&self.expose_headers) {
-			if HeaderValue::from_str(v).is_err() || v.contains(',') {
+			if crate::l7::header_value(v).is_err() || v.contains(',') {
 				return bad(format!("{v:?} is not a valid header value"));
 			}
 		}
@@ -172,7 +172,7 @@ pub fn vary_origin(headers: &mut HeaderMap) {
 }
 
 fn insert(headers: &mut HeaderMap, name: header::HeaderName, v: &str) {
-	if let Ok(v) = HeaderValue::from_str(v) {
+	if let Ok(v) = crate::l7::header_value(v) {
 		headers.insert(name, v);
 	}
 }
@@ -203,7 +203,7 @@ mod tests {
 	}
 
 	fn hv(s: &str) -> HeaderValue {
-		HeaderValue::from_str(s).unwrap()
+		crate::l7::header_value(s).unwrap()
 	}
 
 	#[test]

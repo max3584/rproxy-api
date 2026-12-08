@@ -507,7 +507,7 @@ impl Service {
 	pub fn sticky_cookie(&self, server: &Server, https: bool) -> Option<HeaderValue> {
 		let name = self.sticky.as_deref()?;
 		let secure = if https { "; Secure" } else { "" };
-		HeaderValue::from_str(&format!("{name}={}; Path=/; HttpOnly; SameSite=Lax{secure}", server.id)).ok()
+		crate::l7::header_value(&format!("{name}={}; Path=/; HttpOnly; SameSite=Lax{secure}", server.id)).ok()
 	}
 }
 
@@ -938,7 +938,7 @@ mod tests {
 		let id = s.servers[1].id.clone();
 		assert_eq!(id.len(), 16);
 		let mut h = HeaderMap::new();
-		h.insert(header::COOKIE, HeaderValue::from_str(&format!("a=1; lb={id}; b=2")).unwrap());
+		h.insert(header::COOKIE, crate::l7::header_value(&format!("a=1; lb={id}; b=2")).unwrap());
 		assert_eq!(s.sticky_value(&h).as_deref(), Some(id.as_str()));
 		assert!((0..6).all(|_| s.pick(Some(&id)) == Some(1)));
 		s.servers[1].up.store(false, Ordering::Relaxed);

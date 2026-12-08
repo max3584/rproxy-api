@@ -75,7 +75,7 @@ async fn read_body(body: Body) -> Result<Bytes, ApiError> {
 
 /// The etag as an `ETag` header (a quoted string).
 fn etag_header(etag: &str) -> [(header::HeaderName, HeaderValue); 1] {
-	[(header::ETAG, HeaderValue::from_str(&format!("\"{etag}\"")).unwrap_or(HeaderValue::from_static("\"\"")))]
+	[(header::ETAG, crate::l7::header_value(&format!("\"{etag}\"")).unwrap_or(HeaderValue::from_static("\"\"")))]
 }
 
 fn if_match(headers: &HeaderMap) -> Result<Option<&str>, ApiError> {
