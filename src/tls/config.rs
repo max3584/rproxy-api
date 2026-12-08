@@ -565,7 +565,9 @@ fn load_chain(path: &str) -> Result<Vec<CertificateDer<'static>>, ApiError> {
 	Ok(certs)
 }
 
-/// Server (or client) certificate followed by its intermediates, checked for order.
+/// The certificates of `cert_file` and then `chain_file`, in any order and
+/// with duplicates removed; `KeyedCert::from_parts` puts them in serving order
+/// (`tls::chain::order`).
 fn load_full_chain(cert_file: &str, chain_file: Option<&str>) -> Result<Vec<CertificateDer<'static>>, ApiError> {
 	let mut chain = load_chain(cert_file)?;
 	if let Some(extra) = chain_file {
@@ -575,29 +577,7 @@ fn load_full_chain(cert_file: &str, chain_file: Option<&str>) -> Result<Vec<Cert
 			}
 		}
 	}
-	check_chain_order(&chain, chain_file.unwrap_or(cert_file))?;
 	Ok(chain)
-}
-
-/// Each certificate must be issued by the next one: leaf, intermediates, (root).
-pub(crate) fn check_chain_order(chain: &[CertificateDer<'_>], file: &str) -> Result<(), ApiError> {
-	let parsed: Vec<_> = chain
-		.iter()
-		.map(|c| x509_parser::parse_x509_certificate(c.as_ref()).map(|(_, x)| x))
-		.collect::<Result<_, _>>()
-		.map_err(|e| tls_error(format!("{file}: {e}")))?;
-	for (i, pair) in parsed.windows(2).enumerate() {
-		if pair[0].issuer().as_raw() != pair[1].subject().as_raw() {
-			return Err(tls_error(format!(
-				"{file}: certificate {} ({}) was not issued by certificate {} ({}); put the server certificate first, then intermediates from the one that issued it up towards the root",
-				i + 1,
-				pair[0].subject(),
-				i + 2,
-				pair[1].subject()
-			)));
-		}
-	}
-	Ok(())
 }
 
 fn load_key(path: &str) -> Result<PrivateKeyDer<'static>, ApiError> {
@@ -727,8 +707,12 @@ impl CertRole {
 /// A certificate with its key, loaded once and shared by every rule that
 /// names the same files (see `certstore`).
 pub struct KeyedCert {
-	/// The certificate followed by its intermediates.
+	/// The certificate followed by its intermediates, in serving order
+	/// (`tls::chain::order`: leaf, its issuer, …, the root when it was given).
 	pub chain: Vec<CertificateDer<'static>>,
+	/// Subjects of the certificates in the files that are not on the leaf's
+	/// path and were left out (for a warning).
+	pub dropped: Vec<String>,
 	pub key: PrivateKeyDer<'static>,
 	/// For serving TLS (tcp).
 	pub certified: Arc<CertifiedKey>,
@@ -751,11 +735,22 @@ impl KeyedCert {
 	pub fn load(cert_file: &str, chain_file: Option<&str>, key_file: &str) -> Result<KeyedCert, ApiError> {
 		let chain = load_full_chain(cert_file, chain_file)?;
 		let key = load_key(key_file)?;
-		Self::from_parts(chain, key, cert_file, key_file)
+		let keyed = Self::from_parts(chain, key, cert_file, key_file)?;
+		if !keyed.dropped.is_empty() {
+			tracing::warn!(
+				event = "cert.chain",
+				file = %chain_file.unwrap_or(cert_file),
+				dropped = %keyed.dropped.join("; "),
+				"certificates that are not on the path from the server certificate are left out of the chain"
+			);
+		}
+		Ok(keyed)
 	}
 
 	/// A certificate already in memory (the stand-in of an ACME certificate
-	/// that has not been issued yet); `cert_file` / `key_file` name it in messages.
+	/// that has not been issued yet, `PUT /certs`); `cert_file` / `key_file`
+	/// name it in messages. `chain` may be in any order: the certificate holding
+	/// the key comes first, then its issuers (`tls::chain::order`).
 	pub fn from_parts(
 		chain: Vec<CertificateDer<'static>>,
 		key: PrivateKeyDer<'static>,
@@ -769,6 +764,9 @@ impl KeyedCert {
 			.key_provider
 			.load_private_key(key.clone_key())
 			.map_err(|e| tls_error(format!("{key_file}: {e}")))?;
+		let spki = signing.public_key().map(|k| k.as_ref().to_vec());
+		let ordered = super::chain::order(chain, spki.as_deref()).map_err(|e| tls_error(format!("{cert_file}: {e}")))?;
+		let chain = ordered.chain;
 		let certified = CertifiedKey::new(chain.clone(), signing);
 		certified
 			.keys_match()
@@ -778,6 +776,7 @@ impl KeyedCert {
 			names: cert_names(&chain[0]),
 			not_after: earliest_expiry(&chain).unwrap_or(i64::MAX),
 			chain,
+			dropped: ordered.dropped,
 			key,
 			certified: Arc::new(certified),
 			dtls,

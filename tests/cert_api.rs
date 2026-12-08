@@ -143,6 +143,53 @@ async fn store_use_replace_and_delete() {
 }
 
 #[tokio::test]
+async fn a_chain_in_any_order_is_stored_leaf_first() {
+	let dir = store();
+	let h = harness().await;
+	let pki = Pki::tiers("certs-order", 2);
+	let leaf = pki.server("ord.pem", &["ord.test"]);
+	let (l, i2, i1) = (leaf.der(), leaf.intermediates[0].clone(), leaf.intermediates[1].clone());
+	let pem = |certs: &[&rustls::pki_types::CertificateDer<'_>]| -> String { certs.iter().copied().map(der_pem).collect() };
+	let stranger = Pki::new("certs-order-stranger");
+	let stranger_pem = fs::read_to_string(&stranger.ca_file).unwrap();
+	// intermediates first in `cert`, the leaf again and an unrelated CA in `chain`
+	let b = json!({"cert": pem(&[&i1, &l, &i2]), "chain": stranger_pem + &pem(&[&l]), "key": leaf.key.serialize_pem()});
+	let (status, view, etag) = put(&h, "ordered", &b).await;
+	assert_eq!(status, StatusCode::CREATED, "{view}");
+	assert_eq!(view["fingerprint_sha256"], json!(sha(l.as_ref())), "the leaf, not the first block");
+	assert_eq!(view["sans"], json!(["ord.test"]), "{view}");
+	assert_eq!(etag.as_deref(), Some(format!("\"{}\"", sha(l.as_ref())).as_str()));
+	let warnings = view["warnings"].to_string();
+	assert!(warnings.contains("left out of the chain") && warnings.contains("rproxy test CA"), "{view}");
+	// stored and served leaf → intermediate 2 → intermediate 1
+	let stored = fs::read(dir.join("ordered/current/tls.crt")).unwrap();
+	assert_eq!(stored, pem(&[&l, &i2, &i1]).into_bytes());
+	let port = free_port();
+	let (status, v) = h.post(tls_rule(port, tcp_backend("B:").await, "ordered")).await;
+	assert_eq!(status, StatusCode::CREATED, "{v}");
+	let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+	let s = pki.connector(None).connect("ord.test".try_into().unwrap(), tcp).await.unwrap();
+	assert_eq!(s.get_ref().1.peer_certificates().unwrap(), &[l.clone(), i2.clone(), i1.clone()][..]);
+	drop(s);
+	assert_eq!(h.delete(&format!("tcp/127.0.0.1/{port}")).await, StatusCode::NO_CONTENT);
+
+	// in order already: stored as sent
+	let b = json!({"cert": pem(&[&l]), "chain": pem(&[&i2, &i1]), "key": leaf.key.serialize_pem()});
+	let (status, view, _) = put(&h, "ordered2", &b).await;
+	assert_eq!(status, StatusCode::CREATED, "{view}");
+	assert!(view.get("warnings").is_none(), "{view}");
+	assert_eq!(fs::read(dir.join("ordered2/current/tls.crt")).unwrap(), pem(&[&l, &i2, &i1]).into_bytes());
+}
+
+/// PEM of one certificate as the store writes it (64-character lines).
+fn der_pem(c: &rustls::pki_types::CertificateDer<'_>) -> String {
+	use base64::Engine;
+	let b64 = base64::engine::general_purpose::STANDARD.encode(c.as_ref());
+	let lines: Vec<&str> = b64.as_bytes().chunks(64).map(|l| std::str::from_utf8(l).unwrap()).collect();
+	format!("-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n", lines.join("\n"))
+}
+
+#[tokio::test]
 async fn bad_certificates_and_names_are_refused() {
 	store();
 	let h = harness().await;

@@ -216,10 +216,22 @@ UDP のルールを `0.0.0.0` / `::` で待ち受けると、rproxy は受けた
 | `mode` | `passthrough`（既定。暗号化されたまま流す）、`sni`（ClientHello のサーバ名で転送先を選び、復号しない。tcp は TLS、udp は DTLS と QUIC（HTTP/3 など）。下の「UDP のサーバ名での振り分け」）、`terminate`（rproxy で復号する。tcp は TLS、udp は DTLS） |
 | `routes` | サーバ名ごとの転送先（`sni` と `terminate`）：`{"server_name" または "server_names", "remote_addr", "remote_port", "passthrough"?, "source_ip"?}`。範囲ルールでは、`remote_port` に範囲の長さを足して 65535 を超えないこと。一致しない名前はルールの `remote_addr` / `remote_port`（`targets`）へ。ポート範囲では、ここの `remote_port` も同じだけずれる。<br>名前の書き方：`mail.example.com`（完全一致）、`*.example.com`（1 階層だけ）、`**.example.com`（1 階層以上、何階層でも。`example.com` 自体には一致しない）。`server_names` で 1 つの route に名前を複数書ける（`server_name` とどちらか一方）。複数の route に一致するときは、完全一致 → `*.` → `**.`（接尾辞が長い方）→ 書いた順。<br>`passthrough: true`（`terminate` だけ）：その名前の接続は終端せず、ClientHello ごと転送先へそのまま流す（`sni` と同じ。証明書は転送先が持つ）。`allow_from`・ルールの `crowdsec`・`source_ip`・統計は効く（`source_ip` は route ごとにも書ける。v0.4.13、下の「`tls.routes[]` の `source_ip`」）。`starttls` とは組み合わせられない。HTTP/3（QUIC）では扱わない（その名前の QUIC の接続は閉じる） |
 | `unmatched` | `default`（既定。どの `routes` にも一致しない名前・SNI なしは、ルールの `remote_addr` / `remote_port` へ）または `reject`（切断する。`terminate` ではハンドシェイクを完了せずに切る）。`sni`（tcp・udp）と tcp の `terminate` で、`routes` があるときだけ指定できる |
-| `certificates` | `terminate` で必須。`cert_file` はサーバ証明書、`chain_file` は中間 CA の証明書（サーバ証明書を発行した CA から、ルートへ向かう順。ルートは入れなくてよい）、`key_file` は秘密鍵。`cert_file` にチェーンを連結しても使える。読み込むときに、チェーンの順番と、鍵がサーバ証明書と対になっていることを確かめる。複数あれば SNI で選び、どれにも一致しなければ先頭を使う。DTLS の鍵は PKCS#8（`-----BEGIN PRIVATE KEY-----`）に限る |
+| `certificates` | `terminate` で必須。`cert_file` はサーバ証明書、`chain_file` は中間 CA の証明書（ルートは入れなくてよい）、`key_file` は秘密鍵。`cert_file` にチェーンを連結しても使える。証明書の順番は問わない（v0.4.24 から。下の「証明書のチェーンの順」）。読み込むときに、鍵と対になる証明書があることを確かめる。複数あれば SNI で選び、どれにも一致しなければ先頭を使う。DTLS の鍵は PKCS#8（`-----BEGIN PRIVATE KEY-----`）に限る |
 | `client_auth` | クライアント証明書の検証（mTLS）。`mode` は `none`（既定）/ `optional`（送られてきたら検証する）/ `required` / `optional_no_verify`（#238。下の「証明書を確かめない `optional_no_verify`」）。`optional` と `required` では `ca_file` が必須。`ca_file` はルート CA（信頼の起点）。`chain_file` はクライアント証明書の中間 CA で、中間 CA を送ってこないクライアントのために、検証の途中経路を補う（信頼の起点にはしない）。TLS と DTLS で同じ規則で検証する |
 | `alpn` | `terminate` でクライアントに提示する ALPN（tcp のみ） |
 | `upstream` | `terminate` の転送先側。`tls: true` で再暗号化する（tcp は TLS、udp は DTLS）。`server_name`（既定は転送先のホスト名）、`ca_file`（既定は Mozilla のルート証明書）、`insecure_skip_verify`（検証しない。テスト用）、`cert_file` / `chain_file` / `key_file`（転送先へのクライアント証明書と、その中間 CA） |
+
+### 証明書のチェーンの順（v0.4.24）
+
+送る証明書のチェーン（`tls.certificates[]` の `cert_file`・`chain_file`、`tls.upstream` とサービスの `tls` の `cert_file`・`chain_file`、`PUT /certs/{name}` の `cert`・`chain`、制御 API の `--tls-cert`）は、PEM の中の順番を問わない。rproxy が読み込むときに並べ直す。
+
+- サーバ（クライアント）証明書は、秘密鍵と公開鍵が一致する証明書。続けて、その発行者を順にたどる（発行者の subject が証明書の issuer と同じ、authority key identifier と subject key identifier が両方あれば同じ、署名が発行者の鍵で確かめられる）。同じ名前の発行者が複数あれば、署名の確かめられる、ファイルの前にあるもの。
+- 送る順は「サーバ証明書 → その発行者 → …」。自己署名のルートを入れてあれば、今までどおり最後に送る（入れなければ送らない）。
+- 同じ証明書が 2 回あれば 1 つにする。サーバ証明書からたどれない証明書（ほかの PKI のもの、古い中間 CA）は送らず、ログに `cert.chain`（警告、`dropped` に subject）を出す。`PUT /certs` は応答の `warnings` にも出し、保存するのは並べ直したチェーン。
+- すでに正しい順のファイルは、今までと同じバイト列を送る。ACME の証明書（CA が並べたもの）も同じ。
+- 鍵と対になる証明書がなければ、今までどおり `400 tls_config`（`PUT /certs` は `400 invalid`）の `... does not belong to ...`。
+- 期限（`cert_status`・`cert.expiring`・`rproxy_cert_expiry_seconds`）・名前（SNI の選択）・`PUT /certs` の `fingerprint_sha256` はサーバ証明書（並べ直した後の先頭）で見る。期限は今までどおりチェーンの中でいちばん早いもの（送らない証明書は数えない）。
+- 信頼の起点のファイル（`client_auth.ca_file`・`tls.upstream.ca_file`・サービスの `ca_file`・`--tls-client-ca`）は前から順番を問わない：中の証明書をすべて信頼の起点にする。中間 CA を入れると、その中間 CA も起点になる（ルートまでたどらずに、その中間 CA が発行した証明書を信頼する）。今までと同じ扱いで、変えていない。中間 CA を起点にしたくなければ、`client_auth.chain_file`（検証の途中経路を補うだけで、起点にしない。順番は問わない）に入れる。
 
 ### 証明書を確かめない `optional_no_verify`（#238）
 
@@ -966,7 +978,7 @@ v0.4.0 の後にパッチで足した設定（docs/DESIGN-v0.4.x.md。足すだ�
 
 | メソッドとパス | 本文 | 成功時 | 説明 |
 |---|---|---|---|
-| `PUT /certs/{name}` | `{"cert": "<PEM>", "key": "<PEM>", "chain": "<PEM>"?}` | 201（新しく）/ 200（差し替え） | 確かめて保存する：PEM が読める、鍵と証明書が合う、チェーンの順、期限内（切れていれば `400 invalid`、`RPROXY_CERT_WARN_DAYS` 以内なら応答に `warnings`）。`If-Match`（`fingerprint_sha256`、`*` はあれば）が違えば `412 precondition_failed`。応答は下の 1 件の形と `ETag`。本文は 1 MiB まで（超えると 413） |
+| `PUT /certs/{name}` | `{"cert": "<PEM>", "key": "<PEM>", "chain": "<PEM>"?}` | 201（新しく）/ 200（差し替え） | 確かめて保存する：PEM が読める、鍵と合う証明書がある、期限内。チェーンは順番を問わず、サーバ証明書を先頭に並べ直して保存する（v0.4.24、上の「証明書のチェーンの順」。たどれない証明書は外して `warnings`）。期限内（切れていれば `400 invalid`、`RPROXY_CERT_WARN_DAYS` 以内なら応答に `warnings`）。`If-Match`（`fingerprint_sha256`、`*` はあれば）が違えば `412 precondition_failed`。応答は下の 1 件の形と `ETag`。本文は 1 MiB まで（超えると 413） |
 | `GET /certs` | | 200 | `[{"name","sans","not_before","not_after","fingerprint_sha256","issuer","used_by":["tcp/0.0.0.0:443",...],"updated_at","updated_by"}]`（トークンの `allow_certs` の内だけ）。鍵は返さない |
 | `GET /certs/{name}` | | 200 | 上の 1 件（なければ `404 not_found`） |
 | `DELETE /certs/{name}` | | 204 | 使うルール（設定ファイル・API・組）があれば `409 in_use`（本文に `used_by`）。`If-Match` も受ける |

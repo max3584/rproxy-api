@@ -7,6 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::StatusCode;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::CertificateDer;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
@@ -80,29 +82,119 @@ async fn a_full_chain_in_cert_file_still_works() {
 	assert_eq!(roundtrip_with(&pki.connector(None), port, "svc.test").await.unwrap(), "OK:x");
 }
 
+/// The chain a rule presents in the handshake (the client trusts only the root).
+async fn presented(pki: &Pki, port: u16, name: &str) -> Vec<CertificateDer<'static>> {
+	let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+	let s = pki.connector(None).connect(name.to_string().try_into().unwrap(), tcp).await.expect("the chain verifies");
+	s.get_ref().1.peer_certificates().unwrap().to_vec()
+}
+
+fn pem_of(certs: &[&CertificateDer<'_>]) -> String {
+	certs.iter().copied().map(pem_block).collect()
+}
+
+fn pem_block(c: &CertificateDer<'_>) -> String {
+	use base64::Engine;
+	let b64 = base64::engine::general_purpose::STANDARD.encode(c.as_ref());
+	let lines: Vec<&str> = b64.as_bytes().chunks(64).map(|l| std::str::from_utf8(l).unwrap()).collect();
+	format!("-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n", lines.join("\n"))
+}
+
+fn root_der(pki: &Pki) -> CertificateDer<'static> {
+	let pem = std::fs::read(&pki.ca_file).unwrap();
+	CertificateDer::pem_slice_iter(&pem).next().unwrap().unwrap()
+}
+
 #[tokio::test]
-async fn wrong_order_and_wrong_key_are_rejected() {
+async fn certificates_in_any_order_are_served_leaf_first() {
+	let pki = Pki::tiers("anyorder", 2);
+	let leaf = pki.server("front", &["svc.test"]);
+	let (l, i2, i1) = (leaf.der(), leaf.intermediates[0].clone(), leaf.intermediates[1].clone());
+	let root = root_der(&pki);
+	let stranger = root_der(&Pki::new("anyorder-stranger"));
+	let h = harness().await;
+	let want = vec![l.clone(), i2.clone(), i1.clone()];
+	let with_root = vec![l.clone(), i2.clone(), i1.clone(), root.clone()];
+	// (name, cert_file, chain_file, presented chain)
+	let cases: Vec<(&str, String, Option<String>, &Vec<CertificateDer<'static>>)> = vec![
+		("chain_file root side first", pem_of(&[&l]), Some(pem_of(&[&i1, &i2])), &want),
+		("intermediates before the leaf", pem_of(&[&i1, &i2, &l]), None, &want),
+		("leaf in the middle", pem_of(&[&i2, &l, &i1]), None, &want),
+		("chain_file holding the leaf", pem_of(&[&l]), Some(pem_of(&[&i1, &l, &i2])), &want),
+		("leaf only in chain_file", pem_of(&[&i2, &i1]), Some(pem_of(&[&l])), &want),
+		("duplicates", pem_of(&[&i2, &l, &i2]), Some(pem_of(&[&i1, &l, &i1])), &want),
+		("an unrelated certificate", pem_of(&[&l]), Some(pem_of(&[&stranger, &i1, &i2])), &want),
+		("the root, shuffled", pem_of(&[&root, &i1, &l, &i2]), None, &with_root),
+	];
+	for (i, (what, cert_pem, chain_pem, expect)) in cases.into_iter().enumerate() {
+		let cert_file = pki.write(&format!("any{i}.pem"), &cert_pem);
+		let chain_file = chain_pem.map(|c| pki.write(&format!("any{i}-chain.pem"), &c));
+		let (status, v, port) =
+			terminate_rule(&h, json!({"mode": "terminate", "certificates": [cert(&cert_file, chain_file.as_deref(), &leaf.key_file)]}))
+				.await;
+		assert_eq!(status, StatusCode::CREATED, "{what}: {v}");
+		assert_eq!(&presented(&pki, port, "svc.test").await, expect, "{what}");
+		assert_eq!(roundtrip_with(&pki.connector(None), port, "svc.test").await.unwrap(), "OK:x", "{what}");
+	}
+}
+
+#[tokio::test]
+async fn ordered_chains_are_served_as_written() {
+	let pki = Pki::tiers("ordered", 2);
+	let leaf = pki.server("front", &["svc.test"]);
+	let (l, i2, i1) = (leaf.der(), leaf.intermediates[0].clone(), leaf.intermediates[1].clone());
+	let root = root_der(&pki);
+	let h = harness().await;
+	for (i, certs) in [vec![&l, &i2, &i1], vec![&l, &i2, &i1, &root]].into_iter().enumerate() {
+		let file = pki.write(&format!("ordered{i}.pem"), &pem_of(&certs));
+		let (status, v, port) = terminate_rule(&h, json!({"mode": "terminate", "certificates": [cert(&file, None, &leaf.key_file)]})).await;
+		assert_eq!(status, StatusCode::CREATED, "{v}");
+		let want: Vec<CertificateDer<'static>> = certs.into_iter().cloned().collect();
+		assert_eq!(presented(&pki, port, "svc.test").await, want);
+	}
+	// leaf + chain_file as the PKI writes them
+	let (status, _, port) = terminate_rule(
+		&h,
+		json!({"mode": "terminate", "certificates": [cert(&leaf.cert_file, pki.chain_file.as_deref(), &leaf.key_file)]}),
+	)
+	.await;
+	assert_eq!(status, StatusCode::CREATED);
+	assert_eq!(presented(&pki, port, "svc.test").await, vec![l, i2, i1]);
+}
+
+#[tokio::test]
+async fn a_key_that_belongs_to_no_certificate_is_rejected() {
 	let pki = Pki::tiers("order", 2);
 	let leaf = pki.server("front", &["svc.test"]);
 	let other = pki.server("other", &["other.test"]);
 	let h = harness().await;
+	// in order or not, a key that belongs to another certificate
+	let shuffled = pki.write(
+		"wrongkey.pem",
+		&(std::fs::read_to_string(pki.chain_file.as_ref().unwrap()).unwrap() + &std::fs::read_to_string(&leaf.cert_file).unwrap()),
+	);
+	for (cert_file, chain_file) in [(leaf.cert_file.as_str(), pki.chain_file.as_deref()), (shuffled.as_str(), None)] {
+		let (status, v, _) =
+			terminate_rule(&h, json!({"mode": "terminate", "certificates": [cert(cert_file, chain_file, &other.key_file)]})).await;
+		assert_eq!((status, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("tls_config")), "{v}");
+		assert!(v["error"].as_str().unwrap().contains("does not belong to"), "{v}");
+	}
+}
 
-	// the chain file reversed: root side first
-	let chain = std::fs::read_to_string(pki.chain_file.as_ref().unwrap()).unwrap();
-	let blocks: Vec<&str> = chain.split_inclusive("-----END CERTIFICATE-----\n").collect();
-	let reversed = pki.write("reversed.pem", &blocks.iter().rev().copied().collect::<String>());
-	let (status, v, _) = terminate_rule(&h, json!({"mode": "terminate", "certificates": [cert(&leaf.cert_file, Some(&reversed), &leaf.key_file)]})).await;
-	assert_eq!((status, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("tls_config")), "{v}");
-	assert!(v["error"].as_str().unwrap().contains("was not issued by"), "{v}");
-
-	// a key that belongs to another certificate
-	let (status, v, _) = terminate_rule(
-		&h,
-		json!({"mode": "terminate", "certificates": [cert(&leaf.cert_file, pki.chain_file.as_deref(), &other.key_file)]}),
-	)
-	.await;
-	assert_eq!((status, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("tls_config")), "{v}");
-	assert!(v["error"].as_str().unwrap().contains("does not belong to"), "{v}");
+#[tokio::test]
+async fn dtls_serves_a_shuffled_chain() {
+	let pki = Pki::tiers("dtls-any", 2);
+	let server = pki.server("front", &["media.test"]);
+	let (l, i2, i1) = (server.der(), server.intermediates[0].clone(), server.intermediates[1].clone());
+	let file = pki.write("dtls-any.pem", &pem_of(&[&i1, &l, &i2]));
+	let h = harness().await;
+	let port = free_udp_port();
+	let mut body = rule("udp", port, udp_backend("E:").await);
+	body["tls"] = json!({"mode": "terminate", "certificates": [cert(&file, None, &server.key_file)]});
+	assert_eq!(h.post(body).await.0, StatusCode::CREATED);
+	// the client trusts only the root: it verifies only with leaf → intermediate 2 → intermediate 1
+	let c = dtls_client(&pki, port, None).await.unwrap();
+	assert!(dtls_echo(&c).await);
 }
 
 async fn mtls_rule(h: &Harness, pki: &Pki, server: &Issued, chain_file: Option<&str>) -> u16 {

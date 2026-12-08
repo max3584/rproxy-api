@@ -3895,7 +3895,7 @@
         "properties": {
           "cert": {
             "type": "string",
-            "description": "PEM certificate (may hold its chain after it)"
+            "description": "PEM certificate, may hold its chain; any order (v0.4.24), stored leaf first"
           },
           "key": {
             "type": "string",
@@ -3903,7 +3903,7 @@
           },
           "chain": {
             "type": "string",
-            "description": "PEM intermediate CA certificates"
+            "description": "PEM intermediate CA certificates, any order (v0.4.24)"
           }
         },
         "required": [

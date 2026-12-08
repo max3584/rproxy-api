@@ -236,6 +236,13 @@ pub fn server_config(cert_pem: &[u8], key_pem: &[u8], client: Option<(&[u8], &Pa
 		return Err("TLS: no CERTIFICATE block in the certificate file".into());
 	}
 	let key = PrivateKeyDer::from_pem_slice(key_pem).map_err(|e| format!("TLS: private key: {e}"))?;
+	// any order in the file: the certificate holding the key first, then its issuers
+	let ordered = crate::tls::chain::order_for_key(chain, &key).map_err(|e| format!("TLS: certificate: {e}"))?;
+	if !ordered.dropped.is_empty() {
+		warn!(event = "cert.chain", part = "api", dropped = %ordered.dropped.join("; "),
+			"certificates that are not on the path from the server certificate are left out of the chain");
+	}
+	let chain = ordered.chain;
 	let builder = ServerConfig::builder_with_provider(provider.clone())
 		.with_safe_default_protocol_versions()
 		.map_err(|e| format!("TLS: {e}"))?;

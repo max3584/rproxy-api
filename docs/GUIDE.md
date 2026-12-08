@@ -530,6 +530,7 @@ rproxy で TLS を終わらせ、転送先へは平文で送る場合の例で�
 ```
 
 - `certificates` には、サーバ証明書（`cert_file`）、中間 CA の証明書（`chain_file`）、秘密鍵（`key_file`）を書きます。複数書くと、クライアントの名乗る名前に合う証明書を選びます。
+- ファイルの中の証明書の順番は気にしなくてかまいません（v0.4.24 から）。`fullchain.pem` 1 つに全部入っていても、中間 CA が先に書いてあっても、rproxy が「サーバ証明書 → 中間 CA → …」に並べ直して送ります。サーバ証明書からたどれない証明書（ほかの CA のもの）は送らず、ログの `cert.chain` で知らせます（[API.md の「証明書のチェーンの順」](API.md#証明書のチェーンの順v0424)）。
 - `allow_from` は、接続を受け付けてよい送信元の範囲です。範囲の外の接続は、TLS のハンドシェイクより前に切ります。
 - `options.min_version` は、受け付ける TLS のいちばん古い版です。
 
@@ -1321,6 +1322,7 @@ journalctl -u rproxy-api -o cat | jq -c 'select(.event == "conn.denied" or .even
 | `tls.error` | TLS のハンドシェイクに失敗しました |
 | `target.down` | 宛先が落ちたと判断しました |
 | `cert.expiring` | 証明書の期限が近づいています |
+| `cert.chain` | 証明書のファイルに、サーバ証明書からたどれない証明書があり、送らずに外しました |
 
 ### 11.2 `/metrics`
 

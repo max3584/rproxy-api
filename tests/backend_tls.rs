@@ -144,3 +144,47 @@ async fn a_service_shows_its_client_certificate() {
 		assert!(v["error"].as_str().unwrap().contains(want), "{want}: {v}");
 	}
 }
+
+#[tokio::test]
+async fn a_client_certificate_chain_in_any_order() {
+	// the backend trusts only the root: rproxy has to send leaf → intermediate 2 → intermediate 1
+	let pki = Pki::tiers("btls-chain", 2);
+	let cert = pki.server("backend", &["backend.test"]);
+	let client = pki.client("client", "chained-client");
+	let b = https_backend(&cert, Some(&pki)).await;
+	let blocks = |certs: &[rustls::pki_types::CertificateDer<'_>]| -> String {
+		use base64::Engine;
+		certs
+			.iter()
+			.map(|c| {
+				let b64 = base64::engine::general_purpose::STANDARD.encode(c.as_ref());
+				let lines: Vec<&str> = b64.as_bytes().chunks(64).map(|l| std::str::from_utf8(l).unwrap()).collect();
+				format!("-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n", lines.join("\n"))
+			})
+			.collect()
+	};
+	let (l, i2, i1) = (client.der(), client.intermediates[0].clone(), client.intermediates[1].clone());
+	let shuffled = pki.write("client-shuffled.pem", &blocks(&[i1.clone(), l.clone(), i2.clone()]));
+	let chain_only = pki.write("client-reversed-chain.pem", &blocks(&[i1, i2]));
+	let h = harness().await;
+	for (what, tls) in [
+		(
+			"cert_file shuffled",
+			json!({"server_name": "backend.test", "ca_file": pki.ca_file, "cert_file": shuffled, "key_file": client.key_file}),
+		),
+		(
+			"chain_file root side first",
+			json!({"server_name": "backend.test", "ca_file": pki.ca_file, "cert_file": client.cert_file, "chain_file": chain_only, "key_file": client.key_file}),
+		),
+	] {
+		let port = free_port();
+		let (status, v) = h
+			.post(json!({"protocol": "tcp", "listen_addr": "127.0.0.1", "listen_port": port, "http": {
+				"routes": [{"name": "a", "match": "PathPrefix(`/`)", "service": "a"}],
+				"services": {"a": {"servers": [{"url": format!("https://{b}")}], "tls": tls}}}}))
+			.await;
+		assert_eq!(status, StatusCode::CREATED, "{what}: {v}");
+		let (status, v) = get(port, "/x").await;
+		assert_eq!((status, v["client"].as_str()), (StatusCode::OK, Some("chained-client")), "{what}: {v}");
+	}
+}

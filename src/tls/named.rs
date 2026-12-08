@@ -273,13 +273,17 @@ pub fn put(name: &str, req: &PutRequest, by: &str, if_match_header: Option<&str>
 		rustls::pki_types::pem::Error::NoItemsFound => ApiError::invalid("key: no private key block"),
 		e => ApiError::invalid(format!("key: {e}")),
 	})?;
-	let keyed = KeyedCert::from_parts(chain.clone(), key.clone_key(), "cert", "key").map_err(|e| ApiError::invalid(e.message))?;
-	tlsconf::check_chain_order(&chain, "cert").map_err(|e| ApiError::invalid(e.message))?;
+	// any order: stored leaf first, then its issuers; certificates off that path are left out
+	let keyed = KeyedCert::from_parts(chain, key.clone_key(), "cert", "key").map_err(|e| ApiError::invalid(e.message))?;
+	let chain = keyed.chain.clone();
 	let now = tlsconf::unix_now();
 	if keyed.expired(now) {
 		return Err(ApiError::invalid(format!("the certificate expired on {}", rfc3339(keyed.not_after))));
 	}
 	let mut warnings = vec![];
+	if !keyed.dropped.is_empty() {
+		warnings.push(format!("left out of the chain (not on the path from the certificate): {}", keyed.dropped.join("; ")));
+	}
 	if keyed.not_after - now <= warn_secs {
 		warnings.push(format!("the certificate expires on {} ({} days left)", rfc3339(keyed.not_after), (keyed.not_after - now) / 86_400));
 	}
