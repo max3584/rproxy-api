@@ -237,12 +237,21 @@ pub fn server_config(cert_pem: &[u8], key_pem: &[u8], client: Option<(&[u8], &Pa
 	}
 	let key = PrivateKeyDer::from_pem_slice(key_pem).map_err(|e| format!("TLS: private key: {e}"))?;
 	// any order in the file: the certificate holding the key first, then its issuers
-	let ordered = crate::tls::chain::order_for_key(chain, &key).map_err(|e| format!("TLS: certificate: {e}"))?;
-	if !ordered.dropped.is_empty() {
-		warn!(event = "cert.chain", part = "api", dropped = %ordered.dropped.join("; "),
-			"certificates that are not on the path from the server certificate are left out of the chain");
-	}
-	let chain = ordered.chain;
+	use crate::tls::chain::{order_for_key, OrderError};
+	let chain = match order_for_key(chain.clone(), &key, crate::tls::config::unix_now()) {
+		Ok(ordered) => {
+			for note in ordered.notes() {
+				warn!(event = "cert.chain", part = "api", "{note}");
+			}
+			ordered.chain
+		}
+		Err(e @ OrderError::TooMany(_)) => return Err(format!("TLS: certificate: {e}")),
+		// a certificate that does not parse, or no issuer: the file as it is (as before v0.4.24)
+		Err(e) => {
+			warn!(event = "cert.chain", part = "api", "the certificate file is used as it is: {e}");
+			chain
+		}
+	};
 	let builder = ServerConfig::builder_with_provider(provider.clone())
 		.with_safe_default_protocol_versions()
 		.map_err(|e| format!("TLS: {e}"))?;
@@ -956,5 +965,34 @@ mod tests {
 		let rotated = vec![("ci".to_string(), day("2027-04-10"))];
 		assert_eq!(watch.check_on(&rotated, day("2027-04-01")).len(), 1);
 		assert_eq!(expiry_timestamp(day("2027-03-31")), 1_806_537_600, "2027-04-01T00:00:00Z");
+	}
+
+	#[test]
+	fn the_api_certificate_file_in_any_order() {
+		let ca_key = rcgen::KeyPair::generate().unwrap();
+		let mut ca = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+		ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+		ca.distinguished_name.push(rcgen::DnType::CommonName, "api test CA");
+		let ca = ca.self_signed(&ca_key).unwrap();
+		let key = rcgen::KeyPair::generate().unwrap();
+		let issuer = rcgen::Issuer::from_ca_cert_der(ca.der(), &ca_key).unwrap();
+		let leaf = rcgen::CertificateParams::new(vec!["api.test".to_string()]).unwrap().signed_by(&key, &issuer).unwrap();
+		let key_pem = key.serialize_pem();
+		let stranger = |cn: &str| {
+			let k = rcgen::KeyPair::generate().unwrap();
+			let mut p = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+			p.distinguished_name.push(rcgen::DnType::CommonName, cn);
+			p.self_signed(&k).unwrap().pem()
+		};
+		// the CA first: reordered, the server starts
+		assert!(server_config((ca.pem() + &leaf.pem()).as_bytes(), key_pem.as_bytes(), None).is_ok());
+		// a block that is no certificate, or only another CA: the file as it is (as before)
+		let junk = "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n";
+		assert!(server_config((leaf.pem() + junk).as_bytes(), key_pem.as_bytes(), None).is_ok());
+		assert!(server_config((leaf.pem() + &stranger("other")).as_bytes(), key_pem.as_bytes(), None).is_ok());
+		// more than 64 certificates: refused
+		let many: String = (0..64).map(|i| stranger(&format!("s{i}"))).collect();
+		let e = server_config((leaf.pem() + &many).as_bytes(), key_pem.as_bytes(), None).unwrap_err();
+		assert!(e.contains("at most 64"), "{e}");
 	}
 }

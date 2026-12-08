@@ -530,7 +530,7 @@ This example ends TLS in rproxy and sends plain text to the target. Use it, for 
 ```
 
 - `certificates` lists the server certificate (`cert_file`), the intermediate CA certificates (`chain_file`) and the private key (`key_file`). With several entries, rproxy picks the certificate that matches the name the client asks for.
-- The order of the certificates in the files does not matter (from v0.4.24). Whether everything is in one `fullchain.pem` or the intermediates come first, rproxy reorders them to "server certificate → intermediate → …" before sending. Certificates that cannot be reached from the server certificate (from another CA) are not sent, and the log says so with `cert.chain` ([API.md, "Order of certificate chains"](API.md#order-of-certificate-chains-v0424)).
+- The order of the certificates in the files does not matter (from v0.4.24). Whether everything is in one `fullchain.pem` or the intermediates come first, rproxy reorders them to "server certificate → intermediate → …" before sending (a file already in order is sent as it is). Unrelated certificates (from another CA) are not sent, and the log says so with `cert.chain`. When the intermediate that issued the server certificate is missing and only another CA is attached, it is an error (the wrong CA was attached) ([API.md, "Order of certificate chains"](API.md#order-of-certificate-chains-v0424)).
 - `allow_from` is the range of sources from which connections are accepted. Connections from outside it are cut before the TLS handshake.
 - `options.min_version` is the oldest TLS version accepted.
 
@@ -1322,7 +1322,7 @@ The events worth looking at first:
 | `tls.error` | A TLS handshake failed |
 | `target.down` | A target was judged to be down |
 | `cert.expiring` | A certificate is close to expiry |
-| `cert.chain` | A certificate file holds certificates that cannot be reached from the server certificate; they were left out |
+| `cert.chain` | A certificate file holds unrelated certificates (or an older certificate with the same key); they were left out |
 
 ### 11.2 `/metrics`
 

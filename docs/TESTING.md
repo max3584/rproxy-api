@@ -60,7 +60,7 @@ SIEM・CrowdSec が読むログの行は、テストのプロセスの中で本�
 | `tls/config.rs` | `wildcard_matches_one_label` | `*.example.com` は 1 階層だけに一致する |
 | | `validation_rules` | 証明書なしの terminate、UDP の sni、terminate なしの STARTTLS、CA なしの mTLS を拒否 |
 | | `missing_files_are_reported` | 読めない証明書ファイルは、パスを含めて `tls_config` で返す |
-| `tls/chain.rs` | `ordered_input_is_unchanged` / `any_order_comes_out_leaf_first` / `duplicates_are_merged_and_strangers_dropped` / `a_same_named_intermediate_with_another_key_is_not_linked` / `the_key_picks_the_leaf` | v0.4.24：送るチェーンの並べ直し（ルート → 中間 CA 1 → 中間 CA 2 → サーバ証明書）。正しい順はそのまま、順不同は鍵（なければ CA でないもの）から発行者をたどる、重複は 1 つ・たどれないものは外す、同じ名前で別の鍵の中間 CA はつながない、鍵に合う証明書がなければ入力のまま |
+| `tls/chain.rs` | `ordered_input_is_unchanged` / `any_order_comes_out_leaf_first` / `duplicates_are_merged_and_strangers_dropped` / `a_same_named_intermediate_with_another_key_follows_the_path` / `the_key_picks_the_leaf` / `the_renewed_leaf_wins_over_the_old_one` / `a_missing_issuer_with_strangers_is_an_error` / `too_many_certificates_are_refused` / `warnings_list_a_few_names_and_escape_control_characters` / `cross_signed_two_path_chains` / `a_self_issued_certificate_is_not_a_root` / `a_1024_bit_rsa_intermediate` | v0.4.24：送るチェーンの並べ直し。名前の順で正しいものはそのまま（同じ名前の別の鍵の中間 CA・ルートつきも）、順不同は鍵の証明書（なければ CA でないもの）から発行者をたどる、重複は 1 つ・関係のないものは外す、同じ名前の別の版は経路の後に送る、同じ鍵の証明書は今有効で期限の遅いもの（古いものは `superseded`）、発行者がなく関係のないものだけなら誤り、64 を超えたら誤り、警告は 8 つまで・制御文字のエスケープ、ISRG のようなクロス署名の 2 つの経路（順・順不同）、自己発行で自己署名でない証明書、署名を確かめられない 1024 ビットの RSA の中間 CA（`tests/fixtures/chain/`、順・順不同） |
 | `tls/sni.rs` | `reads_server_name` / `needs_the_whole_record` / `handles_a_hello_split_across_records` / `rejects_plain_text` | rustls が作る ClientHello からサーバ名を読む。途中までのデータ、複数レコードに分かれた ClientHello、TLS でないデータ |
 | `l4/starttls.rs` | `smtp_ehlo_then_starttls` / `imap_capability_and_starttls` / `pop3_capa_and_stls` / `quit_closes` | 各プロトコルの STARTTLS 前のやり取り。TLS 前のメール送信・ログインは拒否する |
 | | `smtp_optional_tls_hands_over_plain_commands` | `starttls_required: false` では、平文のコマンドを転送先へ引き継ぐ |
@@ -157,6 +157,7 @@ SIEM・CrowdSec が読むログの行は、テストのプロセスの中で本�
 | `certificates_in_any_order_are_served_leaf_first` | v0.4.24：中間 CA が先・サーバ証明書が真ん中・`chain_file` にサーバ証明書・`chain_file` にだけサーバ証明書・重複・別の PKI のルート・ルートつきで順不同、のどれでも、ハンドシェイクで送るチェーンが「サーバ証明書 → 中間 CA 2 → 中間 CA 1（→ ルート）」 |
 | `ordered_chains_are_served_as_written` | すでに正しい順のファイル（ルートつきも）は書いたとおりに送る |
 | `a_key_that_belongs_to_no_certificate_is_rejected` | 順番にかかわらず、別の証明書の鍵は `tls_config` の `does not belong to` で拒否する |
+| `a_wrong_ca_or_too_many_certificates_are_refused` | サーバ証明書の発行者がなく別の CA だけの `chain_file` は `tls_config`（`does not hold the issuer`）、サーバ証明書だけは通る。重複を除いて 64 は通り、65 は `tls_config`（`at most 64`） |
 | `dtls_serves_a_shuffled_chain` | DTLS の終端でも順不同のファイルからルートまで検証できるチェーンを送る |
 | `mtls_with_multi_tier_client_certificates` | `ca_file` がルートだけでも、中間 CA を送るクライアントは通る。証明書だけを送るクライアントは、`client_auth.chain_file` があれば通り、なければ通らない。別の PKI の証明書は通らない |
 | `dtls_mtls_with_multi_tier_client_certificates` | DTLS でも同じ規則。検証できないクライアントは、ハンドシェイクのあと何も転送せずに切る |
@@ -342,7 +343,7 @@ v0.4 の設定（docs/DESIGN-v0.4.md）の形をまとめて確かめる。v0.4.
 |---|---|
 | `store_use_replace_and_delete` | `PUT /certs/{name}` が 201 と `ETag`（指紋）、ファイルは 0600・ディレクトリは 0700。`{"cert": name}` のルールがその証明書で TLS を終える（owner check を通る）。`If-Match` の違いは 412、差し替え（200）で開いている接続は続き、新しい接続は新しい証明書。古い版は消える。使っている間の `DELETE` は `409 in_use`（`used_by`）、使わなくなれば 204。監査の行に名前と指紋があり、鍵はない。`features.cert_store` |
 | `bad_certificates_and_names_are_refused` | 読めない PEM・鍵の不一致・期限切れ・鍵なし・知らない項目・名前の誤りは `400 invalid`（応答に鍵を出さない）、1 MiB を超える本文は 413、期限が近いものは `warnings`。保存していない名前を使うルールは `400 tls_config`、`cert` と `cert_file` の両方は誤り |
-| `a_chain_in_any_order_is_stored_leaf_first` | v0.4.24：順不同の `cert`・`chain`（サーバ証明書の重複・別の CA つき）を、サーバ証明書を先頭に並べ直して保存し（指紋・`ETag` はサーバ証明書）、別の CA を `warnings` で知らせ、ハンドシェイクでその順に送る。正しい順のものは送ったとおりに保存し、`warnings` なし |
+| `a_chain_in_any_order_is_stored_leaf_first` | v0.4.24：順不同の `cert`・`chain`（サーバ証明書の重複・別の CA つき）を、サーバ証明書を先頭に並べ直して保存し（指紋・`ETag` はサーバ証明書）、別の CA を `warnings` で知らせ、ハンドシェイクでその順に送る。発行者がなく別の CA だけのもの・64 を超えるものは `400 invalid`。正しい順のものは送ったとおりに保存し、`warnings` なし |
 | `a_failed_rule_starts_once_its_certificate_is_stored` | 設定ファイルのルールが保存していない名前を使うと `failed`、その名前を `PUT` すると動き出す |
 | `scopes_and_allow_certs` | `certs:read` / `certs:write` のスコープ、`allow_certs` の外の名前は `PUT`・ルールでの使用とも 403、`GET /certs` は `allow_certs` の内だけ |
 | `rule_files_may_not_reach_the_store` | #319：API のルールのファイルがストアの下（そのもの・シンボリックリンク・`..`・後で保存される名前）なら `403 protected_file`（`dry_run`・PATCH・組の PUT・サービスの `ca_file` も）、トークンのファイルも同じ。ほかの場所はよい。`allow_certs` のトークンはファイルを書けず `403 file_not_allowed`（`{"cert"}` はよい）。設定ファイルのルールはストアのファイルで動く。戻したルールは動いて `rule.protected_file`（パスなし）、宛先だけの PATCH は 403。`PUT /rulesets` の断りは監査に残る。`features.protected_files` |

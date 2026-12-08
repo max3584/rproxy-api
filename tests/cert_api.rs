@@ -150,17 +150,21 @@ async fn a_chain_in_any_order_is_stored_leaf_first() {
 	let leaf = pki.server("ord.pem", &["ord.test"]);
 	let (l, i2, i1) = (leaf.der(), leaf.intermediates[0].clone(), leaf.intermediates[1].clone());
 	let pem = |certs: &[&rustls::pki_types::CertificateDer<'_>]| -> String { certs.iter().copied().map(der_pem).collect() };
-	let stranger = Pki::new("certs-order-stranger");
-	let stranger_pem = fs::read_to_string(&stranger.ca_file).unwrap();
+	let stranger_pem = {
+		let key = rcgen::KeyPair::generate().unwrap();
+		let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+		params.distinguished_name.push(rcgen::DnType::CommonName, "unrelated CA");
+		params.self_signed(&key).unwrap().pem()
+	};
 	// intermediates first in `cert`, the leaf again and an unrelated CA in `chain`
-	let b = json!({"cert": pem(&[&i1, &l, &i2]), "chain": stranger_pem + &pem(&[&l]), "key": leaf.key.serialize_pem()});
+	let b = json!({"cert": pem(&[&i1, &l, &i2]), "chain": stranger_pem.clone() + &pem(&[&l]), "key": leaf.key.serialize_pem()});
 	let (status, view, etag) = put(&h, "ordered", &b).await;
 	assert_eq!(status, StatusCode::CREATED, "{view}");
 	assert_eq!(view["fingerprint_sha256"], json!(sha(l.as_ref())), "the leaf, not the first block");
 	assert_eq!(view["sans"], json!(["ord.test"]), "{view}");
 	assert_eq!(etag.as_deref(), Some(format!("\"{}\"", sha(l.as_ref())).as_str()));
 	let warnings = view["warnings"].to_string();
-	assert!(warnings.contains("left out of the chain") && warnings.contains("rproxy test CA"), "{view}");
+	assert!(warnings.contains("left out of the chain") && warnings.contains("unrelated CA"), "{view}");
 	// stored and served leaf → intermediate 2 → intermediate 1
 	let stored = fs::read(dir.join("ordered/current/tls.crt")).unwrap();
 	assert_eq!(stored, pem(&[&l, &i2, &i1]).into_bytes());
@@ -172,6 +176,24 @@ async fn a_chain_in_any_order_is_stored_leaf_first() {
 	assert_eq!(s.get_ref().1.peer_certificates().unwrap(), &[l.clone(), i2.clone(), i1.clone()][..]);
 	drop(s);
 	assert_eq!(h.delete(&format!("tcp/127.0.0.1/{port}")).await, StatusCode::NO_CONTENT);
+
+	// another CA instead of the issuer: 400 invalid
+	let b = json!({"cert": pem(&[&l]), "chain": stranger_pem, "key": leaf.key.serialize_pem()});
+	let (status, v, _) = put(&h, "wrong-ca", &b).await;
+	assert_eq!((status, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid")), "{v}");
+	assert!(v["error"].as_str().unwrap().contains("does not hold the issuer"), "{v}");
+	// more than 64 distinct certificates: 400 invalid
+	let mut chain = String::new();
+	for i in 0..64 {
+		let key = rcgen::KeyPair::generate().unwrap();
+		let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+		params.distinguished_name.push(rcgen::DnType::CommonName, format!("stranger {i}"));
+		chain.push_str(&params.self_signed(&key).unwrap().pem());
+	}
+	let b = json!({"cert": pem(&[&l, &i2, &i1]), "chain": chain, "key": leaf.key.serialize_pem()});
+	let (status, v, _) = put(&h, "too-many", &b).await;
+	assert_eq!((status, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid")), "{v}");
+	assert!(v["error"].as_str().unwrap().contains("at most 64"), "{v}");
 
 	// in order already: stored as sent
 	let b = json!({"cert": pem(&[&l]), "chain": pem(&[&i2, &i1]), "key": leaf.key.serialize_pem()});

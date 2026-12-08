@@ -710,9 +710,9 @@ pub struct KeyedCert {
 	/// The certificate followed by its intermediates, in serving order
 	/// (`tls::chain::order`: leaf, its issuer, …, the root when it was given).
 	pub chain: Vec<CertificateDer<'static>>,
-	/// Subjects of the certificates in the files that are not on the leaf's
-	/// path and were left out (for a warning).
-	pub dropped: Vec<String>,
+	/// What was left out of the files when putting the chain in order
+	/// (`tls::chain::Ordered::notes`; for a warning).
+	pub notes: Vec<String>,
 	pub key: PrivateKeyDer<'static>,
 	/// For serving TLS (tcp).
 	pub certified: Arc<CertifiedKey>,
@@ -736,13 +736,8 @@ impl KeyedCert {
 		let chain = load_full_chain(cert_file, chain_file)?;
 		let key = load_key(key_file)?;
 		let keyed = Self::from_parts(chain, key, cert_file, key_file)?;
-		if !keyed.dropped.is_empty() {
-			tracing::warn!(
-				event = "cert.chain",
-				file = %chain_file.unwrap_or(cert_file),
-				dropped = %keyed.dropped.join("; "),
-				"certificates that are not on the path from the server certificate are left out of the chain"
-			);
+		for note in &keyed.notes {
+			tracing::warn!(event = "cert.chain", file = %chain_file.unwrap_or(cert_file), "{note}");
 		}
 		Ok(keyed)
 	}
@@ -765,7 +760,8 @@ impl KeyedCert {
 			.load_private_key(key.clone_key())
 			.map_err(|e| tls_error(format!("{key_file}: {e}")))?;
 		let spki = signing.public_key().map(|k| k.as_ref().to_vec());
-		let ordered = super::chain::order(chain, spki.as_deref()).map_err(|e| tls_error(format!("{cert_file}: {e}")))?;
+		let ordered = super::chain::order(chain, spki.as_deref(), unix_now()).map_err(|e| tls_error(format!("{cert_file}: {e}")))?;
+		let notes = ordered.notes();
 		let chain = ordered.chain;
 		let certified = CertifiedKey::new(chain.clone(), signing);
 		certified
@@ -776,7 +772,7 @@ impl KeyedCert {
 			names: cert_names(&chain[0]),
 			not_after: earliest_expiry(&chain).unwrap_or(i64::MAX),
 			chain,
-			dropped: ordered.dropped,
+			notes,
 			key,
 			certified: Arc::new(certified),
 			dtls,

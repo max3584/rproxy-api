@@ -281,9 +281,7 @@ pub fn put(name: &str, req: &PutRequest, by: &str, if_match_header: Option<&str>
 		return Err(ApiError::invalid(format!("the certificate expired on {}", rfc3339(keyed.not_after))));
 	}
 	let mut warnings = vec![];
-	if !keyed.dropped.is_empty() {
-		warnings.push(format!("left out of the chain (not on the path from the certificate): {}", keyed.dropped.join("; ")));
-	}
+	warnings.extend(keyed.notes.iter().cloned());
 	if keyed.not_after - now <= warn_secs {
 		warnings.push(format!("the certificate expires on {} ({} days left)", rfc3339(keyed.not_after), (keyed.not_after - now) / 86_400));
 	}

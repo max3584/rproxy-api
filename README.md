@@ -385,7 +385,7 @@ setcap cap_net_bind_service,cap_net_admin+ep ./target/release/rproxy-api
 | `acme.account` / `acme.dns` / `acme.challenge` / `acme.answer` / `acme.listening` | ACME のアカウントを作った・無効にした / DNS-01 の TXT を書いた・消した / challenge を用意した・答えた / `http01_listen` で待ち受けを始めた。秘密は出さない |
 | `acme.helper` | ACME の補助プロセス（`rproxy-api acme-helper`）が待ち受けを始めた・許していない相手を断った・失敗した（`outcome`：`listening` / `refused` / `error`） |
 | `cert.expiring` / `cert.expired` / `cert.ok` | 証明書の期限が近い（`RPROXY_CERT_WARN_DAYS` 以内）/ 切れた / 更新された（`file`、`not_after`、`days_left`）。状態が変わったときに 1 回だけ |
-| `cert.chain` | 証明書のファイル（`PUT /certs`・制御 API の証明書も）に、サーバ証明書からたどれない証明書があり、チェーンから外した（`file` か `part`、`dropped`：外した証明書の subject）。チェーンの順番は問わない（v0.4.24） |
+| `cert.chain` | 証明書のファイル（制御 API の証明書も）に関係のない証明書・同じ鍵の古い証明書があり、チェーンから外した（`file` か `part`、本文に subject を最初の 8 つまで）。制御 API の証明書をファイルのまま使うときも。チェーンの順番は問わない（v0.4.24） |
 | `cert.check` | 定期の期限の確認（`rules_updated`：切れた証明書を外した・止めたルールの数） |
 | `performance` | 起動時の `global.performance` の値と出どころ（`sources`）。`SO_BUSY_POLL` を設定できない・存在しない CPU は `degraded`（`part: global.performance.busy_poll_usecs` / `global.performance.cpu_affinity`） |
 | `performance.probe` | 求められたカーネルでの転送（`global.performance.xdp`、#260）の起動時の試験の結果（`feature`・`requested`・`active`・`mode`・`reason`・`tests`）。機能ごとに 1 行、何も求めなければ出ない |

@@ -111,7 +111,8 @@ async fn certificates_in_any_order_are_served_leaf_first() {
 	let leaf = pki.server("front", &["svc.test"]);
 	let (l, i2, i1) = (leaf.der(), leaf.intermediates[0].clone(), leaf.intermediates[1].clone());
 	let root = root_der(&pki);
-	let stranger = root_der(&Pki::new("anyorder-stranger"));
+	// another CA's root (not the PKI's DN, which would make it a version of the root that goes along)
+	let stranger = strangers(1).remove(0);
 	let h = harness().await;
 	let want = vec![l.clone(), i2.clone(), i1.clone()];
 	let with_root = vec![l.clone(), i2.clone(), i1.clone(), root.clone()];
@@ -179,6 +180,47 @@ async fn a_key_that_belongs_to_no_certificate_is_rejected() {
 		assert_eq!((status, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("tls_config")), "{v}");
 		assert!(v["error"].as_str().unwrap().contains("does not belong to"), "{v}");
 	}
+}
+
+/// `n` distinct self-signed CA certificates.
+fn strangers(n: usize) -> Vec<CertificateDer<'static>> {
+	(0..n)
+		.map(|i| {
+			let key = rcgen::KeyPair::generate().unwrap();
+			let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+			params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+			params.distinguished_name.push(rcgen::DnType::CommonName, format!("stranger {i}"));
+			params.self_signed(&key).unwrap().der().clone()
+		})
+		.collect()
+}
+
+#[tokio::test]
+async fn a_wrong_ca_or_too_many_certificates_are_refused() {
+	let pki = Pki::tiers("wrongca", 2);
+	let leaf = pki.server("front", &["svc.test"]);
+	let (l, i2, i1) = (leaf.der(), leaf.intermediates[0].clone(), leaf.intermediates[1].clone());
+	let others = strangers(64);
+	let h = harness().await;
+	// chain_file of another CA: the leaf's issuer is missing
+	let wrong = pki.write("wrong-ca.pem", &pem_of(&[&others[0], &others[1]]));
+	let (status, v, _) = terminate_rule(&h, json!({"mode": "terminate", "certificates": [cert(&leaf.cert_file, Some(&wrong), &leaf.key_file)]})).await;
+	assert_eq!((status, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("tls_config")), "{v}");
+	assert!(v["error"].as_str().unwrap().contains("does not hold the issuer of the certificate"), "{v}");
+	// the leaf alone is still fine
+	let (status, v, _) = terminate_rule(&h, json!({"mode": "terminate", "certificates": [cert(&leaf.cert_file, None, &leaf.key_file)]})).await;
+	assert_eq!(status, StatusCode::CREATED, "{v}");
+	// 65 distinct certificates: too many; 64 (with duplicates) are fine
+	let mut many: Vec<&CertificateDer<'_>> = vec![&l, &i2, &i1];
+	many.extend(others[..61].iter());
+	let file = pki.write("many.pem", &pem_of(&many));
+	let (status, v, _) = terminate_rule(&h, json!({"mode": "terminate", "certificates": [cert(&file, None, &leaf.key_file)]})).await;
+	assert_eq!(status, StatusCode::CREATED, "64: {v}");
+	many.extend([&others[0], &l, &others[63]]);
+	let file = pki.write("too-many.pem", &pem_of(&many));
+	let (status, v, _) = terminate_rule(&h, json!({"mode": "terminate", "certificates": [cert(&file, None, &leaf.key_file)]})).await;
+	assert_eq!((status, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("tls_config")), "{v}");
+	assert!(v["error"].as_str().unwrap().contains("at most 64"), "{v}");
 }
 
 #[tokio::test]
