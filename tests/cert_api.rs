@@ -151,7 +151,7 @@ async fn a_chain_in_any_order_is_stored_leaf_first() {
 	let (l, i2, i1) = (leaf.der(), leaf.intermediates[0].clone(), leaf.intermediates[1].clone());
 	let pem = |certs: &[&rustls::pki_types::CertificateDer<'_>]| -> String { certs.iter().copied().map(der_pem).collect() };
 	let stranger_pem = {
-		let key = rcgen::KeyPair::generate().unwrap();
+		let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
 		params.distinguished_name.push(rcgen::DnType::CommonName, "unrelated CA");
 		params.self_signed(&key).unwrap().pem()
@@ -185,7 +185,7 @@ async fn a_chain_in_any_order_is_stored_leaf_first() {
 	// more than 64 distinct certificates: 400 invalid
 	let mut chain = String::new();
 	for i in 0..64 {
-		let key = rcgen::KeyPair::generate().unwrap();
+		let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
 		params.distinguished_name.push(rcgen::DnType::CommonName, format!("stranger {i}"));
 		chain.push_str(&params.self_signed(&key).unwrap().pem());

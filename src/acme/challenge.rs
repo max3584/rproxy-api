@@ -86,7 +86,7 @@ pub fn self_signed(names: &[String], acme_digest: Option<&[u8]>) -> Result<(Vec<
 	if let Some(digest) = acme_digest {
 		params.custom_extensions = vec![rcgen::CustomExtension::new_acme_identifier(digest)];
 	}
-	let key = rcgen::KeyPair::generate().map_err(|e| e.to_string())?;
+	let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(|e| e.to_string())?;
 	let cert = params.self_signed(&key).map_err(|e| e.to_string())?;
 	Ok((cert.der().to_vec(), key.serialize_der()))
 }

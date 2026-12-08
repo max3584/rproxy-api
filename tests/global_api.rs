@@ -1114,7 +1114,7 @@ async fn acme_through_the_api_moves_storage_and_keeps_the_old_one_protected() {
 	let (cert, key) = rproxy_api::acme::store::cert_files(&api_dir.join("store1"), "r", &["a.example.test".to_string()]);
 	let mut params = rcgen::CertificateParams::new(vec!["a.example.test".to_string()]).unwrap();
 	params.not_after = time::OffsetDateTime::now_utc() + time::Duration::days(60);
-	let k = rcgen::KeyPair::generate().unwrap();
+	let k = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 	rproxy_api::acme::store::write_private(Path::new(&key), k.serialize_pem().as_bytes()).unwrap();
 	rproxy_api::acme::store::write_private(Path::new(&cert), params.self_signed(&k).unwrap().pem().as_bytes()).unwrap();
 	// a rule restored before global.acme is in force waits for it

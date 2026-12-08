@@ -1479,7 +1479,7 @@ mod tests {
 
 	#[test]
 	fn inspects_certificate_expiry() {
-		let key = rcgen::KeyPair::generate().unwrap();
+		let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		let mut params = rcgen::CertificateParams::new(vec!["a.test".to_string()]).unwrap();
 		params.not_before = time::OffsetDateTime::from_unix_timestamp(1_000_000).unwrap();
 		params.not_after = time::OffsetDateTime::from_unix_timestamp(2_000_000_000).unwrap();

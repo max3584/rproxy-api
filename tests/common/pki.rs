@@ -58,7 +58,7 @@ impl Pki {
 		rproxy_api::net::files::private_umask();
 		let dir = std::env::temp_dir().join(format!("rproxy-pki-{tag}-{}", std::process::id()));
 		std::fs::create_dir_all(&dir).unwrap();
-		let ca_key = KeyPair::generate().unwrap();
+		let ca_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
 		params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
 		params.distinguished_name.push(DnType::CommonName, "rproxy test CA");
@@ -78,7 +78,7 @@ impl Pki {
 	pub fn tiers(tag: &str, n: usize) -> Pki {
 		let mut pki = Pki::new(tag);
 		for level in 0..n {
-			let key = KeyPair::generate().unwrap();
+			let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 			let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
 			params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
 			params.distinguished_name.push(DnType::CommonName, format!("rproxy test intermediate CA {}", level + 1));
@@ -122,7 +122,7 @@ impl Pki {
 
 	/// `not_after`: Unix seconds the certificate is valid until (it starts a year earlier).
 	fn issue_until(&self, name: &str, cn: &str, sans: &[&str], client: bool, not_after: Option<i64>, uris: &[&str]) -> Issued {
-		let key = KeyPair::generate().unwrap();
+		let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		let mut params = CertificateParams::new(sans.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
 		for u in uris {
 			params.subject_alt_names.push(rcgen::SanType::URI((*u).try_into().unwrap()));
@@ -163,7 +163,7 @@ impl Pki {
 
 	/// A self-signed CA certificate valid until `not_after`, written to `name`.pem.
 	pub fn ca_until(&self, name: &str, not_after: i64) -> String {
-		let key = KeyPair::generate().unwrap();
+		let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
 		params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
 		params.distinguished_name.push(DnType::CommonName, name);

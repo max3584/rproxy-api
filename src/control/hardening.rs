@@ -870,7 +870,7 @@ mod tests {
 	#[test]
 	fn client_certificate_names_are_dns_and_uri_sans_else_the_cn() {
 		let cert = |sans: Vec<rcgen::SanType>| {
-			let key = rcgen::KeyPair::generate().unwrap();
+			let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 			let mut p = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
 			p.subject_alt_names = sans;
 			p.distinguished_name.push(rcgen::DnType::CommonName, "cn-name");
@@ -969,17 +969,17 @@ mod tests {
 
 	#[test]
 	fn the_api_certificate_file_in_any_order() {
-		let ca_key = rcgen::KeyPair::generate().unwrap();
+		let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		let mut ca = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
 		ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
 		ca.distinguished_name.push(rcgen::DnType::CommonName, "api test CA");
 		let ca = ca.self_signed(&ca_key).unwrap();
-		let key = rcgen::KeyPair::generate().unwrap();
+		let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		let issuer = rcgen::Issuer::from_ca_cert_der(ca.der(), &ca_key).unwrap();
 		let leaf = rcgen::CertificateParams::new(vec!["api.test".to_string()]).unwrap().signed_by(&key, &issuer).unwrap();
 		let key_pem = key.serialize_pem();
 		let stranger = |cn: &str| {
-			let k = rcgen::KeyPair::generate().unwrap();
+			let k = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 			let mut p = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
 			p.distinguished_name.push(rcgen::DnType::CommonName, cn);
 			p.self_signed(&k).unwrap().pem()

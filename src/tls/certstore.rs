@@ -434,9 +434,9 @@ mod tests {
 		let _ = std::fs::remove_dir_all(&dir);
 		let domains = vec!["a.example.com".to_string()];
 		let (cert, key) = crate::acme::store::cert_files(&dir, "le", &domains);
-		let issued = rcgen::CertificateParams::new(domains.clone()).unwrap().self_signed(&rcgen::KeyPair::generate().unwrap()).unwrap();
+		let issued = rcgen::CertificateParams::new(domains.clone()).unwrap().self_signed(&rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap()).unwrap();
 		crate::acme::store::write_private(std::path::Path::new(&cert), issued.pem().as_bytes()).unwrap();
-		crate::acme::store::write_private(std::path::Path::new(&key), rcgen::KeyPair::generate().unwrap().serialize_pem().as_bytes()).unwrap();
+		crate::acme::store::write_private(std::path::Path::new(&key), rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap().serialize_pem().as_bytes()).unwrap();
 		let source = Source::Acme { cert: cert.clone(), key: key.clone(), id: crate::acme::CertId::new("le", &domains) };
 		assert!(Material::load(&source).is_err(), "the pair does not match");
 		let store = CertStore::default();
