@@ -271,6 +271,9 @@ pub struct Features {
 	/// (`403 not_owner`); rules whose creator is not known only with the token's
 	/// `allow_restored` (#401)
 	pub rule_owners: bool,
+	/// `global.acme.key_type`: `p256` (the default) or `p384` for the certificates ACME
+	/// obtains; DTLS takes ECDSA P-384 keys too (#432)
+	pub acme_key_type: bool,
 }
 
 /// Every name of `Features::forward_auth`.
@@ -351,6 +354,7 @@ impl Features {
 		global_api_acme: true,
 		static_overlay: true,
 		rule_owners: true,
+		acme_key_type: true,
 	};
 
 	/// Everything the settings can describe; for registering a startup rule
@@ -413,6 +417,7 @@ impl Features {
 		global_api_acme: true,
 		static_overlay: true,
 		rule_owners: true,
+		acme_key_type: true,
 	};
 
 	/// The first setting in `tls` / `http` that this build cannot run.

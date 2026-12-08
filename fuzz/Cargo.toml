@@ -23,6 +23,10 @@ tokio = { version = "1.53.1", features = ["rt", "time", "io-util"] }
 [workspace]
 members = ["."]
 
+# the same patched dtls as the main crate (#432; ../vendor/dtls/RPROXY_PATCH.md)
+[patch.crates-io]
+dtls = { path = "../vendor/dtls" }
+
 [profile.release]
 debug = 1
 

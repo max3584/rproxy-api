@@ -51,14 +51,21 @@ pub struct Pki {
 	intermediates: Vec<(Certificate, KeyPair)>,
 	/// The intermediates as a server would send them: nearest to the leaf first.
 	pub chain_file: Option<String>,
+	/// The key type of the CA, the intermediates and the certificates issued (P-256 unless `with_alg`).
+	alg: &'static rcgen::SignatureAlgorithm,
 }
 
 impl Pki {
 	pub fn new(tag: &str) -> Pki {
+		Pki::with_alg(tag, &rcgen::PKCS_ECDSA_P256_SHA256)
+	}
+
+	/// A PKI whose keys (CA and certificates) are all of `alg`, e.g. `PKCS_ECDSA_P384_SHA384`.
+	pub fn with_alg(tag: &str, alg: &'static rcgen::SignatureAlgorithm) -> Pki {
 		rproxy_api::net::files::private_umask();
 		let dir = std::env::temp_dir().join(format!("rproxy-pki-{tag}-{}", std::process::id()));
 		std::fs::create_dir_all(&dir).unwrap();
-		let ca_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+		let ca_key = KeyPair::generate_for(alg).unwrap();
 		let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
 		params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
 		params.distinguished_name.push(DnType::CommonName, "rproxy test CA");
@@ -66,7 +73,7 @@ impl Pki {
 		let ca = params.self_signed(&ca_key).unwrap();
 		let ca_file = dir.join("ca.pem").to_string_lossy().into_owned();
 		std::fs::write(&ca_file, ca.pem()).unwrap();
-		Pki { dir, ca, ca_key, ca_file, intermediates: vec![], chain_file: None }
+		Pki { dir, ca, ca_key, ca_file, intermediates: vec![], chain_file: None, alg }
 	}
 
 	/// Root → intermediate → leaf; `ca_file` holds only the root.
@@ -76,9 +83,14 @@ impl Pki {
 
 	/// Root → `n` intermediates → leaf (`n = 2` is a 4-tier PKI).
 	pub fn tiers(tag: &str, n: usize) -> Pki {
-		let mut pki = Pki::new(tag);
+		Pki::tiers_with_alg(tag, n, &rcgen::PKCS_ECDSA_P256_SHA256)
+	}
+
+	/// Root → `n` intermediates → leaf, every key of `alg`.
+	pub fn tiers_with_alg(tag: &str, n: usize, alg: &'static rcgen::SignatureAlgorithm) -> Pki {
+		let mut pki = Pki::with_alg(tag, alg);
 		for level in 0..n {
-			let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+			let key = KeyPair::generate_for(pki.alg).unwrap();
 			let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
 			params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
 			params.distinguished_name.push(DnType::CommonName, format!("rproxy test intermediate CA {}", level + 1));
@@ -122,7 +134,7 @@ impl Pki {
 
 	/// `not_after`: Unix seconds the certificate is valid until (it starts a year earlier).
 	fn issue_until(&self, name: &str, cn: &str, sans: &[&str], client: bool, not_after: Option<i64>, uris: &[&str]) -> Issued {
-		let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+		let key = KeyPair::generate_for(self.alg).unwrap();
 		let mut params = CertificateParams::new(sans.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
 		for u in uris {
 			params.subject_alt_names.push(rcgen::SanType::URI((*u).try_into().unwrap()));

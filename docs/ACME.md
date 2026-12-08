@@ -71,6 +71,7 @@ global:
       le-dns:  {account: letsencrypt, challenge: dns-01, dns_provider: pdns}
     rate_limit: {orders: 10, period: 1h}          # 既定。新しい発行と更新（失敗も）の回数の上限
     # renew_before: 30d                           # 既定は 30 日（寿命の 1/3 が短ければそちら）
+    # key_type: p384                              # 証明書の鍵（既定は p256。下の「証明書の鍵」）
     # dns_servers: ['10.0.0.53']                  # CNAME・ゾーン・TXT を調べる DNS（既定は /etc/resolv.conf）
     # dns_propagation_timeout: 2m                 # TXT が見えるまで待つ時間（過ぎたら CA に頼む）
     # http01_listen: ['0.0.0.0:80']               # 80 番に http のルールがないときの HTTP-01 の応答役
@@ -98,6 +99,7 @@ rules:
 - 汎用の REST のテンプレートでは `{fqdn}`（`_acme-challenge.…` の書き込み先。CNAME をたどった後。末尾の `.` なし）・`{value}`（TXT の値）・`{zone}`（ゾーン）・`{secret}`（`secret_file` の中身）を差し込めます。`{secret}` は URL には書けません（URL はログに出るため。ヘッダか本文に）。2xx 以外は失敗です。差し込む値は場所ごとにエスケープします（v0.4.18、#333。`{fqdn}`・`{zone}` は CNAME をたどった DNS の名前なので、ほかの人が決められる）：URL では RFC 3986 の非予約文字（英数字・`-`・`.`・`_`・`~`）以外をパーセント符号化、本文は `Content-Type` が JSON なら（`Content-Type` がなく `{` か `[` で始まる本文も）JSON の文字列の中身として、`application/x-www-form-urlencoded` なら（`Content-Type` がなく `=` か `&` を含む本文も）パーセント符号化、ほかはそのまま。`Content-Type` のない本文は形で判断するので、`=` や `&` を含む XML などは form としてパーセント符号化される：JSON・form 以外の本文には `Content-Type` を書く（`headers: {Content-Type: application/xml}` など。そのときは値をそのまま入れる）。置き換えは 1 回だけで、差し込んだ値の中の `{secret}` などは置き換えません。PowerDNS の URL のゾーンもパーセント符号化します。
 - 秘密のファイル（`api_key_file`・`secret_file`・`hmac_key_file`）と `ca_file` がなければ起動しません（設定の誤り）。読めない（権限）ときは、使うときに失敗して再試行します。
 - アカウントは最初の注文のときに CA に作ります（鍵は `key_file`、0600）。鍵が既にあれば、その鍵のアカウントを使います。ほかのツールで作ったアカウントの鍵（PKCS#8 の PEM、ECDSA P-256）も使えます。
+- 証明書の鍵（v0.4.24、#432、`features.acme_key_type`）：`key_type` は `p256`（ECDSA P-256、既定。省いたときも今までどおり）か `p384`（ECDSA P-384）。ほかの値は設定の誤り（API では `400 invalid`、設定ファイル・`--check-config` でも同じ文）。鍵は注文（新しい発行と更新）のたびに新しく作り、前の鍵は使い回しません。そのため `key_type` を変えても、使っている証明書はそのままで、次の注文・更新から新しい種類の鍵になります。すぐに替えたいときは `POST /acme/renew` で取り直します。
 
 ## 動き
 

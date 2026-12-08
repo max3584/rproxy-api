@@ -582,7 +582,7 @@ DTLS は UDP の上の TLS です。`protocol: udp` のルールで `mode: termi
         - {cert_file: /etc/rproxy/tls/coap.pem, key_file: /etc/rproxy/tls/coap.key}
 ```
 
-DTLS の鍵は PKCS#8（ファイルの先頭が `-----BEGIN PRIVATE KEY-----`）に限ります。WebRTC のメディア（DTLS-SRTP）は、証明書が SDP のフィンガープリントに結びついているので終端できません。passthrough でそのまま流します。
+DTLS の鍵は PKCS#8（ファイルの先頭が `-----BEGIN PRIVATE KEY-----`）に限ります。ECDSA P-384 の鍵も使えます（v0.4.24 から）。WebRTC のメディア（DTLS-SRTP）は、証明書が SDP のフィンガープリントに結びついているので終端できません。passthrough でそのまま流します。
 
 ### 4.5 STARTTLS（メール）
 
@@ -655,6 +655,7 @@ rules:
 - 証明書が取れるまでは、自己署名の仮の証明書を返します。ルールの表示の `acme` の `state` が `valid` になれば取れています。状態は `GET /acme` でも見られます。
 - 試すときは、Let's Encrypt の staging（`directory: https://acme-staging-v02.api.letsencrypt.org/directory`）を使うと、本番の回数の制限に当たりません。
 - API で ACME の証明書を使うルールを作るには、トークンに `acme:write` のスコープが要ります。
+- 証明書の鍵は ECDSA P-256 です。P-384 にしたいときは `global.acme` に `key_type: p384` と書きます（v0.4.24。次の注文・更新から）。
 - DNS-01 のプロバイダ、秘密を持つ補助プロセス、動いたままの変更は [ACME.md](ACME.md) で説明しています。
 
 ## 5. L7（`http` のルール）

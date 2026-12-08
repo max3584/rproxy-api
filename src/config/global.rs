@@ -2014,6 +2014,8 @@ fn redacted(item: &str, v: Value) -> Value {
 
 /// Parts of names whose values `redacted` masks.
 const SECRET_NAMES: [&str; 8] = ["headers", "body", "secret", "token", "key", "password", "credential", "eab"];
+/// Names with a part of `SECRET_NAMES` that are no secret: `acme.key_type` (`p256` / `p384`, #432).
+const NOT_SECRET: [&str; 1] = ["key_type"];
 
 fn redact_named(v: Value) -> Value {
 	match v {
@@ -2021,7 +2023,7 @@ fn redact_named(v: Value) -> Value {
 			m.into_iter()
 				.map(|(k, v)| {
 					let lower = k.to_ascii_lowercase();
-					let v = if SECRET_NAMES.iter().any(|n| lower.contains(n)) {
+					let v = if SECRET_NAMES.iter().any(|n| lower.contains(n)) && !NOT_SECRET.contains(&lower.as_str()) {
 						masked(v)
 					} else if lower == "url" || lower.ends_with("_url") {
 						match v {
@@ -2227,6 +2229,10 @@ mod tests {
 		assert_eq!(masked_url("http://u:p@h:8080/v1?k=t#f"), format!("http://{MASKED}@h:8080/v1?{MASKED}"));
 		assert_eq!(masked_url("http://h:8080/#f"), "http://h:8080/");
 		let cs = item("crowdsec").unwrap();
+		// acme through the API: key_type is shown (#432), key files are not
+		let a = item("acme").unwrap();
+		let v = shown(a, json!({"key_type": "p384", "accounts": {"le": {"key_file": "/k"}}}));
+		assert_eq!(v, json!({"key_type": "p384", "accounts": {"le": {"key_file": MASKED}}}));
 		let v = shown(cs, json!({"lapi_url": "http://u:p@lapi/?k=t", "appsec_url": "http://w/#x", "api_key_file": "/k"}));
 		assert_eq!(v, json!({"lapi_url": format!("http://{MASKED}@lapi/?{MASKED}"), "appsec_url": "http://w/", "api_key_file": "/k"}));
 	}

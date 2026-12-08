@@ -96,6 +96,28 @@ fn issuer_cn(der: &[u8]) -> String {
 }
 
 /// `global.acme` (without the `acme:` line, not indented); `extra` is added at the end.
+/// `key.pem` of the (only) certificate directory in `dir`.
+fn old_key_in(dir: &Path) -> PathBuf {
+	fs::read_dir(dir).unwrap().next().unwrap().unwrap().path().join("key.pem")
+}
+
+/// The named curve of a certificate's EC key (`None` for another kind of key).
+fn leaf_curve(der: &[u8]) -> Option<String> {
+	let (_, cert) = x509_parser::parse_x509_certificate(der).unwrap();
+	let spki = cert.public_key();
+	if spki.algorithm.algorithm != x509_parser::oid_registry::OID_KEY_TYPE_EC_PUBLIC_KEY {
+		return None;
+	}
+	let curve = spki.algorithm.parameters.as_ref().and_then(|p| p.as_oid().ok())?;
+	Some(if curve == x509_parser::oid_registry::OID_EC_P256 {
+		"P-256".into()
+	} else if curve == x509_parser::oid_registry::OID_NIST_EC_P384 {
+		"P-384".into()
+	} else {
+		curve.to_id_string()
+	})
+}
+
 fn acme_settings(dir: &Path, directory: &str, extra: &str) -> String {
 	fs::write(dir.join("pdns.key"), format!("{PDNS_KEY}\n")).unwrap();
 	fs::write(dir.join("relay.token"), format!("{RELAY_SECRET}\n")).unwrap();
@@ -919,12 +941,8 @@ async fn issues_certificates_from_pebble() {
 	let bad = unix_post(&socket, "/acme/revoke", r#"{"resolver": "dns", "domains": ["wild.example.test"], "reason": "nope"}"#).await;
 	assert!(bad.starts_with("HTTP/1.1 400"), "{bad}");
 	let before = served_cert(p_dns, "x.wild.example.test", &[]).await.unwrap().0;
-	// the issued key is P-256 (what DTLS rules can serve), whatever rcgen's default is
-	let (_, issued) = x509_parser::parse_x509_certificate(&before).unwrap();
-	let spki = issued.public_key();
-	assert_eq!(spki.algorithm.algorithm, x509_parser::oid_registry::OID_KEY_TYPE_EC_PUBLIC_KEY, "an EC key");
-	let curve = spki.algorithm.parameters.as_ref().and_then(|p| p.as_oid().ok());
-	assert_eq!(curve, Some(x509_parser::oid_registry::OID_EC_P256), "P-256");
+	// without key_type the issued key is P-256, whatever rcgen's default is (#428, #432)
+	assert_eq!(leaf_curve(&before).as_deref(), Some("P-256"));
 	let r = unix_post(&socket, "/acme/revoke", body).await;
 	assert!(r.starts_with("HTTP/1.1 200"), "{r}");
 	// the log is written by a background thread: wait for the lines
@@ -1191,6 +1209,29 @@ async fn acme_changes_while_running_with_pebble() {
 	let v = get("/config/global".into()).await;
 	assert_eq!(v["items"]["acme"]["source"], "api", "{v}");
 	assert!(!v.to_string().contains(RELAY_SECRET));
+
+	// key_type (#432): an unknown value is refused; p384 keeps the certificate in use (P-256,
+	// as issued without key_type) and the next order, here a forced renewal, is P-384
+	assert_eq!(leaf_curve(&served).as_deref(), Some("P-256"), "key_type left out");
+	let mut p385 = acme(&api_dir.join("store2"), "1s", http01_b, both.clone());
+	p385["acme"]["key_type"] = json!("p385");
+	let r = patch(p385).await;
+	assert_eq!(status_of(&r), 400, "{r}");
+	assert!(body_of(&r)["error"].as_str().is_some_and(|e| e.contains("key_type")), "{r}");
+	let mut p384 = acme(&api_dir.join("store2"), "1s", http01_b, both.clone());
+	p384["acme"]["key_type"] = json!("p384");
+	let r = patch(p384).await;
+	assert_eq!(status_of(&r), 200, "{r}");
+	assert_eq!(get("/config/global".into()).await["items"]["acme"]["value"]["key_type"], "p384");
+	assert_eq!(served_cert(p_alpn, "alpn.example.test", &[]).await.unwrap().0, served, "kept until the next order");
+	let r = unix_post(&socket, "/acme/renew", r#"{"resolver": "alpn", "domains": ["alpn.example.test"]}"#).await;
+	assert!(r.starts_with("HTTP/1.1 202"), "{r}");
+	wait_until("the P-384 certificate", 60, &logs, || async {
+		served_cert(p_alpn, "alpn.example.test", &[]).await.is_some_and(|(leaf, _)| leaf != served && leaf_curve(&leaf).as_deref() == Some("P-384"))
+	})
+	.await;
+	let key = rcgen::KeyPair::from_pem(&fs::read_to_string(old_key_in(&api_dir.join("store2/certs/alpn"))).unwrap()).unwrap();
+	assert!(key.is_compatible(&rcgen::PKCS_ECDSA_P384_SHA384), "the stored key is P-384");
 
 	// the rules gone, acme can go: the responder closes
 	for p in [p_alpn, p_rest] {

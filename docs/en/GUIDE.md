@@ -582,7 +582,7 @@ DTLS is TLS over UDP. In a `protocol: udp` rule, `mode: terminate` makes rproxy 
         - {cert_file: /etc/rproxy/tls/coap.pem, key_file: /etc/rproxy/tls/coap.key}
 ```
 
-DTLS keys must be PKCS#8 (the file starts with `-----BEGIN PRIVATE KEY-----`). WebRTC media (DTLS-SRTP) cannot be terminated, because its certificate is tied to the fingerprint in the SDP. Pass it through as is.
+DTLS keys must be PKCS#8 (the file starts with `-----BEGIN PRIVATE KEY-----`). ECDSA P-384 keys work too (from v0.4.24). WebRTC media (DTLS-SRTP) cannot be terminated, because its certificate is tied to the fingerprint in the SDP. Pass it through as is.
 
 ### 4.5 STARTTLS (mail)
 
@@ -655,6 +655,7 @@ Operational notes:
 - Until the certificate arrives, rproxy serves a temporary self-signed one. When the rule's `acme` `state` becomes `valid`, the certificate is in place. `GET /acme` also shows the state.
 - For trials, use the Let's Encrypt staging environment (`directory: https://acme-staging-v02.api.letsencrypt.org/directory`) so you do not hit the production rate limits.
 - Creating a rule that uses an ACME certificate through the API needs the `acme:write` scope on the token.
+- The certificates' key is ECDSA P-256. For P-384, write `key_type: p384` in `global.acme` (v0.4.24; from the next order or renewal).
 - DNS-01 providers, the helper process that holds secrets, and changes while running are covered in [ACME.md](ACME.md).
 
 ## 5. L7 (`http` rules)

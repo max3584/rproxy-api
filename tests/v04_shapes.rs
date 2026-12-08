@@ -34,7 +34,7 @@ async fn capabilities_list_every_v0_4_feature_as_on() {
 	// all implemented (tests/api_hardening.rs, rulesets.rs, geoip.rs, outlier.rs, plan.rs, persist.rs, limits.rs, handoff.rs, self_update.rs)
 	for flag in [
 		"client_cert_auth", "token_expiry", "api_lockout", "rulesets", "labels", "conditions", "readyz", "geoip", "outlier_detection",
-		"dry_run", "persistence", "limits", "bandwidth", "handoff", "self_update",
+		"dry_run", "persistence", "limits", "bandwidth", "handoff", "self_update", "acme_key_type",
 	] {
 		assert_eq!(f[flag], true, "{flag}: {caps}");
 	}
