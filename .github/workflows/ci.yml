@@ -24,7 +24,7 @@ jobs:
   test:
     name: clippy + tests (with MariaDB)
     runs-on: ubuntu-latest
-    container: alpine:3.24
+    container: alpine:3.25
     steps:
       # git: actions/checkout、tar・zstd: actions/cache（busybox の tar では足りない）、gcc・musl-dev: ring と zstd-sys
       # tests/acme.rs obtains certificates from Pebble (the ACME test CA) with PowerDNS (pdns-doc has its schema)
@@ -78,7 +78,7 @@ jobs:
     name: transparent mode (network namespaces)
     runs-on: ubuntu-latest
     container:
-      image: alpine:3.24
+      image: alpine:3.25
       # 名前空間・veth・nft / iptables（ホストのカーネル）を使う
       options: --privileged
     steps:
@@ -117,7 +117,7 @@ jobs:
     name: kernel offload (eBPF / XDP)
     runs-on: ubuntu-latest
     container:
-      image: alpine:3.24
+      image: alpine:3.25
       options: --privileged
     steps:
       - name: packages
@@ -141,7 +141,7 @@ jobs:
   package:
     name: release binary and .deb (musl)
     runs-on: ubuntu-latest
-    container: alpine:3.24
+    container: alpine:3.25
     steps:
       - name: packages
         run: apk add --no-cache bash git tar zstd curl gcc musl-dev shellcheck
@@ -220,7 +220,7 @@ jobs:
     name: config page (site/config)
     needs: package
     runs-on: ubuntu-latest
-    container: alpine:3.24
+    container: alpine:3.25
     steps:
       # coreutils: sha256sum --quiet・realpath -m、python3 + py3-yaml: kubeconform の openapi2jsonschema.py
       - name: packages
