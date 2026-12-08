@@ -186,7 +186,7 @@ async fn a_key_that_belongs_to_no_certificate_is_rejected() {
 fn strangers(n: usize) -> Vec<CertificateDer<'static>> {
 	(0..n)
 		.map(|i| {
-			let key = rcgen::KeyPair::generate().unwrap();
+			let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 			let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
 			params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
 			params.distinguished_name.push(rcgen::DnType::CommonName, format!("stranger {i}"));

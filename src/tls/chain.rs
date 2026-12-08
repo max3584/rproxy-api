@@ -303,17 +303,17 @@ mod tests {
 
 	/// root → intermediate 1 → intermediate 2 → leaf.
 	fn pki() -> Pki {
-		let root_key = KeyPair::generate().unwrap();
+		let root_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		let root = ca("root").self_signed(&root_key).unwrap();
-		let k1 = KeyPair::generate().unwrap();
+		let k1 = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		let int1 = ca("int1").signed_by(&k1, &Issuer::from_ca_cert_der(root.der(), &root_key).unwrap()).unwrap();
-		let k2 = KeyPair::generate().unwrap();
+		let k2 = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		let int2 = ca("int2").signed_by(&k2, &Issuer::from_ca_cert_der(int1.der(), &k1).unwrap()).unwrap();
-		let leaf_key = KeyPair::generate().unwrap();
+		let leaf_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		let leaf = leaf_params("leaf.test").signed_by(&leaf_key, &Issuer::from_ca_cert_der(int2.der(), &k2).unwrap()).unwrap();
-		let sk = KeyPair::generate().unwrap();
+		let sk = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		let stranger = ca("stranger").self_signed(&sk).unwrap();
-		let fk = KeyPair::generate().unwrap();
+		let fk = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		let fake_int1 = ca("int1").signed_by(&fk, &Issuer::from_ca_cert_der(root.der(), &root_key).unwrap()).unwrap();
 		Pki {
 			root: root.der().clone(),
@@ -400,7 +400,7 @@ mod tests {
 	fn the_key_picks_the_leaf() {
 		let p = pki();
 		// a key no certificate holds: the input stays, for the key check to report
-		let other = KeyPair::generate().unwrap();
+		let other = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		let o = order(vec![p.int2.clone(), p.leaf.clone()], Some(other.subject_public_key_info().as_slice()), NOW).unwrap();
 		assert_eq!(o, as_is(&[&p.int2, &p.leaf]));
 		assert!(matches!(order(vec![CertificateDer::from(vec![1u8, 2, 3])], None, NOW), Err(OrderError::Parse(_))));
@@ -450,7 +450,7 @@ mod tests {
 	fn too_many_certificates_are_refused() {
 		let mut certs = vec![];
 		for i in 0..=MAX_CERTS {
-			let k = KeyPair::generate().unwrap();
+			let k = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 			certs.push(ca(&format!("ca{i}")).self_signed(&k).unwrap().der().clone());
 		}
 		assert_eq!(order(certs.clone(), None, NOW), Err(OrderError::TooMany(MAX_CERTS + 1)));
@@ -471,14 +471,14 @@ mod tests {
 	/// ISRG-like: R3 issued by X1; X1 both self-signed and cross-signed by DST (same key).
 	#[test]
 	fn cross_signed_two_path_chains() {
-		let dst_key = KeyPair::generate().unwrap();
+		let dst_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		let dst = ca("DST").self_signed(&dst_key).unwrap();
-		let x1_key = KeyPair::generate().unwrap();
+		let x1_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		let x1 = ca("X1").self_signed(&x1_key).unwrap();
 		let x1_cross = ca("X1").signed_by(&x1_key, &Issuer::from_ca_cert_der(dst.der(), &dst_key).unwrap()).unwrap();
-		let r3_key = KeyPair::generate().unwrap();
+		let r3_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		let r3 = ca("R3").signed_by(&r3_key, &Issuer::from_ca_cert_der(x1.der(), &x1_key).unwrap()).unwrap();
-		let leaf_key = KeyPair::generate().unwrap();
+		let leaf_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		let leaf = leaf_params("x.test").signed_by(&leaf_key, &Issuer::from_ca_cert_der(r3.der(), &r3_key).unwrap()).unwrap();
 		let (dst, x1, x1_cross, r3, leaf) = (dst.der(), x1.der(), x1_cross.der(), r3.der(), leaf.der());
 		let spki = leaf_key.subject_public_key_info();
@@ -497,12 +497,12 @@ mod tests {
 	/// Self-issued but not self-signed (a key rollover: same name, signed by the old key).
 	#[test]
 	fn a_self_issued_certificate_is_not_a_root() {
-		let old_key = KeyPair::generate().unwrap();
+		let old_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		let root = ca("root").self_signed(&old_key).unwrap();
-		let new_key = KeyPair::generate().unwrap();
+		let new_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		let rollover = ca("root").signed_by(&new_key, &Issuer::from_ca_cert_der(root.der(), &old_key).unwrap()).unwrap();
 		let new_issuer = Issuer::from_ca_cert_der(rollover.der(), &new_key).unwrap();
-		let leaf_key = KeyPair::generate().unwrap();
+		let leaf_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		let leaf = leaf_params("r.test").signed_by(&leaf_key, &new_issuer).unwrap();
 		let (root, rollover, leaf) = (root.der(), rollover.der(), leaf.der());
 		let o = order(owned(&[root, leaf, rollover]), Some(leaf_key.subject_public_key_info().as_slice()), NOW).unwrap();

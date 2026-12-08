@@ -605,12 +605,12 @@ fn start_pebble(dir: &Path, pebble: &str, dns: u16, http_port: u16, tls_port: u1
 
 /// `start_pebble` with more of Pebble's environment (`PEBBLE_VA_ALWAYS_VALID`).
 fn start_pebble_with(dir: &Path, pebble: &str, dns: u16, http_port: u16, tls_port: u16, env: &[(&str, &str)]) -> (Proc, String, PathBuf) {
-	let ca = rcgen::KeyPair::generate().unwrap();
+	let ca = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 	let mut ca_params = rcgen::CertificateParams::new(vec![]).unwrap();
 	ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
 	ca_params.distinguished_name.push(rcgen::DnType::CommonName, "pebble WFE test CA");
 	let ca_cert = ca_params.self_signed(&ca).unwrap();
-	let key = rcgen::KeyPair::generate().unwrap();
+	let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 	let params = rcgen::CertificateParams::new(vec!["127.0.0.1".to_string(), "localhost".to_string()]).unwrap();
 	let cert = params.signed_by(&key, &rcgen::Issuer::from_ca_cert_der(ca_cert.der(), &ca).unwrap()).unwrap();
 	fs::write(dir.join("wfe.pem"), cert.pem()).unwrap();

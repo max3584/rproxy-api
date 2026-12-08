@@ -175,7 +175,7 @@ mod tests {
 	fn san_names_and_uris() {
 		let mut params = rcgen::CertificateParams::new(vec!["abc.example.com".to_string(), "*.wild.example".to_string()]).unwrap();
 		params.subject_alt_names.push(rcgen::SanType::URI("spiffe://abc.example.com/test-identity".try_into().unwrap()));
-		let key = rcgen::KeyPair::generate().unwrap();
+		let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		let der = params.self_signed(&key).unwrap().der().to_vec();
 		let has = |names: &[&str]| san_matches(&der, &names.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
 		assert!(has(&["abc.example.com"]));

@@ -1273,7 +1273,8 @@ impl Acme {
 		if status != OrderStatus::Ready {
 			return Err(format!("the order is {status:?}"));
 		}
-		let key = rcgen::KeyPair::generate().map_err(|e| e.to_string())?;
+		// P-256 by name: rcgen 0.14.12 made generate() P-384, which DTLS cannot serve
+		let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(|e| e.to_string())?;
 		let mut params = rcgen::CertificateParams::new(id.domains.clone()).map_err(|e| format!("CSR: {e}"))?;
 		params.distinguished_name = rcgen::DistinguishedName::new();
 		let csr = params.serialize_request(&key).map_err(|e| format!("CSR: {e}"))?;
@@ -1364,7 +1365,7 @@ mod tests {
 		let mut params = rcgen::CertificateParams::new(id.domains.clone()).unwrap();
 		params.not_before = time::OffsetDateTime::from_unix_timestamp(now() - 86_400).unwrap();
 		params.not_after = time::OffsetDateTime::from_unix_timestamp(now() + 89 * 86_400).unwrap();
-		let k = rcgen::KeyPair::generate().unwrap();
+		let k = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		let issued = params.self_signed(&k).unwrap();
 		store::write_private(Path::new(&cert), issued.pem().as_bytes()).unwrap();
 		store::write_private(Path::new(&key), k.serialize_pem().as_bytes()).unwrap();
@@ -1376,7 +1377,7 @@ mod tests {
 		assert_eq!(m.status(&id).unwrap().state, "renewing");
 		// killed between writing a new key and its certificate: obtained again at once
 		m.set_wanted(BTreeSet::new());
-		store::write_private(Path::new(&key), rcgen::KeyPair::generate().unwrap().serialize_pem().as_bytes()).unwrap();
+		store::write_private(Path::new(&key), rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap().serialize_pem().as_bytes()).unwrap();
 		m.set_wanted([id.clone()].into());
 		assert_eq!(m.status(&id).unwrap().state, "pending", "a key that does not belong to the certificate");
 		store::write_private(Path::new(&key), k.serialize_pem().as_bytes()).unwrap();
@@ -1421,7 +1422,7 @@ mod tests {
 			let mut params = rcgen::CertificateParams::new(id.domains.clone()).unwrap();
 			params.not_before = time::OffsetDateTime::from_unix_timestamp(now() - 86_400).unwrap();
 			params.not_after = time::OffsetDateTime::from_unix_timestamp(now() + days * 86_400).unwrap();
-			let k = rcgen::KeyPair::generate().unwrap();
+			let k = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 			store::write_private(Path::new(&key), k.serialize_pem().as_bytes()).unwrap();
 			store::write_private(Path::new(&cert), params.self_signed(&k).unwrap().pem().as_bytes()).unwrap();
 		};
@@ -1474,7 +1475,7 @@ mod tests {
 		let mut params = rcgen::CertificateParams::new(id.domains.clone()).unwrap();
 		params.not_before = time::OffsetDateTime::from_unix_timestamp(now() - 86_400).unwrap();
 		params.not_after = time::OffsetDateTime::from_unix_timestamp(now() + days * 86_400).unwrap();
-		let k = rcgen::KeyPair::generate().unwrap();
+		let k = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
 		store::write_private(Path::new(&key), k.serialize_pem().as_bytes()).unwrap();
 		store::write_private(Path::new(&cert), params.self_signed(&k).unwrap().pem().as_bytes()).unwrap();
 	}
@@ -1494,7 +1495,7 @@ mod tests {
 		assert!(old.state.lock().unwrap().certs[&id].issued.is_some());
 		// the key replaced, the certificate not yet
 		let (_, key) = old.files(&id);
-		store::write_private(Path::new(&key), rcgen::KeyPair::generate().unwrap().serialize_pem().as_bytes()).unwrap();
+		store::write_private(Path::new(&key), rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap().serialize_pem().as_bytes()).unwrap();
 		let carried = new.carry_files(&old);
 		assert_eq!(carried.held.get(&id), Some(&None), "nothing held: ordered again");
 		assert!(carried.staged.is_empty());
