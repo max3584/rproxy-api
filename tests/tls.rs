@@ -899,10 +899,10 @@ async fn a_tls_route_spreads_over_several_targets() {
 	let pki = Pki::new("sni-targets");
 	let cert = pki.server("backend", &["a.test", "f.test"]);
 	let (a, b, fallback) = (tls_backend(&pki, &cert, "A:").await, tls_backend(&pki, &cert, "B:").await, tls_backend(&pki, &cert, "D:").await);
-	let dead = {
-		let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-		l.local_addr().unwrap().port()
-	};
+	// bound but not listening: connections are refused, and no other test can take the port
+	let dead_socket = tokio::net::TcpSocket::new_v4().unwrap();
+	dead_socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+	let dead = dead_socket.local_addr().unwrap().port();
 	let h = harness().await;
 	let port = free_port();
 	let tls = json!({

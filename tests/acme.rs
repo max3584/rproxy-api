@@ -921,7 +921,13 @@ async fn issues_certificates_from_pebble() {
 	let before = served_cert(p_dns, "x.wild.example.test", &[]).await.unwrap().0;
 	let r = unix_post(&socket, "/acme/revoke", body).await;
 	assert!(r.starts_with("HTTP/1.1 200"), "{r}");
-	assert!(rp.log().contains(r#""event":"acme.revoke""#) && rp.log().contains(r#""action":"acme.revoke""#), "{}", logs());
+	// the log is written by a background thread: wait for the lines
+	wait_until("the revoke in the log", 10, &logs, || async {
+		let log = rp.log();
+		log.contains(r#""event":"acme.revoke""#)
+			&& log.lines().any(|l| l.contains(r#""action":"acme.revoke""#) && l.contains(r#""outcome":"ok""#))
+	})
+	.await;
 	wait_until("the replacement of the revoked certificate", 60, &logs, || async {
 		served_cert(p_dns, "x.wild.example.test", &[]).await.is_some_and(|(leaf, _)| leaf != before)
 	})
