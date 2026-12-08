@@ -820,12 +820,19 @@ impl Http {
 		let (mut send, _ep) = self.h3().await;
 		let (parts, mut body) = req.into_parts();
 		let mut stream = send.send_request(hyper::Request::from_parts(parts, ())).await.unwrap();
+		// rproxy may answer before the body is read and stop the sending side
+		// (STOP_SENDING with H3_NO_ERROR, RFC 9114 §4.1): the response still comes
+		let mut sending = true;
 		while let Some(frame) = body.frame().await {
 			if let Some(d) = frame.unwrap().data_ref() {
-				stream.send_data(d.clone()).await.unwrap();
+				if sending && stream.send_data(d.clone()).await.is_err() {
+					sending = false;
+				}
 			}
 		}
-		stream.finish().await.unwrap();
+		if sending {
+			let _ = stream.finish().await;
+		}
 		let resp = stream.recv_response().await.unwrap();
 		let mut h = Sha256::new();
 		let (mut len, mut raw) = (0u64, vec![]);
