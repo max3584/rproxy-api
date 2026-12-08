@@ -836,6 +836,14 @@ pub const FORWARDING_HEADERS: &[&str] = &[
 	"x-client-verify",
 ];
 
+/// A header value from a string, keeping bytes 0x80 and above (UTF-8 such as
+/// Japanese text) as obs-text, as rproxy always has. http 1.6 made
+/// `HeaderValue::from_str` and `TryFrom<&str|String>` refuse them; build header
+/// values from strings with this (or pass `as_bytes()`), not with those.
+pub fn header_value(s: &str) -> Result<hyper::header::HeaderValue, hyper::header::InvalidHeaderValue> {
+	hyper::header::HeaderValue::from_bytes(s.as_bytes())
+}
+
 /// Whether `name` is one of `FORWARDING_HEADERS`.
 pub fn is_forwarding_header(name: &str) -> bool {
 	let name = name.to_ascii_lowercase().replace('_', "-");

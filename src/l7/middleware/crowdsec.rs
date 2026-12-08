@@ -390,7 +390,7 @@ impl Bouncer {
 		let base = self.lapi.to_string();
 		let url = format!("{}/v1/decisions/stream?startup={startup}", base.trim_end_matches('/'));
 		let mut headers = HeaderMap::new();
-		headers.insert(HeaderName::from_static("x-api-key"), HeaderValue::from_str(&key).map_err(|e| e.to_string())?);
+		headers.insert(HeaderName::from_static("x-api-key"), crate::l7::header_value(&key).map_err(|e| e.to_string())?);
 		let (status, body) = call(&self.tls, Method::GET, &url, headers, Bytes::new(), LAPI_TIMEOUT).await?;
 		if status != StatusCode::OK {
 			return Err(format!("LAPI answered {status}"));
@@ -464,7 +464,7 @@ impl Bouncer {
 			}
 		}
 		let mut set = |name: &'static str, value: &str| {
-			if let Ok(v) = HeaderValue::from_str(value) {
+			if let Ok(v) = crate::l7::header_value(value) {
 				headers.insert(HeaderName::from_static(name), v);
 			}
 		};
@@ -584,7 +584,7 @@ pub(super) async fn call_max(
 		let mut req = Request::builder().method(method).uri(path);
 		let h = req.headers_mut().expect("builder without errors");
 		*h = headers;
-		h.insert(header::HOST, HeaderValue::from_str(authority.as_str()).map_err(|e| e.to_string())?);
+		h.insert(header::HOST, crate::l7::header_value(authority.as_str()).map_err(|e| e.to_string())?);
 		h.insert(header::USER_AGENT, HeaderValue::from_static(concat!("rproxy-api/", env!("CARGO_PKG_VERSION"))));
 		let req = req.body(Full::new(body)).map_err(|e| e.to_string())?;
 		let resp = sender.send_request(req).await.map_err(|e| e.to_string())?;

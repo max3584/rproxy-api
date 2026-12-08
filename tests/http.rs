@@ -23,7 +23,8 @@ async fn echo_backend(tag: &'static str) -> SocketAddr {
 		if req.uri().path() == "/slow" {
 			tokio::time::sleep(Duration::from_secs(2)).await;
 		}
-		let h = |n: &str| req.headers().get(n).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+		// lossy UTF-8: non-ASCII values (obs-text) are shown, not dropped
+		let h = |n: &str| req.headers().get(n).map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned()).unwrap_or_default();
 		axum::Json(json!({
 			"tag": tag, "uri": req.uri().to_string(), "host": h("host"), "xff": h("x-forwarded-for"),
 			"proto": h("x-forwarded-proto"), "xhost": h("x-forwarded-host"), "real": h("x-real-ip"),
@@ -452,9 +453,52 @@ async fn raw(port: u16, method: reqwest::Method, host: &str, path: &str, headers
 	let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
 	let mut req = client.request(method, format!("http://127.0.0.1:{port}{path}")).header("Host", host);
 	for (k, v) in headers {
-		req = req.header(*k, *v);
+		// bytes, not &str: http 1.6 refuses non-ASCII in a &str value
+		req = req.header(*k, v.as_bytes());
 	}
 	req.timeout(Duration::from_secs(10)).send().await.unwrap()
+}
+
+#[tokio::test]
+async fn non_ascii_header_values_are_kept() {
+	// header values with bytes 0x80 and above (UTF-8 text) have always been accepted in the
+	// `headers` middleware and passed on from clients; http 1.6 refuses them in from_str (#431)
+	let h = harness().await;
+	let a = echo_backend("A").await;
+	let port = free_port();
+	let (status, v) = h
+		.post(http_rule(
+			port,
+			json!({
+				"routes": [{"name": "r", "match": "PathPrefix(`/`)", "to": url(a), "middlewares": ["jp"]}],
+				"middlewares": {"jp": {"headers": {
+					"request": {"set": {"X-A": "日本語の値"}},
+					"response": {"set": {"X-Served-By": "東京"}},
+				}}},
+			}),
+		))
+		.await;
+	assert_eq!(status, StatusCode::CREATED, "{v}");
+	let r = raw(port, reqwest::Method::GET, "x.test", "/p", &[("x-b", "クライアントの値")]).await;
+	assert_eq!(r.status(), StatusCode::OK);
+	assert_eq!(r.headers()["x-served-by"].as_bytes(), "東京".as_bytes());
+	let v: Value = r.json().await.unwrap();
+	assert_eq!((v["xa"].as_str(), v["xb"].as_str()), (Some("日本語の値"), Some("クライアントの値")), "{v}");
+
+	// a PATCH with the same value is accepted as well
+	let key = format!("tcp/127.0.0.1/{port}");
+	let (status, v) = h
+		.patch(
+			&key,
+			json!({"http": {
+				"routes": [{"name": "r", "match": "PathPrefix(`/`)", "to": url(a), "middlewares": ["jp"]}],
+				"middlewares": {"jp": {"headers": {"request": {"add": {"X-A": "追加"}}}}},
+			}}),
+		)
+		.await;
+	assert_eq!(status, StatusCode::OK, "{v}");
+	let (_, v) = get(port, "x.test", "/p").await;
+	assert_eq!(v["xa"].as_str(), Some("追加"), "{v}");
 }
 
 #[tokio::test]

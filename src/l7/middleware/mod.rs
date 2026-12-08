@@ -190,7 +190,7 @@ impl Middleware {
 }
 
 fn value(v: &str, what: &str) -> Result<HeaderValue, ApiError> {
-	HeaderValue::from_str(v).map_err(|_| ApiError::invalid(format!("{what}: {v:?} is not a valid header value")))
+	crate::l7::header_value(v).map_err(|_| ApiError::invalid(format!("{what}: {v:?} is not a valid header value")))
 }
 
 fn name(n: &str, what: &str) -> Result<HeaderName, ApiError> {
@@ -622,7 +622,7 @@ fn apply(headers: &mut HeaderMap, ops: &HeaderOps) {
 		let Ok(n) = HeaderName::from_bytes(n.as_bytes()) else { continue };
 		if v.is_empty() {
 			headers.remove(n);
-		} else if let Ok(v) = HeaderValue::from_str(v) {
+		} else if let Ok(v) = crate::l7::header_value(v) {
 			headers.insert(n, v);
 		}
 	}
@@ -649,7 +649,7 @@ fn redirect_status(status: Option<u16>, what: &str) -> Result<Option<StatusCode>
 }
 
 fn insert(headers: &mut HeaderMap, name: HeaderName, v: &str) {
-	if let Ok(v) = HeaderValue::from_str(v) {
+	if let Ok(v) = crate::l7::header_value(v) {
 		headers.insert(name, v);
 	}
 }
@@ -725,7 +725,7 @@ fn redirect(location: &str, permanent: bool, status: Option<StatusCode>, method:
 	});
 	let mut resp = text(status, status.canonical_reason().unwrap_or(""));
 	*resp.status_mut() = status;
-	match HeaderValue::from_str(location) {
+	match crate::l7::header_value(location) {
 		Ok(v) => {
 			resp.headers_mut().insert(header::LOCATION, v);
 			resp

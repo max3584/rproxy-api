@@ -30,7 +30,7 @@ pub fn secure_transport(unix: bool, tls: bool, peer: Option<SocketAddr>) -> bool
 }
 
 fn etag(view: &CertView) -> [(header::HeaderName, HeaderValue); 1] {
-	[(header::ETAG, HeaderValue::from_str(&format!("\"{}\"", view.fingerprint_sha256)).unwrap_or(HeaderValue::from_static("\"\"")))]
+	[(header::ETAG, crate::l7::header_value(&format!("\"{}\"", view.fingerprint_sha256)).unwrap_or(HeaderValue::from_static("\"\"")))]
 }
 
 fn if_match(headers: &HeaderMap) -> Result<Option<String>, ApiError> {

@@ -400,7 +400,7 @@ impl BasicAuth {
 			None => None,
 		};
 		let realm = realm.unwrap_or(DEFAULT_REALM);
-		if realm.contains('"') || HeaderValue::from_str(realm).is_err() {
+		if realm.contains('"') || crate::l7::header_value(realm).is_err() {
 			return Err(ApiError::invalid(format!("middleware {name}: realm {realm:?}")));
 		}
 		Ok(BasicAuth {
@@ -476,7 +476,7 @@ impl BasicAuth {
 	}
 
 	pub fn challenge(&self) -> HeaderValue {
-		HeaderValue::from_str(&format!("Basic realm=\"{}\"", self.realm)).unwrap_or(HeaderValue::from_static("Basic"))
+		crate::l7::header_value(&format!("Basic realm=\"{}\"", self.realm)).unwrap_or(HeaderValue::from_static("Basic"))
 	}
 }
 
@@ -574,7 +574,7 @@ impl ForwardAuth {
 			if trust && out.contains_key(&name) {
 				return;
 			}
-			if let Ok(v) = HeaderValue::from_str(value) {
+			if let Ok(v) = crate::l7::header_value(value) {
 				out.insert(name, v);
 			}
 		};
@@ -584,7 +584,7 @@ impl ForwardAuth {
 		set(&mut out, "x-forwarded-uri", parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("/"));
 		if trust {
 			if let Some(v) = parts.headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-				if let Ok(v) = HeaderValue::from_str(&format!("{v}, {client}")) {
+				if let Ok(v) = crate::l7::header_value(&format!("{v}, {client}")) {
 					out.insert("x-forwarded-for", v);
 				}
 			}
@@ -650,7 +650,7 @@ mod tests {
 	fn basic(user: &str, password: &str) -> HeaderMap {
 		let mut h = HeaderMap::new();
 		let v = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"));
-		h.insert(header::AUTHORIZATION, HeaderValue::from_str(&format!("Basic {v}")).unwrap());
+		h.insert(header::AUTHORIZATION, crate::l7::header_value(&format!("Basic {v}")).unwrap());
 		h
 	}
 

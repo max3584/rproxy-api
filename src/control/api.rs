@@ -761,7 +761,7 @@ fn put_preconditions(headers: &axum::http::HeaderMap) -> AppResult<(Option<Strin
 }
 
 fn etag_header(etag: &str) -> [(header::HeaderName, header::HeaderValue); 1] {
-	[(header::ETAG, header::HeaderValue::from_str(etag).unwrap_or(header::HeaderValue::from_static("\"\"")))]
+	[(header::ETAG, crate::l7::header_value(etag).unwrap_or(header::HeaderValue::from_static("\"\"")))]
 }
 
 /// The ports of an overlay change (#397), looked at by the registry in turn with reloads: the

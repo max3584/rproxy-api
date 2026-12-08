@@ -180,7 +180,7 @@ pub fn compress(resp: Response<Body>, encoding: Encoding) -> Response<Body> {
 	h.append(header::VARY, HeaderValue::from_static("Accept-Encoding"));
 	// the bytes differ now; a strong validator would lie
 	if let Some(etag) = h.get(header::ETAG).and_then(|v| v.to_str().ok()).filter(|e| !e.starts_with("W/")) {
-		if let Ok(weak) = HeaderValue::from_str(&format!("W/{etag}")) {
+		if let Ok(weak) = crate::l7::header_value(&format!("W/{etag}")) {
 			h.insert(header::ETAG, weak);
 		}
 	}
@@ -324,7 +324,7 @@ mod tests {
 		let h = |pairs: &[(&str, &str)]| {
 			let mut m = HeaderMap::new();
 			for (k, v) in pairs {
-				m.insert(header::HeaderName::from_bytes(k.as_bytes()).unwrap(), HeaderValue::from_str(v).unwrap());
+				m.insert(header::HeaderName::from_bytes(k.as_bytes()).unwrap(), crate::l7::header_value(v).unwrap());
 			}
 			m
 		};

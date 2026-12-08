@@ -279,8 +279,8 @@ impl Provider {
 		let req = Request::builder()
 			.method(Method::POST)
 			.uri(format!("{base}/update"))
-			.header("X-Api-User", &account.username)
-			.header("X-Api-Key", &account.password)
+			.header("X-Api-User", account.username.as_bytes())
+			.header("X-Api-Key", account.password.as_bytes())
 			.header("Content-Type", "application/json")
 			.body(Bytes::from(body))
 			.map_err(|e| excerpt(e.to_string().as_bytes(), &account.password))?;
@@ -328,7 +328,7 @@ impl Provider {
 
 	async fn powerdns(&self, method: Method, url: String, body: Option<serde_json::Value>) -> Result<Bytes, String> {
 		let key = read_secret(self.spec.api_key_file.as_deref().unwrap_or_default()).await?;
-		let mut req = Request::builder().method(method).uri(&url).header("X-API-Key", &key).header("Accept", "application/json");
+		let mut req = Request::builder().method(method).uri(&url).header("X-API-Key", key.as_bytes()).header("Accept", "application/json");
 		if body.is_some() {
 			req = req.header("Content-Type", "application/json");
 		}
@@ -425,7 +425,7 @@ impl Provider {
 		let url = fill(&call.url, w, "", Escape::Url);
 		let mut req = Request::builder().method(method).uri(&url);
 		for (name, value) in &call.headers {
-			req = req.header(name.as_str(), fill(value, w, &secret, Escape::Raw));
+			req = req.header(name.as_str(), fill(value, w, &secret, Escape::Raw).as_bytes());
 		}
 		let body = call.body.as_deref().map(|b| fill(b, w, &secret, Escape::body(call))).unwrap_or_default();
 		let req = req.body(Bytes::from(body)).map_err(|e| format!("{url}: {}", excerpt(e.to_string().as_bytes(), &secret)))?;
