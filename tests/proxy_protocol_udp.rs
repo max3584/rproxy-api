@@ -268,7 +268,7 @@ const ALPN: &[u8] = b"echo";
 
 /// A QUIC echo server: every bidirectional stream gets `tag` + what was sent.
 async fn quic_backend(issued: &Issued, tag: &'static str) -> SocketAddr {
-	let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+	let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(rproxy_api::tls::crypto_provider()))
 		.with_protocol_versions(&[&rustls::version::TLS13])
 		.unwrap()
 		.with_no_client_auth()
@@ -294,7 +294,7 @@ async fn quic_backend(issued: &Issued, tag: &'static str) -> SocketAddr {
 }
 
 fn quic_client(pki: &Pki) -> quinn::Endpoint {
-	let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+	let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(rproxy_api::tls::crypto_provider()))
 		.with_protocol_versions(&[&rustls::version::TLS13])
 		.unwrap()
 		.with_root_certificates(pki.roots())

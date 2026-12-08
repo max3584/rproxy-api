@@ -116,8 +116,8 @@ rule "{\"protocol\":\"tcp\",\"listen_addr\":\"127.0.0.1\",\"listen_port\":28322,
 ffmpeg -nostdin -loglevel error -re -f lavfi -i testsrc=size=320x240:rate=15 -t 40 -c:v libx264 -preset ultrafast \
 	-tune zerolatency -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:28554/interop > "$WORK/publish.log" 2>&1 &
 PIDS+=($!)
-probe() { # probe <url>
-	timeout 20 ffprobe -v error -rtsp_transport tcp -show_entries stream=codec_name,width,height -of csv=p=0 "$1" 2>&1
+probe() { # probe <url>; rtsps is verified against the test CA (newer ffmpeg verifies certificates)
+	SSL_CERT_FILE="$WORK/ca.pem" timeout 20 ffprobe -v error -rtsp_transport tcp -show_entries stream=codec_name,width,height -of csv=p=0 "$1" 2>&1
 }
 for _ in $(seq 30); do out=$(probe rtsp://127.0.0.1:28554/interop || true); [[ $out == h264,320,240* ]] && break; sleep 1; done
 echo "rtsp: $out"

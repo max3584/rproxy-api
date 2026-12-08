@@ -289,7 +289,7 @@ async fn main() {
 	};
 
 	let connector = tokio_rustls::TlsConnector::from(Arc::new(
-		rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+		rustls::ClientConfig::builder_with_provider(Arc::new(rproxy_api::tls::crypto_provider()))
 			.with_safe_default_protocol_versions()
 			.unwrap()
 			.with_root_certificates(pki.roots())

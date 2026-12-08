@@ -244,7 +244,7 @@ async fn a_udp_sni_route_sends_proxy_v2_datagrams() {
 
 /// A QUIC client trusting the test CA.
 fn quic_client(pki: &Pki) -> quinn::Endpoint {
-	let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+	let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(rproxy_api::tls::crypto_provider()))
 		.with_protocol_versions(&[&rustls::version::TLS13])
 		.unwrap()
 		.with_root_certificates(pki.roots())

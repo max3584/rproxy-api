@@ -229,7 +229,7 @@ impl ApiTlsFiles {
 /// The control API's TLS: the certificate chain and key (PEM) and, for
 /// client certificates, the CA bundle (PEM) and how strict to be.
 pub fn server_config(cert_pem: &[u8], key_pem: &[u8], client: Option<(&[u8], &Path, ClientAuth)>) -> Result<ServerConfig, String> {
-	let provider = Arc::new(rustls::crypto::ring::default_provider());
+	let provider = Arc::new(crate::tls::crypto_provider());
 	let chain: Vec<CertificateDer<'static>> =
 		CertificateDer::pem_slice_iter(cert_pem).collect::<Result<_, _>>().map_err(|e| format!("TLS: certificate: {e}"))?;
 	if chain.is_empty() {

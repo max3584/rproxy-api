@@ -168,7 +168,7 @@ impl Setup {
 	}
 
 	async fn h3(&self) -> (h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>, quinn::Endpoint) {
-		let provider = Arc::new(rustls::crypto::ring::default_provider());
+		let provider = Arc::new(rproxy_api::tls::crypto_provider());
 		let mut tls = rustls::ClientConfig::builder_with_provider(provider)
 			.with_protocol_versions(&[&rustls::version::TLS13])
 			.unwrap()
@@ -520,7 +520,7 @@ async fn h2_backend(tls: Option<(&Pki, &Issued, &[&str])>) -> (SocketAddr, Arc<s
 	let addr = listener.local_addr().unwrap();
 	let conns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 	let acceptor = tls.map(|(_, issued, alpn)| {
-		let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+		let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rproxy_api::tls::crypto_provider()))
 			.with_safe_default_protocol_versions()
 			.unwrap()
 			.with_no_client_auth()
