@@ -29,7 +29,7 @@ jobs:
   build:
     name: build rproxy-api
     runs-on: ubuntu-latest
-    container: alpine:3.24
+    container: alpine:3.25
     steps:
       - name: packages
         run: apk add --no-cache bash git tar zstd curl gcc musl-dev
@@ -48,7 +48,7 @@ jobs:
     name: mail (Postfix / Dovecot behind STARTTLS)
     needs: build
     runs-on: ubuntu-latest
-    container: alpine:3.24
+    container: alpine:3.25
     steps:
       - name: packages
         run: apk add --no-cache bash coreutils curl python3 openssl postfix dovecot dovecot-pop3d
@@ -64,7 +64,7 @@ jobs:
     name: media (coturn, MediaMTX, 10000-port range)
     needs: build
     runs-on: ubuntu-latest
-    container: alpine:3.24
+    container: alpine:3.25
     steps:
       - name: packages
         run: apk add --no-cache bash coreutils curl tar openssl iproute2 coturn ffmpeg
@@ -80,7 +80,7 @@ jobs:
     name: webrtc (headless Chromium, MediaMTX WHIP/WHEP, TURN relay)
     needs: build
     runs-on: ubuntu-latest
-    container: alpine:3.24
+    container: alpine:3.25
     steps:
       - name: packages
         run: apk add --no-cache bash coreutils curl tar iproute2 coturn chromium nodejs
@@ -98,7 +98,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       # CrowdSec's own image (Alpine; crowdsec and cscli in /usr/local/bin, the configuration in /staging)
-      image: crowdsecurity/crowdsec:v1.8.2-slim
+      image: crowdsecurity/crowdsec:v1.8.3-slim
       # the clients live in a network namespace (ip netns)
       options: --privileged
     steps:

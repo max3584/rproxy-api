@@ -34,7 +34,7 @@ jobs:
   repeat:
     name: repeat ${{ inputs.test }} ${{ inputs.filter }} × ${{ inputs.times }}
     runs-on: ubuntu-latest
-    container: alpine:3.24
+    container: alpine:3.25
     timeout-minutes: 240
     steps:
       - name: packages

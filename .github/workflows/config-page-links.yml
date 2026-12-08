@@ -15,7 +15,7 @@ jobs:
   links:
     name: guide links against rproxy-gateway main
     runs-on: ubuntu-latest
-    container: alpine:3.24
+    container: alpine:3.25
     steps:
       - name: packages
         run: apk add --no-cache bash git curl nodejs

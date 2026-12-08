@@ -26,7 +26,7 @@ jobs:
   deny:
     name: cargo-deny
     runs-on: ubuntu-latest
-    container: alpine:3.24
+    container: alpine:3.25
     steps:
       - name: packages
         # libgcc: rustc of the rustup toolchain links libgcc_s

@@ -30,7 +30,7 @@ jobs:
   build:
     name: build ${{ matrix.job.target }}
     runs-on: ubuntu-latest
-    container: alpine:3.24
+    container: alpine:3.25
     strategy:
       fail-fast: false
       matrix:
