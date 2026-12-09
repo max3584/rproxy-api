@@ -41,7 +41,7 @@ jobs:
           - { target: aarch64-unknown-linux-musl     , extension: ""   , deb: arm64 }
     steps:
       - name: Packages
-        run: apk add --no-cache bash git tar zstd curl gcc musl-dev zig cargo-zigbuild dpkg
+        run: apk add --no-cache bash git tar zstd curl gcc musl-dev linux-headers zig cargo-zigbuild dpkg
 
       - name: Checkout
         uses: actions/checkout@v7

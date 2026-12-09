@@ -63,6 +63,8 @@ impl Pki {
 	/// A PKI whose keys (CA and certificates) are all of `alg`, e.g. `PKCS_ECDSA_P384_SHA384`.
 	pub fn with_alg(tag: &str, alg: &'static rcgen::SignatureAlgorithm) -> Pki {
 		rproxy_api::net::files::private_umask();
+		// as `main` does: the dtls crate's verifiers use rustls' default provider (tls/mod.rs)
+		rproxy_api::tls::install_default_provider();
 		let dir = std::env::temp_dir().join(format!("rproxy-pki-{tag}-{}", std::process::id()));
 		std::fs::create_dir_all(&dir).unwrap();
 		let ca_key = KeyPair::generate_for(alg).unwrap();

@@ -561,6 +561,8 @@ fn check_exposure(opts: &Options, addrs: &[IpAddr]) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+	// rustls' process default: the dtls crate's certificate verifiers use it (tls/mod.rs)
+	rproxy_api::tls::install_default_provider();
 	// a missing .env is fine; a malformed one is reported
 	if let Err(e) = dotenvy::dotenv() {
 		if !e.not_found() {
@@ -857,7 +859,6 @@ async fn run(opts: Options, perf: rproxy_api::config::performance::Effective, ha
 	let tls: Arc<OnceCell<RustlsConfig>> = Arc::default();
 	let tls_files = api_tls_files(&opts);
 	if let Some(files) = &tls_files {
-		let _ = rproxy_api::tls::crypto_provider().install_default();
 		match files.rustls() {
 			Ok(config) => {
 				let _ = tls.set(config);

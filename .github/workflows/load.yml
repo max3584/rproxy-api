@@ -91,7 +91,7 @@ jobs:
         # no bash yet
         shell: sh
         run: |
-          apk add --no-cache bash git tar zstd curl gcc musl-dev python3 github-cli iproute2 iproute2-tc util-linux-misc kmod \
+          apk add --no-cache bash git tar zstd curl gcc musl-dev linux-headers python3 github-cli iproute2 iproute2-tc util-linux-misc kmod \
             iperf3 nghttp2 socat openssl haproxy
           # the workspace belongs to the runner's user, not to root in the container
           git config --global --add safe.directory '*'

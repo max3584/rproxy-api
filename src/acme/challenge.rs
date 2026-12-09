@@ -93,7 +93,7 @@ pub fn self_signed(names: &[String], acme_digest: Option<&[u8]>) -> Result<(Vec<
 
 fn certified(cert: Vec<u8>, key: Vec<u8>) -> Result<Arc<CertifiedKey>, String> {
 	let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key));
-	let signing = rustls::crypto::ring::sign::any_supported_type(&key).map_err(|e| e.to_string())?;
+	let signing = crate::tls::crypto_provider().key_provider.load_private_key(key).map_err(|e| e.to_string())?;
 	Ok(Arc::new(CertifiedKey::new(vec![CertificateDer::from(cert)], signing)))
 }
 

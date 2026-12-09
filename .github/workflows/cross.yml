@@ -44,7 +44,7 @@ jobs:
           - { target: aarch64-unknown-linux-musl     , deb: arm64 }
     steps:
       - name: packages
-        run: apk add --no-cache bash git tar zstd curl gcc musl-dev zig cargo-zigbuild dpkg
+        run: apk add --no-cache bash git tar zstd curl gcc musl-dev linux-headers zig cargo-zigbuild dpkg
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:

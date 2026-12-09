@@ -1,5 +1,5 @@
 //! HTTP for ACME: the client instant-acme talks to the CA through, and calls to
-//! DNS provider APIs. One HTTP/1.1 connection per request, rustls with ring,
+//! DNS provider APIs. One HTTP/1.1 connection per request, rustls (tls::crypto_provider),
 //! the web PKI roots or a `ca_file` (no platform verifier, no extra TLS stack).
 
 use std::future::Future;

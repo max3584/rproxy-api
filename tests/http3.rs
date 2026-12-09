@@ -57,7 +57,17 @@ type H3Send = h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>;
 
 /// Connects over QUIC and HTTP/3, verifying the server as `name`.
 async fn h3_connect(pki: &Pki, port: u16, name: &str) -> Result<(H3Send, quinn::Endpoint), String> {
-	let provider = Arc::new(rproxy_api::tls::crypto_provider());
+	h3_connect_offering(pki, port, name, &rproxy_api::tls::crypto_provider().kx_groups).await
+}
+
+/// [`h3_connect`] with a client offering `groups` (in that order) for the key exchange.
+async fn h3_connect_offering(
+	pki: &Pki,
+	port: u16,
+	name: &str,
+	groups: &[&'static dyn rustls::crypto::SupportedKxGroup],
+) -> Result<(H3Send, quinn::Endpoint), String> {
+	let provider = Arc::new(rustls::crypto::CryptoProvider { kx_groups: groups.to_vec(), ..rproxy_api::tls::crypto_provider() });
 	let mut tls = rustls::ClientConfig::builder_with_provider(provider)
 		.with_protocol_versions(&[&rustls::version::TLS13])
 		.unwrap()
@@ -105,6 +115,35 @@ async fn https_head(pki: &Pki, port: u16) -> hyper::HeaderMap {
 	let headers = resp.headers().clone();
 	let _ = resp.into_body().collect().await;
 	headers
+}
+
+/// QUIC is TLS 1.3, so HTTP/3 gets the hybrid post-quantum key exchange X25519MLKEM768 too
+/// (#439). quinn does not show the negotiated group, so a client offering nothing else proves
+/// it was chosen; clients without ML-KEM still connect. The X25519MLKEM768 key share makes the
+/// ClientHello span more than one Initial packet, which the server reassembles.
+#[tokio::test]
+async fn http3_negotiates_post_quantum_key_exchange_and_classical_clients_still_connect() {
+	use rustls::crypto::aws_lc_rs::kx_group::{SECP256R1, SECP384R1, X25519, X25519MLKEM768};
+	let pki = Pki::new("h3pq");
+	let cert = pki.server("front", &["a.test"]);
+	let a = backend("A").await;
+	let h = harness().await;
+	let port = free_tcp_udp_port();
+	let (status, v) = h.post(h3_rule(port, &cert, a)).await;
+	assert_eq!(status, StatusCode::CREATED, "{v}");
+
+	let default_groups = rproxy_api::tls::crypto_provider().kx_groups;
+	for (what, groups) in [
+		("rproxy's own list (X25519MLKEM768 first)", default_groups.as_slice()),
+		("X25519MLKEM768 only", &[X25519MLKEM768][..]),
+		("X25519 only", &[X25519][..]),
+		("P-256 only", &[SECP256R1][..]),
+		("P-384 only", &[SECP384R1][..]),
+	] {
+		let (mut send, _ep) = h3_connect_offering(&pki, port, "a.test", groups).await.unwrap_or_else(|e| panic!("{what}: {e}"));
+		let (status, v) = h3_request(&mut send, "GET", "https://a.test/pq", b"").await;
+		assert_eq!((status, v["tag"].as_str(), v["uri"].as_str()), (StatusCode::OK, Some("A"), Some("/pq")), "{what}: {v}");
+	}
 }
 
 #[tokio::test]

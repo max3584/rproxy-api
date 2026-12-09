@@ -2,8 +2,9 @@
 # リリースのバイナリを 1 つのターゲット向けにビルドする（release.yml と cross.yml が使う。#191）。
 # CI の Alpine（musl）のコンテナで動かす前提：
 #
-#   x86_64-unknown-linux-musl  ホストと同じなので cargo build（gcc・musl-dev）
-#   それ以外                   cargo-zigbuild（zig cc がリンカと C コンパイラ。ring の C・アセンブリも zig でビルドする）
+#   x86_64-unknown-linux-musl  ホストと同じなので cargo build（gcc・musl-dev・linux-headers。aws-lc は <linux/random.h> を使う）
+#   それ以外                   cargo-zigbuild（zig cc がリンカと C コンパイラ。ring と aws-lc（#439）の C・アセンブリも zig でビルドする。
+#                              aws-lc-sys は cc の道でビルドし、cmake・perl・Go・bindgen は要らない）
 #                              gnu は glibc $GLIBC（既定 2.17）向けにリンクする（それより新しい glibc ならどこでも動く）
 #
 #   scripts/build-release.sh <target>

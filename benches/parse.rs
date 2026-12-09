@@ -71,9 +71,14 @@ fn matcher(c: &mut Criterion) {
 	g.finish();
 }
 
-/// The ClientHello (TLS records included) that rustls sends for `name`.
+/// The ClientHello (TLS records included) that rustls sends for `name`, with the classical key
+/// exchange groups of v0.4.24 (*ring* in rustls 0.23.48, a P-384 key share): about 250 bytes,
+/// the same as before X25519MLKEM768 (#439), so the numbers stay comparable with the merge
+/// base (`tls_sni_3k` is the big one).
 fn client_hello(name: &str, alpn: &[&str]) -> Vec<u8> {
-	let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(rproxy_api::tls::crypto_provider()))
+	use rustls::crypto::aws_lc_rs::kx_group::{SECP256R1, SECP384R1, X25519};
+	let provider = rustls::crypto::CryptoProvider { kx_groups: vec![SECP384R1, X25519, SECP256R1], ..rproxy_api::tls::crypto_provider() };
+	let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
 		.with_safe_default_protocol_versions()
 		.unwrap()
 		.with_root_certificates(rustls::RootCertStore::empty())

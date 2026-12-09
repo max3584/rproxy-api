@@ -39,7 +39,7 @@ jobs:
     steps:
       - name: packages
         run: |
-          apk add --no-cache bash git tar zstd curl gcc musl-dev
+          apk add --no-cache bash git tar zstd curl gcc musl-dev linux-headers
           if [ "${{ inputs.mariadb }}" = true ]; then apk add --no-cache mariadb mariadb-client; fi
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable

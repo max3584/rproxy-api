@@ -1353,6 +1353,8 @@ impl TlsRuntime {
 	/// a copy). The crate proves the client holds its key (CertificateVerify); the chain is
 	/// checked by `verify_dtls_client` right after the handshake, before any data flows.
 	pub fn dtls_server_config(&self) -> dtls::config::Config {
+		// the crate builds its verifiers with rustls' default provider (tls/mod.rs)
+		crate::tls::install_default_provider();
 		self.dtls_server.clone().unwrap_or_default()
 	}
 
@@ -1384,6 +1386,7 @@ impl TlsRuntime {
 
 	/// DTLS client settings towards the backend.
 	pub fn dtls_client_config(&self, target_host: &str) -> dtls::config::Config {
+		crate::tls::install_default_provider();
 		let up = &self.spec.upstream;
 		dtls::config::Config {
 			certificates: self.dtls_upstream_cert.clone().into_iter().collect(),

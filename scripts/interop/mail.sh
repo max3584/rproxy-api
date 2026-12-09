@@ -2,6 +2,7 @@
 # 実際の Postfix / Dovecot を rproxy の STARTTLS の終端（PROXY v2 つき）の後ろに置き、
 # 送信・受信が通ることを確かめる（issue #15）。CI の Alpine のコンテナ用（root で動かす。パッケージは
 # ワークフローが apk で入れる：bash coreutils curl python3 openssl postfix dovecot dovecot-pop3d）。
+# 最後に OpenSSL 3.5 以降の s_client で耐量子の鍵交換 X25519MLKEM768 も確かめる（#439）。
 # systemd はないので、Postfix と Dovecot はこのスクリプトが起動する。
 #
 #   cargo build && scripts/interop/mail.sh
@@ -203,6 +204,33 @@ assert count >= 3, count
 p.quit()
 print(f"pop3 (STLS): {count} messages")
 EOF
+
+echo "== OpenSSL s_client: the hybrid post-quantum key exchange X25519MLKEM768 (#439, OpenSSL 3.5 or later)"
+openssl version
+handshake() { # handshake <name> [s_client options]: TLS 1.3 to IMAPS (1993), the chain verified
+	local name=$1
+	shift
+	timeout 10 openssl s_client -connect 127.0.0.1:1993 -servername mail.test -CAfile "$WORK/ca.pem" \
+		-verify_return_error -tls1_3 "$@" < /dev/null > "$WORK/s_client-$name.log" 2>&1 \
+		|| { cat "$WORK/s_client-$name.log" >&2; fail "s_client $name: no handshake"; }
+	grep -q 'Verify return code: 0 (ok)' "$WORK/s_client-$name.log" || fail "s_client $name: the chain was not verified"
+}
+group_is() { # group_is <name> <pattern>: the group s_client reports. 3.5 prints "Negotiated TLS1.3 group: X25519MLKEM768"
+	# for the hybrid, "Peer Temp Key: X25519, 253 bits" / "Peer Temp Key: ECDH, prime256v1, 256 bits" for the classical ones
+	grep -Eq "^(Negotiated TLS1.3 group|Peer Temp Key): $2" "$WORK/s_client-$1.log" \
+		|| { grep -E 'group|Temp Key' "$WORK/s_client-$1.log" >&2; fail "s_client $1: the group is not $2"; }
+}
+handshake pq -groups X25519MLKEM768
+group_is pq 'X25519MLKEM768$'
+handshake default                 # OpenSSL's own default list puts X25519MLKEM768 first as well
+group_is default 'X25519MLKEM768$'
+handshake x25519 -groups X25519   # clients without ML-KEM
+group_is x25519 'X25519,'
+handshake p256 -groups P-256
+group_is p256 'ECDH, prime256v1,'
+handshake order -groups P-384:X25519MLKEM768 # the client's order wins
+group_is order 'ECDH, secp384r1,'
+echo "s_client: X25519MLKEM768, and X25519 / P-256 / P-384 without ML-KEM"
 
 echo "== the backend saw the client address from PROXY v2"
 grep -q 'connect from .*\[127.0.0.1\]' /var/log/mail.log || fail "no connection in the Postfix log"

@@ -95,6 +95,8 @@ pub async fn harness_with_global(tokens: Tokens, http: rproxy_api::l7::access::H
 	rproxy_api::net::files::private_umask();
 	// as `main` does, before anything reads the descriptor budget (#373: TCP takes from it too)
 	rproxy_api::core::budget::raise_nofile_limit();
+	// as `main` does: the dtls crate's verifiers use rustls' default provider (tls/mod.rs)
+	rproxy_api::tls::install_default_provider();
 	offload_from_env();
 	let names: Names = Arc::default();
 	let registry = Registry::new(Config {
