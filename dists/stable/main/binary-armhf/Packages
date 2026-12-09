@@ -862,6 +862,26 @@ Description: L4 TCP/UDP forwarder managed through an HTTP API
 
 Package: rproxy-api
 Architecture: armhf
+Version: 0.4.24-1
+Priority: optional
+Section: net
+Maintainer: touka shiro / max3584 <max3584.work@gmail.com>
+Installed-Size: 32092
+Depends: passwd
+Filename: pool/main/r/rproxy-api/rproxy-api_0.4.24-1_armhf.deb
+Size: 8831388
+MD5sum: 77e624161b9ee1b29dd42e03ba180ba3
+SHA1: d78be0663b80c5725b347e3b6beedb91f8729891
+SHA256: 55e917db43d799b203f67e12b9526f0ff7b1f4b592504076944060d4d508dff0
+SHA512: 2eda217208b5171648b50c2c24fa47fea1dde20c2da85ade46ddd46e8b918e3503ac7691780230937b368c291aa46916262aac0c6dcbea73c2761117e836d0f1
+Homepage: https://github.com/max3584/rproxy-api
+Description: L4 TCP/UDP forwarder managed through an HTTP API
+ Layer 4 TCP/UDP forwarder whose rules are added, changed and removed at run
+ time through an HTTP API. Supports TLS SNI routing and termination, mTLS, DTLS
+ termination, STARTTLS for SMTP/IMAP/POP3, port ranges and PROXY protocol.
+
+Package: rproxy-api
+Architecture: armhf
 Version: 0.4.3-1
 Priority: optional
 Section: net
