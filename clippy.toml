@@ -1,0 +1,7 @@
+# Choices that change what rproxy sends or accepts are made by name, never by a
+# dependency's default (#438; CLAUDE.md). The defaults below changed silently in
+# 2026-12 and would have changed behaviour.
+disallowed-methods = [
+	{ path = "rcgen::KeyPair::generate", reason = "the key type is rcgen's default (P-384 since 0.14.12, #428): use KeyPair::generate_for with the algorithm by name" },
+	{ path = "http::header::HeaderValue::from_str", reason = "refuses bytes 0x80 and above since http 1.6 (#431): use l7::header_value" },
+]
