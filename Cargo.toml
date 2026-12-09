@@ -73,6 +73,14 @@ assets = [
 # crates/rproxy-dpdk (#261): pure Rust without its `ffi` feature, so its tests run in the normal CI
 [workspace]
 members = ["crates/rproxy-dpdk", "crates/rproxy-traefik"]
+# the patched dtls crate (below) is a dependency, not a member: its own tests run with
+# `cargo test --manifest-path vendor/dtls/Cargo.toml`
+exclude = ["vendor/dtls"]
+
+# dtls 0.17.3 with ECDSA P-384 server keys (#432; vendor/dtls/RPROXY_PATCH.md).
+# Remove when webrtc-rs releases it.
+[patch.crates-io]
+dtls = { path = "vendor/dtls" }
 
 [package.metadata.cargo-machete]
 # md-5 is used as `md5` (src/l7/middleware/auth.rs, htpasswd APR1)

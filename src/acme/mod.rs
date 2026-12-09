@@ -214,6 +214,8 @@ pub struct Acme {
 	orders_limit: u32,
 	period: Duration,
 	renew_before: Option<Duration>,
+	/// The key of the certificates ordered from now on (`global.acme.key_type`, #432).
+	key_type: config::KeyType,
 	dns_servers: Vec<SocketAddr>,
 	propagation: Duration,
 	http01_listen: Vec<SocketAddr>,
@@ -471,6 +473,7 @@ impl Acme {
 			orders_limit: global.rate_limit.as_ref().map_or(config::DEFAULT_ORDERS, |l| l.orders),
 			period: duration(&global.rate_limit.as_ref().and_then(|l| l.period.clone()), config::DEFAULT_PERIOD)?,
 			renew_before: global.renew_before.as_deref().map(config::parse_duration).transpose()?,
+			key_type: global.key_type(),
 			dns_servers,
 			propagation: duration(&global.dns_propagation_timeout, config::DEFAULT_PROPAGATION)?,
 			http01_listen: global.http01_listen.iter().filter_map(|s| s.parse().ok()).collect(),
@@ -1273,8 +1276,9 @@ impl Acme {
 		if status != OrderStatus::Ready {
 			return Err(format!("the order is {status:?}"));
 		}
-		// P-256 by name: rcgen 0.14.12 made generate() P-384, which DTLS cannot serve
-		let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(|e| e.to_string())?;
+		// a new key for every order, of `global.acme.key_type` (#432). By name, never
+		// generate(): rcgen 0.14.12 made its default P-384, and the default here is P-256
+		let key = rcgen::KeyPair::generate_for(self.key_type.algorithm()).map_err(|e| e.to_string())?;
 		let mut params = rcgen::CertificateParams::new(id.domains.clone()).map_err(|e| format!("CSR: {e}"))?;
 		params.distinguished_name = rcgen::DistinguishedName::new();
 		let csr = params.serialize_request(&key).map_err(|e| format!("CSR: {e}"))?;

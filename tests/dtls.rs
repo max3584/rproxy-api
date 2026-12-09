@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use tokio::net::UdpSocket;
 use dtls::config::{Config, ExtendedMasterSecretType};
 use dtls::conn::DTLSConn;
+use dtls::signature_hash_algorithm::SignatureScheme;
 use webrtc_util::conn::{Conn, Listener};
 
 use common::pki::{Issued, Pki};
@@ -160,6 +161,74 @@ async fn dtls_can_be_re_encrypted_towards_the_backend() {
 
 	let c = dtls_client(&pki, port, "front.test", None).await.unwrap();
 	assert_eq!(dtls_roundtrip(&c, "x").await, "D:x");
+}
+
+/// A client offering only `schemes` (signature and hash pairs) for the server's signature.
+async fn dtls_client_offering(pki: &Pki, port: u16, schemes: Vec<SignatureScheme>) -> Result<DTLSConn, String> {
+	let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+	sock.connect(("127.0.0.1", port)).await.unwrap();
+	let conn: Arc<dyn Conn + Send + Sync> = Arc::new(sock);
+	let config = Config {
+		roots_cas: pki.roots(),
+		server_name: "media.test".to_string(),
+		signature_schemes: schemes,
+		extended_master_secret: ExtendedMasterSecretType::Require,
+		..Default::default()
+	};
+	tokio::time::timeout(Duration::from_secs(5), DTLSConn::new(conn, config, true, None))
+		.await
+		.map_err(|_| "timeout".to_string())?
+		.map_err(|e| e.to_string())
+}
+
+/// #432: DTLS terminates with a P-256 (as before), a P-384 (the patched dtls crate,
+/// vendor/dtls) and an Ed25519 key, each under a CA and an intermediate of its own type
+/// that the client checks.
+#[tokio::test]
+async fn dtls_terminates_with_p256_p384_and_ed25519_keys() {
+	let h = harness().await;
+	for (tag, alg) in [
+		("p256", &rcgen::PKCS_ECDSA_P256_SHA256),
+		("p384", &rcgen::PKCS_ECDSA_P384_SHA384),
+		("ed25519", &rcgen::PKCS_ED25519),
+	] {
+		let pki = Pki::tiers_with_alg(&format!("dtls-{tag}"), 1, alg);
+		let cert = pki.server("front", &["media.test"]);
+		assert!(cert.key.is_compatible(alg), "{tag}");
+		let port = free_udp_port();
+		let tls = json!({"mode": "terminate", "certificates": [{"cert_file": cert.cert_file, "key_file": cert.key_file, "chain_file": pki.chain_file}]});
+		let (status, v) = h.post(dtls_rule(port, udp_backend("K:").await, tls)).await;
+		assert_eq!(status, StatusCode::CREATED, "{tag}: {v}");
+		let c = dtls_client(&pki, port, "media.test", None).await.unwrap_or_else(|e| panic!("{tag}: {e}"));
+		assert_eq!(dtls_roundtrip(&c, tag).await, format!("K:{tag}"));
+		c.close().await.unwrap();
+	}
+}
+
+/// #432: with a P-384 key the server signs with ecdsa_secp384r1_sha384: a client offering
+/// only that pair gets through and checks the P-384 chain; one offering only
+/// ecdsa_secp256r1_sha256 refuses the server's signature (the dtls crate's usual error);
+/// a client that does not trust the CA refuses the chain.
+#[tokio::test]
+async fn dtls_with_a_p384_key_signs_with_ecdsa_secp384r1_sha384() {
+	let pki = Pki::tiers_with_alg("dtls-p384-sig", 1, &rcgen::PKCS_ECDSA_P384_SHA384);
+	let cert = pki.server("front", &["media.test"]);
+	let h = harness().await;
+	let port = free_udp_port();
+	let tls = json!({"mode": "terminate", "certificates": [{"cert_file": cert.cert_file, "key_file": cert.key_file, "chain_file": pki.chain_file}]});
+	let (status, v) = h.post(dtls_rule(port, udp_backend("S:").await, tls)).await;
+	assert_eq!(status, StatusCode::CREATED, "{v}");
+
+	let c = dtls_client_offering(&pki, port, vec![SignatureScheme::EcdsaWithP384AndSha384]).await.unwrap();
+	assert_eq!(dtls_roundtrip(&c, "a").await, "S:a");
+	c.close().await.unwrap();
+
+	let e = dtls_client_offering(&pki, port, vec![SignatureScheme::EcdsaWithP256AndSha256]).await.err().expect("a client without ecdsa_secp384r1_sha384");
+	assert!(e.contains("no SignatureScheme satisfy"), "{e}");
+
+	let other = Pki::with_alg("dtls-p384-other", &rcgen::PKCS_ECDSA_P384_SHA384);
+	let e = dtls_client(&other, port, "media.test", None).await.err().expect("a client that does not trust the CA");
+	assert!(!e.contains("no SignatureScheme"), "the chain, not the signature: {e}");
 }
 
 #[tokio::test]

@@ -1143,6 +1143,26 @@ async fn acme_through_the_api_moves_storage_and_keeps_the_old_one_protected() {
 	let (_, v) = call(&unix, "admin", Method::GET, &path, None).await;
 	assert_eq!(v["acme"][0]["state"], "valid", "{v}");
 
+	// key_type (#432): an unknown value is refused and changes nothing; p384 is taken, and
+	// the certificate in use stays (every order makes a new key, of the type then in force)
+	let mut bad = acme("store2");
+	bad["acme"]["key_type"] = json!("p385");
+	let (status, v) = patch(&unix, "/config/global", bad).await;
+	assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+	assert!(v["error"].as_str().is_some_and(|e| e.contains("global.acme.key_type")), "{v}");
+	assert!(Arc::ptr_eq(&b, &h.registry.acme().unwrap()), "unchanged");
+	assert_eq!(b.global().key_type(), rproxy_api::acme::config::KeyType::P256, "left out: P-256");
+	let mut p384 = acme("store2");
+	p384["acme"]["key_type"] = json!("p384");
+	let (status, v) = patch(&unix, "/config/global", p384).await;
+	assert_eq!(status, StatusCode::OK, "{v}");
+	let b = h.registry.acme().unwrap();
+	assert_eq!(b.global().key_type(), rproxy_api::acme::config::KeyType::P384);
+	assert_eq!(b.status(&id).unwrap().state, "valid", "the certificate in use stays");
+	assert_eq!(fs::read(b.files(&id).0).unwrap(), fs::read(&cert).unwrap());
+	let (_, v) = call(&unix, "admin", Method::GET, "/config/global", None).await;
+	assert_eq!(v["items"]["acme"]["value"]["key_type"], "p384", "{v}");
+
 	// the first storage's keys stay out of rules' reach (a token that only writes rules)
 	let other = free_port();
 	let with_files = json!({"protocol": "tcp", "listen_addr": "127.0.0.1", "listen_port": other, "remote_addr": "127.0.0.1", "remote_port": 9,

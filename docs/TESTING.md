@@ -191,6 +191,8 @@ SIEM・CrowdSec が読むログの行は、テストのプロセスの中で本�
 | `dtls_client_certificates_can_be_required` | クライアント証明書を必須にできる |
 | `dtls_can_be_re_encrypted_towards_the_backend` | 転送先へ DTLS で再暗号化する |
 | `dtls_needs_a_pkcs8_key` | PKCS#8 でない鍵は `tls_config` |
+| `dtls_terminates_with_p256_p384_and_ed25519_keys` | P-256・P-384・Ed25519 の鍵（CA と中間 CA も同じ種類）で終端し、クライアントがチェーンを確かめて転送できる（#432） |
+| `dtls_with_a_p384_key_signs_with_ecdsa_secp384r1_sha384` | P-384 の鍵では `ecdsa_secp384r1_sha384` で署名する：それだけを示すクライアントは通り、`ecdsa_secp256r1_sha256` だけのクライアントは dtls クレートの誤りで断る。CA を信じないクライアントはチェーンで断る（#432） |
 | `dtls_sessions_start_with_a_client_hello_and_need_a_second` | 新しい送信元の ClientHello でないデータグラムはセッションを作らない、HelloVerifyRequest に答えない送信元（偽った送信元）は 5 秒であきらめる（#354） |
 | `a_closing_dtls_backend_ends_the_session` | 転送先への DTLS が閉じたらセッションを終える（#354。前は読み出しの誤りで回り続けた） |
 
@@ -589,7 +591,7 @@ mmdb はテストが作る（`tests/common/mmdb.rs`：IPv6 の木（IPv4 は ::/
 | `tests/rule_owners.rs` | 持ち主だけが直す・消す（#401、v0.4.23）：`admin` でないトークンは、ほかのトークンのルールの `PATCH`・`DELETE`（dry run も）が `403 not_owner`（何も変えない、読むのは通る）、作ったトークンと `admin` は通り、`admin` が直しても持ち主のまま。`allow_restored` はほかのトークンのルールに効かない。`forward_rules` から戻したルール・検証に通らない戻したルール・`created_by` が空の `rproxy_rules` の行は `admin` と `allow_restored` のトークンだけ（直しても持ち主は分からないまま）。重ねる分は作ったトークンと `admin` だけが直す・外す（dry run も）、なければ誰でも作れる。組の断りは `not_owner`、組のルールは `409 owned`。同じ名前で `sha256` を入れ替えたトークンは持ち主のまま、名前を変えると違うトークン。持ち主はルールの表の鍵の中でもう一度確かめる（先の確かめの後にほかのトークンのルールがキーを取ったときの `Registry::take_as`・`update_as`、検証に通らないルールの直しも断り、何も変えない）。`features.rule_owners` |
 | `tests/backend_tls.rs` | サービスの `tls`（#236）：サービスの CA・SNI の名前、`subject_alt_names`（DNS 名・URI）、転送先へのクライアント証明書（順不同のチェーンも、v0.4.24）、平文の HTTP のルールからの `https://` の転送先、形とファイルの誤り |
 | `tests/crowdsec.rs` | `crowdsec` ミドルウェア（偽の LAPI と AppSec）。API のルールはキーのファイルを指せない（#319、`rules_may_not_name_the_key_file`） |
-| `tests/acme.rs` | ACME（#208）：API の守り（いつも動く。#319 の保存先と秘密のファイルは `rules_may_not_name_acme_files`）と、Pebble・PowerDNS で実際に証明書を取る（上の表）。`acme_changes_while_running_with_pebble`（#345）は Pebble だけ（`PEBBLE_VA_ALWAYS_VALID`）で、`PATCH /config/global` の `acme` を Unix ソケットから入れ・変え・消す：場所の外のファイル・直接書いた秘密・`key_file` を断る、resolver・`acme` を消す・ルールのポートの `http01_listen` は `409 in_use`、注文中（TXT が見えるのを待つ間）の変更で TXT が消え新しい設定で取り直す、`http01_listen` の移動、新しい `storage` で取り直す |
+| `tests/acme.rs` | ACME（#208）：API の守り（いつも動く。#319 の保存先と秘密のファイルは `rules_may_not_name_acme_files`）と、Pebble・PowerDNS で実際に証明書を取る（上の表）。`acme_changes_while_running_with_pebble`（#345）は Pebble だけ（`PEBBLE_VA_ALWAYS_VALID`）で、`PATCH /config/global` の `acme` を Unix ソケットから入れ・変え・消す：場所の外のファイル・直接書いた秘密・`key_file` を断る、resolver・`acme` を消す・ルールのポートの `http01_listen` は `409 in_use`、注文中（TXT が見えるのを待つ間）の変更で TXT が消え新しい設定で取り直す、`http01_listen` の移動、新しい `storage` で取り直す、`key_type`（#432）：知らない値は `400`、`p384` にしても使っている P-256 の証明書はそのまま、取り直すと P-384 の鍵になる |
 | `tests/traefik_convert.rs` | Traefik の設定の変換（`crates/rproxy-traefik`）：`tests/fixtures/traefik/` のすべての場合（`cases`）の出力を rproxy が読んで受け付ける。いくつかは中身も確かめる。変換が知っているミドルウェア（`KNOWN_MIDDLEWARES`）が `Features::CURRENT` にある |
 | `crates/rproxy-traefik` のテスト（`cargo test -p rproxy-traefik`） | 出力が `tests/fixtures/traefik/*/expected*` とバイト単位で同じ（期待する出力は Python の版 `contrib/traefik2rproxy.py` が書いたもの。足し方は `tests/fixtures/traefik/README.md`）、終了コード・`-o`、YAML の書き方（PyYAML と同じ）・ルール・ミドルウェア・期間などの単体テスト。読むのは管理者が渡す手元のファイルなので、ファジングのターゲットは置かない（インターネットから読むものではない） |
 
@@ -652,7 +654,7 @@ TLS を有効にした制御 API と、SIGHUP によるトークン・証明書�
 | スクリプト | 相手 | 確かめること |
 |---|---|---|
 | `scripts/interop/mail.sh` | Postfix / Dovecot | STARTTLS の終端 + PROXY v2 で、Submission・SMTP（STARTTLS 任意）・IMAP・IMAPS・POP3 が通る。STARTTLS 前の送信・ログインを拒否する |
-| `scripts/interop/media.sh` | coturn / MediaMTX | TURN の UDP・TCP の素通し、TLS の終端、DTLS の終端で、割り当てと中継ができる（中継アドレスは範囲ルール越し）。RTSP（TCP interleaved）と RTSPS の終端で映像を受け取れる。10000 ポートの UDP の範囲ルールを作って消す時間・ファイル数・メモリ |
+| `scripts/interop/media.sh` | coturn / MediaMTX | TURN の UDP・TCP の素通し、TLS の終端、DTLS の終端で、割り当てと中継ができる（中継アドレスは範囲ルール越し）。P-384 の鍵の DTLS の終端も coturn と OpenSSL（`s_client -dtls1_2`）で通り、署名は `ecdsa_secp384r1_sha384`、チェーンを確かめる（#432）。RTSP（TCP interleaved）と RTSPS の終端で映像を受け取れる。10000 ポートの UDP の範囲ルールを作って消す時間・ファイル数・メモリ |
 | `scripts/interop/webrtc.sh` | ヘッドレスの Chromium / MediaMTX / coturn | ブラウザの WebRTC（WHIP で送り WHEP で受ける。映像は canvas）が、rproxy 越しに映像を受け取れる（#44）。直接：メディアの UDP が範囲ルール（passthrough）を通り、選ばれた候補の相手が rproxy のアドレス。TURN：`iceTransportPolicy: relay` で rproxy 越しの coturn だけでつながり、受け取った映像が rproxy の TURN のルールを通る。どちらも 30 フレーム以上をデコードする |
 | `scripts/interop/crowdsec.sh` | CrowdSec（LAPI・エージェント・AppSec） | rproxy のログから CrowdSec が検知して ban し、rproxy（L7 の `crowdsec`・L4 の `crowdsec: true`・AppSec）が止める。文書用アドレスのクライアント（IPv4・IPv6）は ban され、私用アドレスは whitelist で ban されない |
 

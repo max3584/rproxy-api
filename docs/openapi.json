@@ -2416,6 +2416,10 @@
               "rule_owners": {
                 "type": "boolean",
                 "description": "A token without the admin scope changes and deletes (PATCH / DELETE /rules/..., dry_run too) only the rules it made (created_by, or the creator rproxy remembers for dynamic rules), and changes or removes only the overlays it made (an overlay where there is none may be made by any token with the ports); otherwise 403 not_owner. Rules whose creator is not known (restored from the UI's forward_rules, older rows without created_by) only with the token's allow_restored: true. A rule set's owner check answers 403 not_owner too (v0.4.23, #401)"
+              },
+              "acme_key_type": {
+                "type": "boolean",
+                "description": "global.acme.key_type: p256 (the default, as before) or p384, the key of the certificates obtained from the next order or renewal; DTLS termination takes ECDSA P-384 keys too (v0.4.24, #432)"
               }
             }
           },
@@ -4150,7 +4154,7 @@
               "object",
               "null"
             ],
-            "description": "As global.acme; built, then swapped in (an order in flight gives up and removes its TXT records; rules take their certificates from the new storage). No account key_file and no inline secret (an http DNS provider's credentials come from secret_file: in a header or the body: headers {secret} or '<scheme> {secret}'; none in the URL, path or query, and no credential-looking query parameter; a best-effort check by names; 400 invalid); the files it names are right in RPROXY_API_ACME_DIR (a directory for ACME only), storage a directory under it or the default, not overlapping the certificate store (403 protected_file); a new storage takes the previous certificates and keys over; taking away a resolver or names rules use, or an http01_listen on a rule's or the control API's address, is 409 in_use; http01_listen counts in RPROXY_MAX_LISTENERS (409 limit). Unix socket only by default (v0.4.22, #345)"
+            "description": "As global.acme; built, then swapped in (an order in flight gives up and removes its TXT records; rules take their certificates from the new storage). No account key_file and no inline secret (an http DNS provider's credentials come from secret_file: in a header or the body: headers {secret} or '<scheme> {secret}'; none in the URL, path or query, and no credential-looking query parameter; a best-effort check by names; 400 invalid); the files it names are right in RPROXY_API_ACME_DIR (a directory for ACME only), storage a directory under it or the default, not overlapping the certificate store (403 protected_file); a new storage takes the previous certificates and keys over; taking away a resolver or names rules use, or an http01_listen on a rule's or the control API's address, is 409 in_use; http01_listen counts in RPROXY_MAX_LISTENERS (409 limit). key_type is p256 (the default) or p384 (v0.4.24, #432; other values 400 invalid). Unix socket only by default (v0.4.22, #345)"
           }
         },
         "additionalProperties": false

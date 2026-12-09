@@ -307,6 +307,17 @@ fn acme_settings_and_names_are_checked_without_writing_anything() {
 		assert_eq!(code, 1, "{from}: {v}");
 		assert!(messages(&v, "errors").contains(want), "{want}:\n{}", messages(&v, "errors"));
 	}
+	// key_type (#432): p256 and p384, nothing else, as at startup and through the API
+	for (key_type, ok) in [("p256", true), ("p384", true), ("p385", false), ("P384", false)] {
+		fs::write(&file, format!("version: 1\n{global}    key_type: {key_type}\nrules: []\n")).unwrap();
+		let (code, v) = check_json(&dir, &file);
+		if ok {
+			assert_eq!(code, 0, "{key_type}: {v}");
+		} else {
+			assert_eq!(code, 1, "{key_type}: {v}");
+			assert!(messages(&v, "errors").contains("global.acme.key_type"), "{key_type}:\n{}", messages(&v, "errors"));
+		}
+	}
 	let _ = fs::remove_dir_all(&dir);
 }
 

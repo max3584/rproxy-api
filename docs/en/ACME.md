@@ -71,6 +71,7 @@ global:
       le-dns:  {account: letsencrypt, challenge: dns-01, dns_provider: pdns}
     rate_limit: {orders: 10, period: 1h}          # default: at most this many orders (new and renewals, failed ones too)
     # renew_before: 30d                           # default 30 days (a third of the lifetime if that is shorter)
+    # key_type: p384                              # the certificates' key (default p256; "Certificate keys" below)
     # dns_servers: ['10.0.0.53']                  # DNS for CNAME, zone and TXT lookups (default: /etc/resolv.conf)
     # dns_propagation_timeout: 2m                 # how long to wait for the TXT record (then the CA is asked anyway)
     # http01_listen: ['0.0.0.0:80']               # HTTP-01 responder when no http rule listens on port 80
@@ -98,6 +99,7 @@ rules:
 - Generic REST templates can use `{fqdn}` (the `_acme-challenge.…` name written, after following CNAMEs, without the final dot), `{value}` (the TXT value), `{zone}` and `{secret}` (the content of `secret_file`). `{secret}` may not be in the URL (URLs end up in logs; use a header or the body). Anything but 2xx is a failure. The values are escaped for where they go (v0.4.18, #333; `{fqdn}` and `{zone}` are DNS names after CNAMEs, which others can choose): in the URL everything but RFC 3986's unreserved characters (letters, digits, `-`, `.`, `_`, `~`) is percent-encoded; in the body, as the inside of a JSON string when `Content-Type` is JSON (or there is no `Content-Type` and the body starts with `{` or `[`), percent-encoded for `application/x-www-form-urlencoded` (or no `Content-Type` and a body with `=` or `&`), as they are otherwise. A body without `Content-Type` is judged by its shape, so XML and the like containing `=` or `&` are percent-encoded as a form: give a `Content-Type` for bodies that are neither JSON nor a form (`headers: {Content-Type: application/xml}` etc.; the values then go in as they are). Placeholders are replaced in one pass: a `{secret}` inside a value is not replaced. The zone in PowerDNS's URL is percent-encoded too.
 - Secret files (`api_key_file`, `secret_file`, `hmac_key_file`) and `ca_file` that do not exist stop the startup (a mistake in the settings). One that cannot be read (permissions) fails when used, and is retried.
 - The account is created at the CA on the first order (its key in `key_file`, 0600). With a key already there, the account of that key is used, so a key from another tool works too (PKCS#8 PEM, ECDSA P-256).
+- Certificate keys (v0.4.24, #432, `features.acme_key_type`): `key_type` is `p256` (ECDSA P-256, the default; also when left out, as before) or `p384` (ECDSA P-384). Other values are a mistake in the settings (`400 invalid` in the API, the same message in the settings file and `--check-config`). Every order (a new certificate or a renewal) makes a new key; no key is reused. So changing `key_type` keeps the certificate in use, and the next order or renewal gets a key of the new type. To switch at once, obtain it again with `POST /acme/renew`.
 
 ## How it works
 

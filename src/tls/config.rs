@@ -1180,20 +1180,24 @@ fn dtls_certificate(
 	Ok(dtls::crypto::Certificate { certificate: chain.to_vec(), private_key })
 }
 
-/// A DTLS private key from PKCS#8 DER: ECDSA P-256, Ed25519 or RSA (what the
-/// dtls crate can sign with). Built with ring directly, so no rcgen type has to
-/// cross into the dtls crate (which uses an older rcgen).
+/// A DTLS private key from PKCS#8 DER: ECDSA P-256, ECDSA P-384, Ed25519 or RSA
+/// (what the dtls crate can sign with; P-384 through the patched crate in
+/// vendor/dtls, #432). Built with ring directly, so no rcgen type has to cross
+/// into the dtls crate (which uses an older rcgen).
 pub fn dtls_private_key(pkcs8: &[u8]) -> Result<dtls::crypto::CryptoPrivateKey, String> {
 	use dtls::crypto::{CryptoPrivateKey, CryptoPrivateKeyKind};
-	use ring::signature::{EcdsaKeyPair, Ed25519KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
-	let kind = if let Ok(k) = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8, &ring::rand::SystemRandom::new()) {
+	use ring::signature::{EcdsaKeyPair, Ed25519KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P384_SHA384_ASN1_SIGNING};
+	let rng = ring::rand::SystemRandom::new();
+	let kind = if let Ok(k) = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8, &rng) {
 		CryptoPrivateKeyKind::Ecdsa256(k)
+	} else if let Ok(k) = EcdsaKeyPair::from_pkcs8(&ECDSA_P384_SHA384_ASN1_SIGNING, pkcs8, &rng) {
+		CryptoPrivateKeyKind::Ecdsa384(k)
 	} else if let Ok(k) = Ed25519KeyPair::from_pkcs8_maybe_unchecked(pkcs8) {
 		CryptoPrivateKeyKind::Ed25519(k)
 	} else if let Ok(k) = ring::rsa::KeyPair::from_pkcs8(pkcs8) {
 		CryptoPrivateKeyKind::Rsa256(k)
 	} else {
-		return Err("DTLS needs an ECDSA P-256, Ed25519 or RSA key".into());
+		return Err("DTLS needs an ECDSA P-256, ECDSA P-384, Ed25519 or RSA key".into());
 	};
 	Ok(CryptoPrivateKey { kind, serialized_der: pkcs8.to_vec() })
 }
@@ -1203,7 +1207,7 @@ fn dtls_public_key(key: &dtls::crypto::CryptoPrivateKey) -> Vec<u8> {
 	use dtls::crypto::CryptoPrivateKeyKind;
 	use ring::signature::KeyPair;
 	match &key.kind {
-		CryptoPrivateKeyKind::Ecdsa256(k) => k.public_key().as_ref().to_vec(),
+		CryptoPrivateKeyKind::Ecdsa256(k) | CryptoPrivateKeyKind::Ecdsa384(k) => k.public_key().as_ref().to_vec(),
 		CryptoPrivateKeyKind::Ed25519(k) => k.public_key().as_ref().to_vec(),
 		CryptoPrivateKeyKind::Rsa256(k) => k.public_key().as_ref().to_vec(),
 	}
@@ -1476,6 +1480,36 @@ mod tests {
 		}
 	}
 
+
+	#[test]
+	fn dtls_keys_of_each_type_load_and_match_their_certificate() {
+		// #432: P-384 besides P-256 and Ed25519 (RSA: rcgen with ring cannot make one)
+		use dtls::crypto::CryptoPrivateKeyKind;
+		for (alg, want) in [(&rcgen::PKCS_ECDSA_P256_SHA256, "p256"), (&rcgen::PKCS_ECDSA_P384_SHA384, "p384"), (&rcgen::PKCS_ED25519, "ed25519")] {
+			let key = rcgen::KeyPair::generate_for(alg).unwrap();
+			let loaded = dtls_private_key(&key.serialize_der()).unwrap();
+			let kind = match loaded.kind {
+				CryptoPrivateKeyKind::Ecdsa256(_) => "p256",
+				CryptoPrivateKeyKind::Ecdsa384(_) => "p384",
+				CryptoPrivateKeyKind::Ed25519(_) => "ed25519",
+				CryptoPrivateKeyKind::Rsa256(_) => "rsa",
+			};
+			assert_eq!(kind, want);
+			assert_eq!(loaded.serialized_der, key.serialize_der());
+			// the leaf check of dtls_certificate: the public key as the certificate holds it
+			let cert = rcgen::CertificateParams::new(vec!["a.test".to_string()]).unwrap().self_signed(&key).unwrap();
+			let chain = vec![cert.der().clone()];
+			let der = PrivateKeyDer::Pkcs8(key.serialize_der().into());
+			let built = dtls_certificate(&chain, &der, "c.pem", "k.pem").unwrap();
+			assert_eq!(built.private_key, loaded, "{want}");
+			// and not another key of the same type
+			let other = PrivateKeyDer::Pkcs8(rcgen::KeyPair::generate_for(alg).unwrap().serialize_der().into());
+			let e = dtls_certificate(&chain, &other, "c.pem", "k.pem").unwrap_err();
+			assert!(e.message.contains("does not belong to"), "{want}: {}", e.message);
+		}
+		let e = dtls_private_key(b"not a key").map(|_| ()).unwrap_err();
+		assert!(e.contains("ECDSA P-256, ECDSA P-384, Ed25519 or RSA"), "{e}");
+	}
 
 	#[test]
 	fn inspects_certificate_expiry() {

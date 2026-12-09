@@ -54,6 +54,10 @@ pub struct AcmeGlobal {
 	/// The ACME helper (`rproxy-api acme-helper`): DNS-01 records are written by
 	/// that process, which holds the DNS providers' secrets; this one never reads them.
 	pub helper: Option<HelperSpec>,
+	/// The key of the certificates obtained from now on: `p256` (ECDSA P-256, the
+	/// default) or `p384` (ECDSA P-384, #432). Every order makes a new key, so a
+	/// change applies from the next order or renewal.
+	pub key_type: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -214,6 +218,33 @@ impl Challenge {
 			Challenge::Http01 => "http-01",
 			Challenge::TlsAlpn01 => "tls-alpn-01",
 			Challenge::Dns01 => "dns-01",
+		}
+	}
+}
+
+/// The key of an ACME certificate (`global.acme.key_type`, #432).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeyType {
+	/// ECDSA P-256: what rproxy has always used.
+	#[default]
+	P256,
+	P384,
+}
+
+impl KeyType {
+	pub fn parse(s: &str) -> Option<KeyType> {
+		match s {
+			"p256" => Some(KeyType::P256),
+			"p384" => Some(KeyType::P384),
+			_ => None,
+		}
+	}
+
+	/// The key (and CSR) algorithm for rcgen.
+	pub fn algorithm(self) -> &'static rcgen::SignatureAlgorithm {
+		match self {
+			KeyType::P256 => &rcgen::PKCS_ECDSA_P256_SHA256,
+			KeyType::P384 => &rcgen::PKCS_ECDSA_P384_SHA384,
 		}
 	}
 }
@@ -440,7 +471,17 @@ impl AcmeGlobal {
 		for s in &self.http01_listen {
 			s.parse::<SocketAddr>().map_err(|_| at(format!("http01_listen: {s:?} is not ip:port")))?;
 		}
+		if let Some(k) = &self.key_type {
+			if KeyType::parse(k).is_none() {
+				return Err(at(format!("key_type {k:?} must be p256 or p384")));
+			}
+		}
 		Ok(())
+	}
+
+	/// `key_type` (P-256 when left out). Unknown values are refused by `check`.
+	pub fn key_type(&self) -> KeyType {
+		self.key_type.as_deref().and_then(KeyType::parse).unwrap_or_default()
 	}
 
 	/// Whether a certificate for `names` may be obtained through `resolver`:
@@ -590,5 +631,27 @@ resolvers:
 		assert!(e.contains("rate_limit"), "{e}");
 		assert!(parse("http01_listen: ['80']").check().unwrap_err().contains("http01_listen"));
 		assert!(parse("accounts: {'a/b': {allowed_names: [a.example]}}").check().unwrap_err().contains("names are"));
+	}
+
+	#[test]
+	fn key_type_is_p256_unless_p384_is_asked_for() {
+		// #432: left out is P-256, as before
+		let g = parse(BASE);
+		assert_eq!(g.key_type, None);
+		assert_eq!(g.key_type(), KeyType::P256);
+		assert_eq!(g.key_type().algorithm(), &rcgen::PKCS_ECDSA_P256_SHA256);
+		for (value, want) in [("p256", KeyType::P256), ("p384", KeyType::P384)] {
+			let g = parse(&format!("{BASE}key_type: {value}\n"));
+			g.check().unwrap();
+			assert_eq!(g.key_type(), want, "{value}");
+		}
+		assert_eq!(KeyType::P384.algorithm(), &rcgen::PKCS_ECDSA_P384_SHA384);
+		// only the two names, as written
+		for bad in ["P384", "p521", "rsa2048", "ed25519", "'p384 '", "''"] {
+			let e = parse(&format!("{BASE}key_type: {bad}\n")).check().unwrap_err();
+			assert!(e.contains("global.acme.key_type") && e.contains("must be p256 or p384"), "{bad}: {e}");
+		}
+		// not a string: refused when read, like the other fields
+		assert!(crate::config::from_yaml::<AcmeGlobal>(&format!("{BASE}key_type: [p384]\n")).is_err());
 	}
 }

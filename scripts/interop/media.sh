@@ -36,6 +36,11 @@ openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=media.t
 printf 'subjectAltName=DNS:media.test\n' > "$WORK/san.ext"
 openssl x509 -req -in "$WORK/media.csr" -CA "$WORK/ca.pem" -CAkey "$WORK/ca.key" -CAcreateserial -days 2 \
 	-extfile "$WORK/san.ext" -out "$WORK/media.pem" 2>/dev/null
+# a P-384 key for DTLS (#432)
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes -subj /CN=media.test \
+	-keyout "$WORK/media384.key" -out "$WORK/media384.csr" 2>/dev/null
+openssl x509 -req -in "$WORK/media384.csr" -CA "$WORK/ca.pem" -CAkey "$WORK/ca.key" -CAcreateserial -days 2 \
+	-extfile "$WORK/san.ext" -out "$WORK/media384.pem" 2>/dev/null
 
 echo "== rproxy"
 (cd "$WORK" && RPROXY_API_PORT=18400 exec "$BIN" > "$WORK/rproxy.log" 2>&1) &
@@ -78,6 +83,8 @@ rule '{"protocol":"udp","listen_addr":"127.0.0.1","listen_port":23478,"remote_ad
 rule '{"protocol":"tcp","listen_addr":"127.0.0.1","listen_port":23478,"remote_addr":"127.0.0.1","remote_port":13478}'
 rule "{\"protocol\":\"tcp\",\"listen_addr\":\"127.0.0.1\",\"listen_port\":25349,\"remote_addr\":\"127.0.0.1\",\"remote_port\":13478,\"tls\":$tls}"
 rule "{\"protocol\":\"udp\",\"listen_addr\":\"127.0.0.1\",\"listen_port\":25349,\"remote_addr\":\"127.0.0.1\",\"remote_port\":13478,\"tls\":$tls}"
+tls384="{\"mode\":\"terminate\",\"certificates\":[{\"cert_file\":\"$WORK/media384.pem\",\"key_file\":\"$WORK/media384.key\"}]}"
+rule "{\"protocol\":\"udp\",\"listen_addr\":\"127.0.0.1\",\"listen_port\":25350,\"remote_addr\":\"127.0.0.1\",\"remote_port\":13478,\"tls\":$tls384}"
 rule '{"protocol":"udp","listen_addr":"127.0.0.2","listen_port":49200,"listen_port_end":49299,"remote_addr":"127.0.0.1","remote_port":49200}'
 
 turn() { # turn <name> <port> [uclient flags]
@@ -102,6 +109,26 @@ turn udp 23478
 turn tcp 23478 -t
 turn tls 25349 -t -S
 turn dtls 25349 -S
+turn dtls-p384 25350 -S
+
+echo "== DTLS with a P-384 key (OpenSSL)"
+# the chain checked against the CA; the server's signature is ecdsa_secp384r1_sha384, so a
+# client offering only ecdsa_secp256r1_sha256 cannot finish the handshake
+dtls384() { # dtls384 <sigalgs>
+	timeout 10 openssl s_client -dtls1_2 -connect 127.0.0.1:25350 -servername media.test -CAfile "$WORK/ca.pem" \
+		-verify_return_error -sigalgs "$1" < /dev/null > "$WORK/s_client-$1.log" 2>&1
+}
+dtls384 ecdsa_secp384r1_sha384 || { cat "$WORK/s_client-ecdsa_secp384r1_sha384.log" >&2; fail "dtls p384: no handshake"; }
+grep -q 'Verify return code: 0 (ok)' "$WORK/s_client-ecdsa_secp384r1_sha384.log" || fail "dtls p384: the chain was not verified"
+grep -q 'Peer signing digest: SHA384' "$WORK/s_client-ecdsa_secp384r1_sha384.log" || fail "dtls p384: not signed with SHA-384"
+# OpenSSL 3.5 names the scheme, older ones say ECDSA
+grep -Eq 'Peer signature type: (ecdsa_secp384r1_sha384|ECDSA)' "$WORK/s_client-ecdsa_secp384r1_sha384.log" || fail "dtls p384: not an ECDSA signature"
+# s_client prints "Verify return code: 0" even when no handshake took place: the exit status
+# and the cipher tell
+if dtls384 ecdsa_secp256r1_sha256 || ! grep -q 'Cipher is (NONE)' "$WORK/s_client-ecdsa_secp256r1_sha256.log"; then
+	fail "dtls p384: a handshake without ecdsa_secp384r1_sha384"
+fi
+echo "dtls p384: ecdsa_secp384r1_sha384, chain verified"
 
 echo "== RTSP (MediaMTX)"
 (cd "$WORK" && MTX_RTSPADDRESS=127.0.0.1:18554 MTX_RTSPTRANSPORTS=tcp MTX_RTMP=no MTX_HLS=no MTX_WEBRTC=no MTX_SRT=no \
