@@ -582,7 +582,7 @@ DTLS is TLS over UDP. In a `protocol: udp` rule, `mode: terminate` makes rproxy 
         - {cert_file: /etc/rproxy/tls/coap.pem, key_file: /etc/rproxy/tls/coap.key}
 ```
 
-DTLS keys must be PKCS#8 (the file starts with `-----BEGIN PRIVATE KEY-----`). ECDSA P-384 keys work too (from v0.4.24). WebRTC media (DTLS-SRTP) cannot be terminated, because its certificate is tied to the fingerprint in the SDP. Pass it through as is.
+DTLS keys must be PKCS#8 (the file starts with `-----BEGIN PRIVATE KEY-----`) ECDSA P-256, ECDSA P-384 (from v0.4.24) or Ed25519. DTLS cannot use RSA keys, and such a rule is refused when it is made (TLS over TCP takes them). WebRTC media (DTLS-SRTP) cannot be terminated, because its certificate is tied to the fingerprint in the SDP. Pass it through as is.
 
 ### 4.5 STARTTLS (mail)
 

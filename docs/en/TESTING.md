@@ -192,6 +192,7 @@ Checked with both one intermediate CA (3 tiers) and two intermediate CAs (4 tier
 | `dtls_can_be_re_encrypted_towards_the_backend` | Re-encrypts toward the target with DTLS |
 | `dtls_needs_a_pkcs8_key` | A key that is not PKCS#8 is `tls_config` |
 | `dtls_terminates_with_p256_p384_and_ed25519_keys` | Terminates with a P-256, a P-384 and an Ed25519 key (the CA and the intermediate of the same type); the client checks the chain and data goes through (#432) |
+| `an_rsa_key_is_refused_for_dtls_but_serves_tls_over_tcp` | A DTLS rule with an RSA key is refused with `tls_config` when it is made; a TCP TLS rule with the same certificate and key works (#433; the key is in `tests/fixtures/dtls-rsa/`) |
 | `dtls_with_a_p384_key_signs_with_ecdsa_secp384r1_sha384` | A P-384 key signs with `ecdsa_secp384r1_sha384`: a client offering only that pair gets through, one offering only `ecdsa_secp256r1_sha256` refuses with the dtls crate's error, and one that does not trust the CA refuses the chain (#432) |
 | `dtls_sessions_start_with_a_client_hello_and_need_a_second` | A new source's datagram that is not a ClientHello makes no session; a source that never answers the HelloVerifyRequest (a spoofed one) is given up after 5 s (#354) |
 | `a_closing_dtls_backend_ends_the_session` | The session ends when the DTLS connection to the backend closes (#354; it used to spin on the read errors) |
