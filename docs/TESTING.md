@@ -192,6 +192,7 @@ SIEM・CrowdSec が読むログの行は、テストのプロセスの中で本�
 | `dtls_can_be_re_encrypted_towards_the_backend` | 転送先へ DTLS で再暗号化する |
 | `dtls_needs_a_pkcs8_key` | PKCS#8 でない鍵は `tls_config` |
 | `dtls_terminates_with_p256_p384_and_ed25519_keys` | P-256・P-384・Ed25519 の鍵（CA と中間 CA も同じ種類）で終端し、クライアントがチェーンを確かめて転送できる（#432） |
+| `an_rsa_key_is_refused_for_dtls_but_serves_tls_over_tcp` | RSA の鍵の DTLS のルールは作るときに `tls_config` で断り、同じ証明書と鍵の TCP の TLS のルールは動く（#433。鍵は `tests/fixtures/dtls-rsa/`） |
 | `dtls_with_a_p384_key_signs_with_ecdsa_secp384r1_sha384` | P-384 の鍵では `ecdsa_secp384r1_sha384` で署名する：それだけを示すクライアントは通り、`ecdsa_secp256r1_sha256` だけのクライアントは dtls クレートの誤りで断る。CA を信じないクライアントはチェーンで断る（#432） |
 | `dtls_sessions_start_with_a_client_hello_and_need_a_second` | 新しい送信元の ClientHello でないデータグラムはセッションを作らない、HelloVerifyRequest に答えない送信元（偽った送信元）は 5 秒であきらめる（#354） |
 | `a_closing_dtls_backend_ends_the_session` | 転送先への DTLS が閉じたらセッションを終える（#354。前は読み出しの誤りで回り続けた） |

@@ -582,7 +582,7 @@ DTLS は UDP の上の TLS です。`protocol: udp` のルールで `mode: termi
         - {cert_file: /etc/rproxy/tls/coap.pem, key_file: /etc/rproxy/tls/coap.key}
 ```
 
-DTLS の鍵は PKCS#8（ファイルの先頭が `-----BEGIN PRIVATE KEY-----`）に限ります。ECDSA P-384 の鍵も使えます（v0.4.24 から）。WebRTC のメディア（DTLS-SRTP）は、証明書が SDP のフィンガープリントに結びついているので終端できません。passthrough でそのまま流します。
+DTLS の鍵は PKCS#8（ファイルの先頭が `-----BEGIN PRIVATE KEY-----`）の ECDSA P-256・ECDSA P-384（v0.4.24 から）・Ed25519 に限ります。RSA の鍵は DTLS では使えず、ルールを作るときに断られます（TCP の TLS では使えます）。WebRTC のメディア（DTLS-SRTP）は、証明書が SDP のフィンガープリントに結びついているので終端できません。passthrough でそのまま流します。
 
 ### 4.5 STARTTLS（メール）
 

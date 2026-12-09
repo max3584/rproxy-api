@@ -1180,10 +1180,12 @@ fn dtls_certificate(
 	Ok(dtls::crypto::Certificate { certificate: chain.to_vec(), private_key })
 }
 
-/// A DTLS private key from PKCS#8 DER: ECDSA P-256, ECDSA P-384, Ed25519 or RSA
+/// A DTLS private key from PKCS#8 DER: ECDSA P-256, ECDSA P-384 or Ed25519
 /// (what the dtls crate can sign with; P-384 through the patched crate in
-/// vendor/dtls, #432). Built with ring directly, so no rcgen type has to cross
-/// into the dtls crate (which uses an older rcgen).
+/// vendor/dtls, #432). An RSA key is refused here (#433): the crate's
+/// `validate_config` takes no RSA certificate, so every handshake would fail;
+/// the same key still serves TLS over TCP. Built with ring directly, so no rcgen
+/// type has to cross into the dtls crate (which uses an older rcgen).
 pub fn dtls_private_key(pkcs8: &[u8]) -> Result<dtls::crypto::CryptoPrivateKey, String> {
 	use dtls::crypto::{CryptoPrivateKey, CryptoPrivateKeyKind};
 	use ring::signature::{EcdsaKeyPair, Ed25519KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P384_SHA384_ASN1_SIGNING};
@@ -1194,13 +1196,19 @@ pub fn dtls_private_key(pkcs8: &[u8]) -> Result<dtls::crypto::CryptoPrivateKey, 
 		CryptoPrivateKeyKind::Ecdsa384(k)
 	} else if let Ok(k) = Ed25519KeyPair::from_pkcs8_maybe_unchecked(pkcs8) {
 		CryptoPrivateKeyKind::Ed25519(k)
-	} else if let Ok(k) = ring::rsa::KeyPair::from_pkcs8(pkcs8) {
-		CryptoPrivateKeyKind::Rsa256(k)
+	} else if ring::rsa::KeyPair::from_pkcs8(pkcs8).is_ok() {
+		return Err(DTLS_RSA.into());
 	} else {
-		return Err("DTLS needs an ECDSA P-256, ECDSA P-384, Ed25519 or RSA key".into());
+		return Err(DTLS_KEYS.into());
 	};
 	Ok(CryptoPrivateKey { kind, serialized_der: pkcs8.to_vec() })
 }
+
+/// The keys DTLS takes (`dtls_private_key`).
+const DTLS_KEYS: &str = "DTLS needs an ECDSA P-256, ECDSA P-384 or Ed25519 key";
+/// An RSA key for DTLS (#433).
+const DTLS_RSA: &str =
+	"DTLS cannot use an RSA key (the dtls library signs only with ECDSA or Ed25519): use an ECDSA P-256, ECDSA P-384 or Ed25519 key; the RSA key still works for TLS over TCP";
 
 /// The public key as it appears in a certificate's subjectPublicKey.
 fn dtls_public_key(key: &dtls::crypto::CryptoPrivateKey) -> Vec<u8> {
@@ -1508,7 +1516,12 @@ mod tests {
 			assert!(e.message.contains("does not belong to"), "{want}: {}", e.message);
 		}
 		let e = dtls_private_key(b"not a key").map(|_| ()).unwrap_err();
-		assert!(e.contains("ECDSA P-256, ECDSA P-384, Ed25519 or RSA"), "{e}");
+		assert!(e.contains("ECDSA P-256, ECDSA P-384 or Ed25519"), "{e}");
+		// #433: an RSA key is told apart, with what to use instead
+		let rsa = rustls::pki_types::PrivateKeyDer::from_pem_file(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/dtls-rsa/rsa2048.key")).unwrap();
+		let PrivateKeyDer::Pkcs8(rsa) = rsa else { panic!("the fixture is PKCS#8") };
+		let e = dtls_private_key(rsa.secret_pkcs8_der()).map(|_| ()).unwrap_err();
+		assert!(e.contains("cannot use an RSA key") && e.contains("TLS over TCP"), "{e}");
 	}
 
 	#[test]

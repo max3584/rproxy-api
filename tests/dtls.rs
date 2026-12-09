@@ -12,6 +12,7 @@ use tokio::net::UdpSocket;
 use dtls::config::{Config, ExtendedMasterSecretType};
 use dtls::conn::DTLSConn;
 use dtls::signature_hash_algorithm::SignatureScheme;
+use rustls::pki_types::pem::PemObject;
 use webrtc_util::conn::{Conn, Listener};
 
 use common::pki::{Issued, Pki};
@@ -245,6 +246,48 @@ async fn dtls_needs_a_pkcs8_key() {
 	let tls = json!({"mode": "terminate", "certificates": [{"cert_file": cert.cert_file, "key_file": sec1_file}]});
 	let (status, v) = h.post(dtls_rule(free_udp_port(), udp_backend("").await, tls)).await;
 	assert_eq!((status, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("tls_config")), "{v}");
+}
+
+/// #433: the dtls crate cannot sign with an RSA key, so a DTLS rule with one is
+/// refused when it is made (before, it was made and every handshake failed). The
+/// same certificate and key still serve TLS over TCP.
+#[tokio::test]
+async fn an_rsa_key_is_refused_for_dtls_but_serves_tls_over_tcp() {
+	let pki = Pki::new("dtls-rsa");
+	let fixture = |f: &str| std::fs::read_to_string(format!("{}/tests/fixtures/dtls-rsa/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+	// copied with mode 0600: the checked-in key is readable by others, which the owner check refuses
+	let (cert_pem, key_pem) = (fixture("rsa2048.pem"), fixture("rsa2048.key"));
+	let cert_file = pki.write("rsa.pem", &cert_pem);
+	let key_file = pki.write("rsa.key", &key_pem);
+	std::fs::set_permissions(&key_file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+	let tls = json!({"mode": "terminate", "certificates": [{"cert_file": cert_file, "key_file": key_file}]});
+
+	let h = harness().await;
+	let (status, v) = h.post(dtls_rule(free_udp_port(), udp_backend("").await, tls.clone())).await;
+	assert_eq!((status, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("tls_config")), "{v}");
+	let e = v["error"].as_str().unwrap();
+	assert!(e.contains("cannot use an RSA key") && e.contains("ECDSA P-256, ECDSA P-384 or Ed25519"), "{e}");
+
+	let port = free_port();
+	let mut r = rule("tcp", port, tcp_backend("T:").await);
+	r["tls"] = tls;
+	let (status, v) = h.post(r).await;
+	assert_eq!(status, StatusCode::CREATED, "{v}");
+	let mut roots = rustls::RootCertStore::empty();
+	roots.add(rustls::pki_types::CertificateDer::from_pem_slice(cert_pem.as_bytes()).unwrap()).unwrap();
+	let config = rustls::ClientConfig::builder_with_provider(Arc::new(rproxy_api::tls::crypto_provider()))
+		.with_safe_default_protocol_versions()
+		.unwrap()
+		.with_root_certificates(roots)
+		.with_no_client_auth();
+	let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+	let name = rustls::pki_types::ServerName::try_from("media.test").unwrap();
+	let mut stream = tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, tcp).await.unwrap();
+	use tokio::io::{AsyncReadExt, AsyncWriteExt};
+	stream.write_all(b"x").await.unwrap();
+	let mut buf = [0u8; 3];
+	tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut buf)).await.unwrap().unwrap();
+	assert_eq!(&buf, b"T:x");
 }
 
 /// A real client's first ClientHello, caught on a socket that never answers.
