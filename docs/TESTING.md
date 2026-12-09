@@ -40,6 +40,21 @@ GitHub のランナーは Ubuntu の VM だけなので、ジョブは Alpine �
 
 SIEM・CrowdSec が読むログの行は、テストのプロセスの中で本物と同じ JSON の形で集めて確かめる（`tests/common/logs.rs`。`logs::capture()` のあと `logs::wait_for` で、ルールやパスで自分の行を選ぶ）：UDP・TCP の `conn.denied` と間引き（`tests/access.rs`。`Throttle` の掃除・60 秒で忘れる・アドレスごとと IPv6 の /64 の上限・制御 API と HTTP/3 の枠・新しい送信元の枠・表がいっぱいのときの数と、長い項目を切るのは `src/logging.rs` と `src/l7/access.rs` の単体テスト、v0.4.20）、L4 の `crowdsec` の `conn.denied`・`http.access` の `refused_by`（`tests/crowdsec.rs`）、制御 API の 401 / 403 と変更の `audit`（`tests/api.rs`）、`token.expiring` / `token.expired`（`tests/api_hardening.rs`）、`http.access` の `refused_by`・`user`・`auth_error`（`tests/http.rs`・`tests/http_auth.rs`）。
 
+## 揺れない結合テストの書き方（#440）
+
+時々落ちる試験の多くは書き方の型が原因だった（#429）。`tests/common` の道具を使い、次の型を書かない。
+
+| したいこと | 使うもの | 書かないこと |
+|---|---|---|
+| つながらない（拒まれる）宛先 | `let dead = refused_port();` で `dead.addr()`・`dead.port()`。bind して listen しないソケットを持ち続けるので、接続はすぐに拒まれ、ほかの試験も外向きの接続もそのポートを取れない。あとでその宛先が戻る試験は `dead.listen()` で同じソケットを待ち受けにする（ポートが空く瞬間がない） | `TcpListener::bind("127.0.0.1:0")` で取ったポートを放して使う（すぐに別の試験が取り、「死んだ」宛先が答える）。`refused_port().addr()` のように守りをその場で捨てる |
+| 待ち受けに使うポート | `free_port()`・`free_udp_port()`・`free_tcp_block(n)`（一時ポートの範囲の外から、テストのバイナリの中で 1 度だけ配る）。あとで同じポートで待ち受け直す転送先もこれで取る | ポート 0 で bind して放した一時ポートを使う・その番号で bind し直す |
+| ログの行（同じプロセス） | `logs::capture()` のあと `logs::wait_for(何を, 選ぶ)`、何行かを数えるときは `logs::wait_for_count(何を, 最低の数, 選ぶ)`（上限はそのあとで確かめる） | 操作のすぐあとに `logs::lines` で確かめる。行は別のタスクが書くことがあり、カウンタは行より先に上がる |
+| ログの行（別のプロセス） | `logs::wait_for_log(何を, 待つ長さ, \|\| rp.log(), \|log\| log.contains(…))`。本物のバイナリはログを裏のスレッドで書くので、API が答えた時点では行がまだないことがある | 操作のすぐあとに `rp.log().contains(…)` で確かめる |
+| ルールの状態 | `wait_for(&h, パス, 条件)` | 一度 `h.get` して確かめる |
+| そのほかの条件 | `poll_until(何を, 待つ長さ, \|\| async { 条件 })` | `sleep` してから確かめる（遅い機械では短すぎ、速い機械では長すぎる） |
+
+「起きないこと」（ログに行がない・接続が来ない）は待って確かめられないので、決まった時間のあとに確かめてよい。期限（TTL・アイドル・ロックアウト）が過ぎるのを待つ `sleep` も、長くなるほど確かになる向きなので残してよい。
+
 ## 単体テスト（`src/`）
 
 | ファイル | テスト | 確かめること |

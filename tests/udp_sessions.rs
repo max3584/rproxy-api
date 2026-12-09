@@ -136,8 +136,7 @@ async fn udp_sessions_have_a_default_cap() {
 	// once they go idle (1 s), new ones are taken again
 	drop(open);
 	wait_for(&h, &path, |v| v["connections"] == 0).await;
-	tokio::time::sleep(Duration::from_millis(100)).await;
-	assert!(new_session(port).await.1, "after the idle ones ended");
+	poll_until("a new session after the idle ones ended", Duration::from_secs(3), || async { new_session(port).await.1 }).await;
 
 	// a rule's own limits.max_connections is its cap, above the default too
 	let port = free_udp_port();

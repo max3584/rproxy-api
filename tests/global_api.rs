@@ -121,11 +121,6 @@ async fn fake_lapi() -> SocketAddr {
 	addr
 }
 
-/// A port nothing answers on.
-fn dead_port() -> u16 {
-	std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 fn crowdsec(lapi: &str, key: &Path, appsec: Option<&str>) -> Value {
 	let mut c = json!({"lapi_url": lapi, "api_key_file": key, "update_interval": "1s"});
 	if let Some(a) = appsec {
@@ -341,7 +336,8 @@ async fn crowdsec_through_the_unix_socket_swaps_only_a_synced_bouncer() {
 	assert_eq!(status, StatusCode::CREATED, "{v}");
 
 	// a LAPI that does not answer: refused, the synced bouncer stays (never a gap that lets clients in)
-	let dead = format!("http://127.0.0.1:{}", dead_port());
+	let refused = refused_port();
+	let dead = format!("http://{}", refused.addr());
 	let started = Instant::now();
 	let (status, e) = patch(&unix, "/config/global", json!({"crowdsec": crowdsec(&dead, &key, None)})).await;
 	assert_eq!((status, &e["code"]), (StatusCode::BAD_GATEWAY, &json!("crowdsec_unavailable")), "{e}");
@@ -611,7 +607,8 @@ async fn a_reload_keeps_the_crowdsec_rules_need() {
 	let key = dir.join("crowdsec.key");
 	fs::write(&key, "lapi-key\n").unwrap();
 	let lapi = format!("http://{}", fake_lapi().await);
-	let appsec = format!("http://127.0.0.1:{}", dead_port());
+	let refused_appsec = refused_port();
+	let appsec = format!("http://{}", refused_appsec.addr());
 	let file = dir.join("rproxy.yaml");
 	let with = |c: Value| format!("version: 1\nglobal: {{crowdsec: {c}}}\n");
 	fs::write(&file, "version: 1\n").unwrap();
@@ -625,7 +622,8 @@ async fn a_reload_keeps_the_crowdsec_rules_need() {
 	assert_eq!(call(&unix, "admin", Method::POST, "/rules", Some(crowdsec_rule(port, backend, true))).await.0, StatusCode::CREATED);
 
 	// a LAPI that does not answer: the bouncer in force stays
-	let dead = format!("http://127.0.0.1:{}", dead_port());
+	let refused = refused_port();
+	let dead = format!("http://{}", refused.addr());
 	fs::write(&file, with(crowdsec(&dead, &key, Some(&appsec)))).unwrap();
 	assert!(matches!(reloader.reload(true).await, Outcome::Applied(_)));
 	assert!(banned(&h));
@@ -684,7 +682,8 @@ async fn a_patch_during_a_reload_is_not_undone() {
 	let reloader = Arc::new(reloader(&h, &file));
 	let unix = api(&h, &dir, true).await;
 	// a LAPI that does not answer: the reload waits for it (2 s here) holding its turn
-	let dead = format!("http://127.0.0.1:{}", dead_port());
+	let refused = refused_port();
+	let dead = format!("http://{}", refused.addr());
 	fs::write(&file, format!("version: 1\nglobal: {{crowdsec: {}}}\n", crowdsec(&dead, &key, None))).unwrap();
 	let reload = {
 		let r = reloader.clone();
@@ -750,7 +749,8 @@ async fn a_patch_starts_the_rules_waiting_for_crowdsec() {
 	let key = dir.join("crowdsec.key");
 	fs::write(&key, "lapi-key\n").unwrap();
 	let lapi = format!("http://{}", fake_lapi().await);
-	let appsec = format!("http://127.0.0.1:{}", dead_port());
+	let refused_appsec = refused_port();
+	let appsec = format!("http://{}", refused_appsec.addr());
 	let backend = echo_backend().await;
 	let ports = [free_port(), free_port(), free_port()];
 	let mut l4 = rule("tcp", ports[2], backend);

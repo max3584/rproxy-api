@@ -40,6 +40,21 @@ Integration tests open real sockets on loopback. The control API, the echo serve
 
 Log lines that SIEMs and CrowdSec read are collected inside the test process in the same JSON form as the binary writes and checked (`tests/common/logs.rs`: `logs::capture()`, then `logs::wait_for` picking the test's own lines by rule or path): UDP and TCP `conn.denied` and its thinning out (`tests/access.rs`; `Throttle` sweeping, forgetting after 60 seconds, per-address counting with the IPv6 /64 cap, the control API's and HTTP/3's bounds, the share for new sources, counting lines while the table is full, and cutting long fields, in the unit tests of `src/logging.rs` and `src/l7/access.rs`, v0.4.20), `conn.denied` of the L4 `crowdsec` and `refused_by` in `http.access` (`tests/crowdsec.rs`), 401 / 403 and change `audit` lines of the control API (`tests/api.rs`), `token.expiring` / `token.expired` (`tests/api_hardening.rs`), `refused_by`, `user` and `auth_error` in `http.access` (`tests/http.rs`, `tests/http_auth.rs`).
 
+## Writing integration tests that do not flake (#440)
+
+Most of the tests that failed now and then did so because of a pattern in how they were written (#429). Use the helpers in `tests/common` and do not write the patterns below.
+
+| To get | Use | Do not |
+|---|---|---|
+| A target that refuses connections | `let dead = refused_port();`, then `dead.addr()` / `dead.port()`. The guard keeps a bound socket that does not listen: connections are refused at once, and neither another test nor an outgoing connection can take the port. When the target comes back later in the test, `dead.listen()` turns the same socket into a listener (the port is never free in between) | Bind `TcpListener::bind("127.0.0.1:0")` and let it go to get a port (another test takes it at once and the "dead" target answers). Drop the guard on the spot, as in `refused_port().addr()` |
+| A port to listen on | `free_port()`, `free_udp_port()`, `free_tcp_block(n)` (outside the ephemeral range, each handed out once per test binary). Take the port of a target that listens again on the same port later with these too | Use an ephemeral port bound on port 0 and dropped, or bind its number again |
+| A log line (this process) | `logs::capture()`, then `logs::wait_for(what, pick)`; to count lines, `logs::wait_for_count(what, at_least, pick)` (check the upper bound on its result) | Check `logs::lines` right after an action: a line may be written by another task, and counters go up before their lines |
+| A log line (another process) | `logs::wait_for_log(what, timeout, \|\| rp.log(), \|log\| log.contains(…))`. The real binary writes its log from a background thread, so the line may not be there yet when the API answered | Check `rp.log().contains(…)` right after an action |
+| A rule's state | `wait_for(&h, path, cond)` | Check one `h.get` |
+| Any other condition | `poll_until(what, timeout, \|\| async { cond })` | `sleep` and then check (too short on a slow machine, too long on a fast one) |
+
+Something that must not happen (no log line, no connection) cannot be waited for; checking it after a fixed time is fine. A `sleep` that waits for a deadline (a TTL, an idle timeout, a lockout) to pass is fine too: a longer one only makes it surer.
+
 ## Unit tests (`src/`)
 
 | File | Test | What it checks |

@@ -282,7 +282,8 @@ async fn refused_udp_datagrams_are_logged_without_flooding_the_log() {
 	}
 	let path = format!("/rules/udp/127.0.0.1/{port}");
 	wait_for(&h, &path, |v| v["stats"]["denied"] == 41).await;
-	let logged = logs::lines(mine).len();
+	// the counter is raised before the line is written: wait for the lines
+	let logged = logs::wait_for_count("conn.denied of the flood", 20, mine).await.len();
 	// 20 at once, and one a second after them (more on a slow machine)
 	assert!((20..=30).contains(&logged), "{logged} lines for 41 datagrams");
 	tokio::time::sleep(Duration::from_millis(1100)).await;
@@ -311,7 +312,8 @@ async fn refused_tcp_connections_are_logged_without_flooding_the_log() {
 	}
 	let path = format!("/rules/tcp/127.0.0.1/{port}");
 	wait_for(&h, &path, |v| v["stats"]["denied"] == 40).await;
-	let logged = logs::lines(|v| mine(v) && v["level"] == "INFO");
+	// the counter is raised before the line is written: wait for the lines
+	let logged = logs::wait_for_count("conn.denied of the flood", 20, |v| mine(v) && v["level"] == "INFO").await;
 	assert!((20..=30).contains(&logged.len()), "{} lines for 40 connections", logged.len());
 	let v = &logged[0];
 	assert_eq!((v["level"].as_str(), v["reason"].as_str(), v["suppressed"].as_u64()), (Some("INFO"), Some("allow_from"), Some(0)), "{v}");

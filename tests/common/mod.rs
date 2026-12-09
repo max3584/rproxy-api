@@ -167,6 +167,41 @@ pub fn free_udp_port() -> u16 {
 	next_port(|p| std::net::UdpSocket::bind(("127.0.0.1", p)).is_ok())
 }
 
+/// A TCP port that refuses connections while the guard lives: the socket is bound
+/// but does not listen, so a connection gets a reset at once, and neither another
+/// test nor an outgoing connection can take the port. Binding a listener on port 0
+/// and dropping it gives the port back at once: another test can listen there, and
+/// the "dead" target answers (#429, #440). Keep the guard for as long as the port
+/// must refuse (`let dead = refused_port();`, not `refused_port().addr()`).
+pub struct RefusedPort {
+	socket: tokio::net::TcpSocket,
+	addr: SocketAddr,
+}
+
+impl RefusedPort {
+	pub fn addr(&self) -> SocketAddr {
+		self.addr
+	}
+
+	pub fn port(&self) -> u16 {
+		self.addr.port()
+	}
+
+	/// The same port, listening from now on (a target that comes back), with no
+	/// moment in which another socket could take it. Needs a tokio runtime.
+	pub fn listen(self) -> TcpListener {
+		self.socket.listen(1024).unwrap()
+	}
+}
+
+/// A bound, not listening TCP port on 127.0.0.1 (see `RefusedPort`).
+pub fn refused_port() -> RefusedPort {
+	let socket = tokio::net::TcpSocket::new_v4().unwrap();
+	socket.bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+	let addr = socket.local_addr().unwrap();
+	RefusedPort { socket, addr }
+}
+
 /// TCP backend that answers every read with `tag` + the bytes read.
 pub async fn tcp_backend(tag: &'static str) -> SocketAddr {
 	// keys and secrets written by tests must pass the owner check (net::files)
@@ -270,3 +305,19 @@ pub async fn wait_for<F: Fn(&Value) -> bool>(h: &Harness, path: &str, cond: F) -
 	}
 }
 
+
+/// Polls `check` until it holds, for up to `timeout`; for conditions that are not a
+/// rule's view (`wait_for`) or a log line (`logs::wait_for`, `logs::wait_for_log`).
+/// Use it instead of a `sleep` before an assertion: a fixed sleep is too short on a
+/// slow machine and too long on a fast one.
+pub async fn poll_until<F, Fut>(what: &str, timeout: Duration, mut check: F)
+where
+	F: FnMut() -> Fut,
+	Fut: std::future::Future<Output = bool>,
+{
+	let deadline = Instant::now() + timeout;
+	while !check().await {
+		assert!(Instant::now() < deadline, "timed out after {timeout:?} waiting for {what}");
+		tokio::time::sleep(Duration::from_millis(20)).await;
+	}
+}

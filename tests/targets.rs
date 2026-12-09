@@ -18,7 +18,11 @@ use common::*;
 
 /// A TCP echo backend tagged `tag` on `ip`; aborting the task closes it.
 async fn tcp_backend_on(ip: &str, port: u16, tag: &'static str) -> (SocketAddr, JoinHandle<()>) {
-	let listener = TcpListener::bind((ip, port)).await.unwrap();
+	tcp_backend_with(TcpListener::bind((ip, port)).await.unwrap(), tag)
+}
+
+/// `tcp_backend_on`, on a listener already made.
+fn tcp_backend_with(listener: TcpListener, tag: &'static str) -> (SocketAddr, JoinHandle<()>) {
 	let addr = listener.local_addr().unwrap();
 	let task = tokio::spawn(async move {
 		loop {
@@ -62,11 +66,6 @@ async fn try_udp(sock: &UdpSocket, msg: &str) -> Option<String> {
 	let mut buf = [0u8; 1024];
 	let n = tokio::time::timeout(Duration::from_millis(300), sock.recv(&mut buf)).await.ok()?.ok()?;
 	Some(String::from_utf8_lossy(&buf[..n]).into_owned())
-}
-
-/// A port nothing listens on (connections are refused).
-fn dead_port() -> u16 {
-	std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
 fn target(addr: SocketAddr) -> Value {
@@ -154,10 +153,10 @@ async fn least_conn_takes_the_emptiest_target() {
 #[tokio::test]
 async fn failover_skips_a_dead_target_and_comes_back_with_health_checks() {
 	let h = harness().await;
-	let dead = dead_port();
+	let dead = refused_port();
 	let b = tcp_backend("B:").await;
 	let port = free_port();
-	let a_addr: SocketAddr = format!("127.0.0.1:{dead}").parse().unwrap();
+	let a_addr = dead.addr();
 	let (status, v) = h.post(multi("tcp", port, vec![target(a_addr), target(b)], json!({"balance": "failover"}))).await;
 	assert_eq!(status, StatusCode::CREATED, "{v}");
 	let path = format!("/rules/tcp/127.0.0.1/{port}");
@@ -174,7 +173,8 @@ async fn failover_skips_a_dead_target_and_comes_back_with_health_checks() {
 	assert_eq!(status, StatusCode::OK, "{v}");
 	assert_eq!((v["balance"].as_str(), v["health_check"]["interval"].as_str()), (Some("failover"), Some("100ms")));
 	wait_view(&h, &path, "the dead target is checked down", |v| v["stats"]["targets"][0]["up"] == false).await;
-	let (_, _a) = tcp_backend_on("127.0.0.1", dead, "A:").await;
+	// the same socket listens now: no moment in which another test could take the port
+	let (_, _a) = tcp_backend_with(dead.listen(), "A:");
 	wait_view(&h, &path, "the target comes back", |v| v["stats"]["targets"][0]["up"] == true).await;
 	assert_eq!(which(port).await, "A:");
 }
@@ -206,7 +206,8 @@ async fn backups_serve_only_while_every_other_target_is_down() {
 #[tokio::test]
 async fn a_rule_with_every_target_down_says_so() {
 	let h = harness().await;
-	let (a, a_task) = tcp_backend_on("127.0.0.1", 0, "A:").await;
+	// A listens again on its port below: one no other test is given (not an ephemeral one)
+	let (a, a_task) = tcp_backend_on("127.0.0.1", free_port(), "A:").await;
 	let (b, b_task) = tcp_backend_on("127.0.0.1", 0, "B:").await;
 	let port = free_port();
 	let body = multi("tcp", port, vec![target(a), target(b)], json!({"health_check": {"interval": "100ms", "timeout": "200ms"}}));

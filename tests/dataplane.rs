@@ -252,7 +252,7 @@ async fn ipv6_listen_and_target() {
 		s.write_all(format!("from {}", peer.ip()).as_bytes()).await.unwrap();
 	});
 	let h = harness().await;
-	let port = std::net::TcpListener::bind("[::1]:0").unwrap().local_addr().unwrap().port();
+	let port = free_port();
 	let (status, v) = h
 		.post(json!({
 			"protocol": "tcp", "listen_addr": "::1", "listen_port": port,

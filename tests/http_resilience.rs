@@ -63,10 +63,9 @@ fn http_rule(port: u16, http: Value) -> Value {
 	json!({"protocol": "tcp", "listen_addr": "127.0.0.1", "listen_port": port, "http": http})
 }
 
-/// An address nothing listens on.
-fn dead() -> String {
-	let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-	format!("http://{}", l.local_addr().unwrap())
+/// The URL of a port nothing listens on (keep the `RefusedPort`).
+fn dead(port: &RefusedPort) -> String {
+	format!("http://{}", port.addr())
 }
 
 fn client() -> reqwest::Client {
@@ -254,6 +253,7 @@ async fn buffering_limits_request_bodies() {
 async fn retry_moves_to_another_server() {
 	let h = harness().await;
 	let a = backend("A").await;
+	let (dead_app, dead_app2) = (refused_port(), refused_port());
 	let port = free_port();
 	let (status, v) = h
 		.post(http_rule(
@@ -264,8 +264,8 @@ async fn retry_moves_to_another_server() {
 					{"name": "plain", "match": "PathPrefix(`/p`)", "service": "app2"},
 				],
 				"services": {
-					"app": {"servers": [{"url": dead()}, {"url": url(&a)}]},
-					"app2": {"servers": [{"url": dead()}, {"url": url(&a)}]},
+					"app": {"servers": [{"url": dead(&dead_app)}, {"url": url(&a)}]},
+					"app2": {"servers": [{"url": dead(&dead_app2)}, {"url": url(&a)}]},
 				},
 				"middlewares": {"again": {"retry": {"attempts": 3, "initial_interval": "10ms"}}},
 			}),

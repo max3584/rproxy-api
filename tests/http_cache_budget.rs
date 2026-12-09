@@ -100,8 +100,7 @@ async fn caches_share_the_process_budget() {
 	// a rule that goes gives its memory back; then b keeps its answers
 	let status = h.delete(&format!("tcp/127.0.0.1/{a}")).await;
 	assert!(status.is_success(), "{status}");
-	tokio::time::sleep(Duration::from_millis(100)).await;
-	assert_eq!(gauge(&metrics(&h).await, "rproxy_http_cache_memory_bytes"), 0);
+	poll_until("the memory given back", Duration::from_secs(3), || async { gauge(&metrics(&h).await, "rproxy_http_cache_memory_bytes") == 0 }).await;
 	assert_eq!(x_cache(b, "/1").await, "MISS");
 	assert_eq!(x_cache(b, "/1").await, "HIT");
 
