@@ -882,6 +882,26 @@ Description: L4 TCP/UDP forwarder managed through an HTTP API
 
 Package: rproxy-api
 Architecture: arm64
+Version: 0.4.25-1
+Priority: optional
+Section: net
+Maintainer: touka shiro / max3584 <max3584.work@gmail.com>
+Installed-Size: 34616
+Depends: passwd
+Filename: pool/main/r/rproxy-api/rproxy-api_0.4.25-1_arm64.deb
+Size: 9392448
+MD5sum: 720df82004f8f2b16413278d15109c3c
+SHA1: 2a9ed9cf5779ee5808e57c8f3feb73ca497a7ebb
+SHA256: e15679cef8b462366fb00bc6043ce3517ae30505d24b04f64583349fef85153c
+SHA512: c322aa7af70065d506000a31f10eca9f54e39a8da3321016d7437c9aece0f8fba628407a9e185563d8a6f7472f345800461733f56e6015cbeef0f75b39634a4a
+Homepage: https://github.com/max3584/rproxy-api
+Description: L4 TCP/UDP forwarder managed through an HTTP API
+ Layer 4 TCP/UDP forwarder whose rules are added, changed and removed at run
+ time through an HTTP API. Supports TLS SNI routing and termination, mTLS, DTLS
+ termination, STARTTLS for SMTP/IMAP/POP3, port ranges and PROXY protocol.
+
+Package: rproxy-api
+Architecture: arm64
 Version: 0.4.3-1
 Priority: optional
 Section: net
