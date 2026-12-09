@@ -237,9 +237,9 @@ async fn lapi_decisions_block_and_expire() {
 #[tokio::test]
 async fn on_error_decides_until_the_lapi_answers() {
 	// nothing listens on the LAPI's port
-	let closed = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+	let closed = refused_port();
 	let key = key_file("onerror", "k");
-	let b = bouncer(&format!("http://{closed}"), &key, None);
+	let b = bouncer(&format!("http://{}", closed.addr()), &key, None);
 	let h = harness_for(&b).await;
 	let backend = body_backend().await;
 	let port = free_port();
@@ -286,7 +286,7 @@ async fn appsec_checks_requests() {
 	let h = harness_for(&b).await;
 	let backend = body_backend().await;
 	let port = free_port();
-	let closed = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+	let closed = refused_port();
 	let (status, v) = h
 		.post(http_rule(
 			port,
@@ -316,7 +316,7 @@ async fn appsec_checks_requests() {
 	}
 
 	// a rule whose AppSec cannot be reached: on_error block
-	let b2 = bouncer(&format!("http://{lapi_addr}"), &key, Some(format!("http://{closed}")));
+	let b2 = bouncer(&format!("http://{lapi_addr}"), &key, Some(format!("http://{}", closed.addr())));
 	let h2 = harness_for(&b2).await;
 	let port2 = free_port();
 	let (status, v) = h2

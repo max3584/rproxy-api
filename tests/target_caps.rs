@@ -95,7 +95,8 @@ async fn tcp_failover_fills_the_targets_in_order_then_refuses() {
 async fn failed_connections_give_their_place_back() {
 	let h = harness().await;
 	let a = tcp_backend("A:").await;
-	let dead = SocketAddr::from(([127, 0, 0, 1], std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()));
+	let refused = refused_port();
+	let dead = refused.addr();
 	let port = free_port();
 	// the dead target is tried (and fails) for some connections; it must not fill up
 	let body = json!({"protocol": "tcp", "listen_addr": "127.0.0.1", "listen_port": port, "targets": [capped(dead, 1), capped(a, 1)],

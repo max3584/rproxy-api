@@ -920,7 +920,8 @@ async fn issues_certificates_from_pebble() {
 		served_cert(alpn_port, "alpn.example.test", &[]).await.is_some_and(|(leaf, _)| leaf != before)
 	})
 	.await;
-	assert!(rp.log().contains(r#""action":"acme.renew""#), "audited: {}", logs());
+	// the log is written by a background thread: wait for the line
+	logs::wait_for_log("the renew audited", Duration::from_secs(10), || rp.log(), |log| log.contains(r#""action":"acme.renew""#)).await;
 
 	// ARI (RFC 9773): Pebble offers renewal windows; renew_at falls in the window
 	wait_until("the renewal window", 20, &logs, || async {
@@ -932,7 +933,7 @@ async fn issues_certificates_from_pebble() {
 		let (start, end, at) = (c["ari"]["start"].as_str().unwrap(), c["ari"]["end"].as_str().unwrap(), c["renew_at"].as_str().unwrap());
 		assert!(start <= at && at <= end, "{c}");
 	}
-	assert!(rp.log().contains(r#""event":"acme.ari""#), "{}", logs());
+	logs::wait_for_log("acme.ari", Duration::from_secs(10), || rp.log(), |log| log.contains(r#""event":"acme.ari""#)).await;
 
 	// revoke: over TCP refused; over the socket the certificate is revoked and replaced
 	let body = r#"{"resolver": "dns", "domains": ["*.wild.example.test", "wild.example.test"], "reason": "superseded"}"#;
@@ -1182,7 +1183,7 @@ async fn acme_changes_while_running_with_pebble() {
 		calls.lock().unwrap().iter().any(|c| c == "cleanup _acme-challenge.rest.example.test")
 	})
 	.await;
-	assert!(rp.log().contains(r#""reason":"stopped""#), "{}", logs());
+	logs::wait_for_log("the stopped order", Duration::from_secs(10), || rp.log(), |log| log.contains(r#""reason":"stopped""#)).await;
 	wait_until("rest.example.test", 60, &logs, || async { get(format!("/rules/tcp/127.0.0.1/{p_rest}")).await["acme"][0]["state"] == "valid" }).await;
 	let c = calls.lock().unwrap().clone();
 	assert_eq!(c.iter().filter(|c| c.starts_with("present")).count(), c.iter().filter(|c| c.starts_with("cleanup")).count(), "every record removed: {c:?}");

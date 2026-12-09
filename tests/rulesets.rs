@@ -269,7 +269,8 @@ async fn a_rule_that_cannot_bind_fails_alone() {
 async fn conditions_report_targets_that_are_down() {
 	let h = harness().await;
 	let port = free_port();
-	let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+	let refused = refused_port();
+	let dead = refused.addr();
 	let mut r = rule("tcp", port, dead);
 	r["health_check"] = json!({"interval": "100ms", "timeout": "200ms"});
 	assert_eq!(h.post(r).await.0, StatusCode::CREATED, "conditions are on rules made by POST too");

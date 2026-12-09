@@ -184,9 +184,8 @@ async fn udp_sessions_follow_updates_and_port_is_reusable() {
 	assert_eq!(udp_roundtrip(&client, "1").await, "A:1");
 
 	h.patch(&format!("udp/127.0.0.1/{port}"), json!({"remote_addr": "127.0.0.1", "remote_port": b.port()})).await;
-	// the live session switches too; give the session task a moment to see the change
-	tokio::time::sleep(Duration::from_millis(50)).await;
-	assert_eq!(udp_roundtrip(&client, "2").await, "B:2");
+	// the live session switches too, once the session task sees the change
+	poll_until("the session to answer from B", Duration::from_secs(3), || async { udp_roundtrip(&client, "2").await == "B:2" }).await;
 
 	let started = Instant::now();
 	assert_eq!(h.delete(&format!("udp/127.0.0.1/{port}")).await, StatusCode::NO_CONTENT);

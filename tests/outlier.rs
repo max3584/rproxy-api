@@ -22,11 +22,6 @@ fn target(addr: SocketAddr) -> Value {
 	json!({"addr": addr.ip().to_string(), "port": addr.port()})
 }
 
-/// An address nothing listens on (connections are refused).
-fn dead() -> SocketAddr {
-	std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()
-}
-
 /// A backend that accepts and closes at once (a broken service behind a port that is open).
 async fn closer() -> SocketAddr {
 	let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -61,7 +56,8 @@ async fn wait_view<F: Fn(&Value) -> bool>(h: &Harness, path: &str, what: &str, c
 async fn consecutive_failures_eject_a_target_for_a_while() {
 	logs::capture();
 	let h = harness().await;
-	let (a, b) = (dead(), tcp_backend("B:").await);
+	let dead = refused_port();
+	let (a, b) = (dead.addr(), tcp_backend("B:").await);
 	let port = free_port();
 	let body = json!({"protocol": "tcp", "listen_addr": "127.0.0.1", "listen_port": port, "targets": [target(a), target(b)],
 		"balance": "failover", "outlier_detection": {"consecutive_failures": 3, "ejection_time": "1s"}});
@@ -132,7 +128,8 @@ async fn short_lived_connections_count_as_failures() {
 #[tokio::test]
 async fn max_ejected_percent_keeps_targets_and_patch_changes_it_in_place() {
 	let h = harness().await;
-	let (a, b) = (dead(), tcp_backend("B:").await);
+	let dead = refused_port();
+	let (a, b) = (dead.addr(), tcp_backend("B:").await);
 	let port = free_port();
 	let targets = json!([target(a), target(b)]);
 	let body = json!({"protocol": "tcp", "listen_addr": "127.0.0.1", "listen_port": port, "targets": targets,

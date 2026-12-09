@@ -168,7 +168,8 @@ async fn the_last_answer_while_the_backend_fails() {
 	assert_eq!((r.status(), x_cache(&r).as_str()), (StatusCode::OK, "STALE"));
 	assert_eq!(r.json::<Value>().await.unwrap()["n"], 1);
 	// a backend nobody listens on is a failure too
-	let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+	let refused = refused_port();
+	let dead = refused.addr();
 	let path = format!("tcp/127.0.0.1/{port}");
 	let (status, v) = h
 		.patch(
