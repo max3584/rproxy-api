@@ -84,6 +84,9 @@ pub struct GlobalSpec {
 	/// Time limits of the client connections of `http` rules (#320, v0.4.17).
 	#[serde(default)]
 	pub http: Option<crate::l7::timeouts::HttpGlobalSpec>,
+	/// The TLS where rproxy is the client: the key exchange (#439, v0.4.25). Read at the start.
+	#[serde(default)]
+	pub tls_client: Option<crate::tls::TlsClientGlobal>,
 }
 
 impl GlobalSpec {
@@ -282,6 +285,9 @@ impl ConfigDoc {
 		}
 		if a.files != b.files {
 			out.push("global.files");
+		}
+		if a.tls_client != b.tls_client {
+			out.push("global.tls_client");
 		}
 		out
 	}

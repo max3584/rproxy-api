@@ -26,12 +26,12 @@ jobs:
     runs-on: ubuntu-latest
     container: alpine:3.25
     steps:
-      # git: actions/checkout、tar・zstd: actions/cache（busybox の tar では足りない）、gcc・musl-dev: ring と zstd-sys
+      # git: actions/checkout、tar・zstd: actions/cache（busybox の tar では足りない）、gcc・musl-dev: ring・aws-lc-sys・zstd-sys、linux-headers: aws-lc-sys（<linux/random.h>）
       # tests/acme.rs obtains certificates from Pebble (the ACME test CA) with PowerDNS (pdns-doc has its schema)
       # tests/self_update.rs checks signatures made by the minisign tool
       - name: packages
         run: |
-          apk add --no-cache bash git tar zstd curl gcc musl-dev mariadb mariadb-client \
+          apk add --no-cache bash git tar zstd curl gcc musl-dev linux-headers mariadb mariadb-client \
             pebble pdns pdns-backend-sqlite3 pdns-doc sqlite minisign
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -85,7 +85,7 @@ jobs:
       # the scripts need bash, unshare / nsenter (util-linux-misc), ip (iproute2, not busybox), python3 and curl
       - name: packages
         run: |
-          apk add --no-cache bash git tar zstd curl gcc musl-dev python3 \
+          apk add --no-cache bash git tar zstd curl gcc musl-dev linux-headers python3 \
             iproute2 util-linux-misc iptables ip6tables nftables
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -121,7 +121,7 @@ jobs:
       options: --privileged
     steps:
       - name: packages
-        run: apk add --no-cache bash git tar zstd curl gcc musl-dev
+        run: apk add --no-cache bash git tar zstd curl gcc musl-dev linux-headers
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -144,7 +144,7 @@ jobs:
     container: alpine:3.25
     steps:
       - name: packages
-        run: apk add --no-cache bash git tar zstd curl gcc musl-dev shellcheck
+        run: apk add --no-cache bash git tar zstd curl gcc musl-dev linux-headers shellcheck
       - uses: actions/checkout@v7
       - name: shellcheck
         run: shellcheck scripts/*.sh scripts/interop/*.sh scripts/load/*.sh contrib/rproxy-transparent-routing

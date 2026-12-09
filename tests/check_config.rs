@@ -446,3 +446,25 @@ fn files_the_api_may_not_name_are_warnings() {
 	assert!(!messages(&v, "warnings").contains("protected_file"), "{v}");
 	fs::remove_dir_all(dir).unwrap();
 }
+
+/// `key_exchange` (#439): `global.tls_client` and a rule's `tls.upstream` take
+/// `post_quantum` and `classic`; another value is an error.
+#[test]
+fn key_exchange_values_are_checked() {
+	let dir = workdir("kx");
+	let file = dir.join("rproxy.yaml");
+	let pki = Pki::new("check-kx");
+	let cert = pki.server("front", &["a.test"]);
+	let upstream = format!(
+		"  - {{protocol: tcp, listen_addr: 127.0.0.1, listen_port: 1, remote_addr: 127.0.0.1, remote_port: 9, tls: {{mode: terminate, certificates: [{{cert_file: {}, key_file: {}}}], upstream: {{tls: true, key_exchange: K}}}}}}\n",
+		cert.cert_file, cert.key_file
+	);
+	for (global, rule_kx, ok) in [("post_quantum", "classic", true), ("classic", "post_quantum", true), ("hybrid", "classic", false), ("classic", "x25519", false)] {
+		fs::write(&file, format!("version: 1\nglobal: {{tls_client: {{key_exchange: {global}}}}}\nrules:\n{}", upstream.replace('K', rule_kx))).unwrap();
+		let (code, v) = check_json(&dir, &file);
+		assert_eq!(code == 0, ok, "{global} / {rule_kx}: {v}");
+		if !ok {
+			assert!(v.to_string().contains("expected `post_quantum` or `classic`"), "{v}");
+		}
+	}
+}

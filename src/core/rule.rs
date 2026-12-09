@@ -274,6 +274,10 @@ pub struct Features {
 	/// `global.acme.key_type`: `p256` (the default) or `p384` for the certificates ACME
 	/// obtains; DTLS takes ECDSA P-384 keys too (#432)
 	pub acme_key_type: bool,
+	/// `key_exchange` (`post_quantum` / `classic`) of `tls.upstream`, `tls.routes[].upstream`
+	/// and a service's `tls`, and `global.tls_client.key_exchange`: the key exchange where
+	/// rproxy is the TLS client; X25519MLKEM768 by default (#439)
+	pub tls_key_exchange: bool,
 }
 
 /// Every name of `Features::forward_auth`.
@@ -355,6 +359,7 @@ impl Features {
 		static_overlay: true,
 		rule_owners: true,
 		acme_key_type: true,
+		tls_key_exchange: true,
 	};
 
 	/// Everything the settings can describe; for registering a startup rule
@@ -418,6 +423,7 @@ impl Features {
 		static_overlay: true,
 		rule_owners: true,
 		acme_key_type: true,
+		tls_key_exchange: true,
 	};
 
 	/// The first setting in `tls` / `http` that this build cannot run.
@@ -472,6 +478,11 @@ impl Features {
 		}
 		if !self.route_source_ip && tls.routes.iter().any(|r| r.source_ip.is_some()) {
 			return missing("source_ip of tls.routes");
+		}
+		let route_kx = tls.routes.iter().any(|r| r.upstream.as_ref().is_some_and(|u| u.key_exchange.is_some()));
+		let service_kx = http.is_some_and(|h| h.services.values().any(|s| s.tls.as_ref().is_some_and(|t| t.key_exchange.is_some())));
+		if !self.tls_key_exchange && (tls.upstream.key_exchange.is_some() || route_kx || service_kx) {
+			return missing("key_exchange of the TLS towards the backends");
 		}
 		let mode = serde_json::to_value(tls.client_auth.mode).ok();
 		if let Some(m) = mode.as_ref().and_then(|v| v.as_str()).filter(|m| !self.client_auth_modes.contains(m)) {

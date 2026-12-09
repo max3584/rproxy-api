@@ -221,10 +221,14 @@ pub struct HelperOptions {
 	pub config: PathBuf,
 	pub socket: crate::control::unix_api::SocketOptions,
 	pub allow_uids: Vec<u32>,
+	/// `RPROXY_TLS_CLIENT_KEY_EXCHANGE` (#439); the file's `global.tls_client` wins.
+	pub key_exchange: Option<crate::tls::KeyExchange>,
 }
 
 pub async fn run(opts: HelperOptions) -> Result<(), String> {
 	let doc = crate::config::ConfigDoc::load(&opts.config).map_err(|e| e.to_string())?;
+	// the DNS providers' APIs are TLS clients too
+	crate::tls::set_client_key_exchange(crate::tls::resolve_client_key_exchange(doc.global.tls_client.as_ref(), opts.key_exchange));
 	let global = doc.global.acme.ok_or_else(|| format!("{}: no global.acme", opts.config.display()))?;
 	let helper = Arc::new(Helper::new(&global, opts.allow_uids)?);
 	let listener = crate::control::unix_api::bind(&opts.socket).await.map_err(|e| match e {

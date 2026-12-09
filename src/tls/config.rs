@@ -189,6 +189,11 @@ pub struct Upstream {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub chain_file: Option<String>,
 	pub key_file: Option<String>,
+	/// The key exchange offered to the backend (#439): `post_quantum` (X25519MLKEM768
+	/// first) or `classic`; left out, `global.tls_client.key_exchange`. TLS only: DTLS
+	/// has no post-quantum key exchange.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub key_exchange: Option<crate::tls::KeyExchange>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1137,7 +1142,7 @@ pub(crate) fn client_config(up: &Upstream) -> Result<Arc<ClientConfig>, ApiError
 
 /// Client TLS towards a backend from certificates already loaded.
 fn client_config_from(up: &Upstream, loaded: &RuleCerts) -> Result<Arc<ClientConfig>, ApiError> {
-	let provider = provider();
+	let provider = Arc::new(crate::tls::client_crypto_provider(crate::tls::client_key_exchange(up.key_exchange)));
 	let builder = ClientConfig::builder_with_provider(provider.clone())
 		.with_safe_default_protocol_versions()
 		.map_err(|e| tls_error(e.to_string()))?;
@@ -1353,6 +1358,8 @@ impl TlsRuntime {
 	/// a copy). The crate proves the client holds its key (CertificateVerify); the chain is
 	/// checked by `verify_dtls_client` right after the handshake, before any data flows.
 	pub fn dtls_server_config(&self) -> dtls::config::Config {
+		// the crate builds its verifiers with rustls' default provider (tls/mod.rs)
+		crate::tls::install_default_provider();
 		self.dtls_server.clone().unwrap_or_default()
 	}
 
@@ -1384,6 +1391,7 @@ impl TlsRuntime {
 
 	/// DTLS client settings towards the backend.
 	pub fn dtls_client_config(&self, target_host: &str) -> dtls::config::Config {
+		crate::tls::install_default_provider();
 		let up = &self.spec.upstream;
 		dtls::config::Config {
 			certificates: self.dtls_upstream_cert.clone().into_iter().collect(),

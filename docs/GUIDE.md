@@ -563,6 +563,7 @@ rproxy で終端した後、転送先へも TLS でつなぐことができま�
 - `server_name` は、転送先に送る SNI と、転送先の証明書を確かめるときの名前です。
 - `ca_file` は、転送先の証明書を確かめる CA です。社内の CA で発行した証明書を使うときに書きます。
 - `cert_file` / `key_file` は、rproxy が転送先に出すクライアント証明書と鍵です。転送先が mTLS を求めるときだけ書きます。
+- `key_exchange: classic` は、転送先へ出す鍵交換から耐量子の X25519MLKEM768 を外します（v0.4.25）。既定では X25519MLKEM768 を先に出すので ClientHello が約 1.4 KB になり、古い機器やロードバランサ・TLS を検査する機器がつなげないことがあります。そのときだけ書きます。rproxy 全体（ACME・OIDC なども）で外すときは、設定ファイルの `global: {tls_client: {key_exchange: classic}}` か環境変数 `RPROXY_TLS_CLIENT_KEY_EXCHANGE=classic`（再起動で効きます）。
 
 逆に、クライアントに証明書を求めるときは、`tls` に `client_auth` を書きます。たとえば `client_auth: {mode: required, ca_file: /etc/rproxy/tls/clients-ca.pem}` とすると、`clients-ca.pem` の CA が発行した証明書を持つクライアントだけを通します。`mode` には `none`（既定）・`optional`（出されたら確かめる）・`required`・`optional_no_verify`（求めるが、なくても確かめられなくても通す）があります。
 

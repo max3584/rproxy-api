@@ -21,7 +21,7 @@ jobs:
       DURATION: ${{ inputs.duration }}
     steps:
       - name: packages
-        run: apk add --no-cache bash git tar zstd curl gcc musl-dev python3
+        run: apk add --no-cache bash git tar zstd curl gcc musl-dev linux-headers python3
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2

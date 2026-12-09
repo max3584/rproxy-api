@@ -41,6 +41,7 @@ English: [PERFORMANCE.md](en/PERFORMANCE.md)
 - **理由**：ring も AES-NI / VAES を使っており、暗号の計算はボトルネックではなかった（TLS 終端が遅いのはレコードの処理とコピー）。
 - **気付いたこと**：rustls の `ring` と `aws-lc-rs` の feature が両方有効になると、既定のプロバイダを選べずに DTLS の mTLS の検証で panic する。ring だけの今は起きない。
 - **見直す条件**：ハンドシェイクが非常に多い使い方、耐量子の鍵交換（X25519MLKEM768）が必要になったとき。
+- **その後**：v0.4.25（#439）で、耐量子の鍵交換（X25519MLKEM768）のために aws-lc-rs に替えた（速さのためではない）。上の panic は、起動時に rproxy のプロバイダを rustls の既定に入れて避ける（`tls::install_default_provider`）。ring は dtls・minisign・OIDC などのために残る。
 
 ### kTLS（#204、閉じた）
 - **試したこと**：TLS 終端の L4 で、rustls のハンドシェイクの後に鍵を取り出し（`dangerous_extract_secrets`）、`TCP_ULP tls` と `TLS_TX` / `TLS_RX` に渡して平文で読み書きする。TLS 1.2 / 1.3 × AES-GCM 128/256 / ChaCha20 の 6 通りは正しく動いた。

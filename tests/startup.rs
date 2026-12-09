@@ -728,3 +728,73 @@ async fn post_config_reload_over_tcp_when_allowed_and_without_a_settings_file() 
 	let (status, v) = tcp_post(port, "/config/reload", "root-secret").await;
 	assert_eq!((status, v["code"].as_str()), (409, Some("no_config")), "{v}");
 }
+
+/// Opens one TLS connection to `port` as `kx.test` and sends a byte, so the rule dials its backend.
+async fn poke_tls(pki: &Pki, port: u16) {
+	let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+	let mut s = pki.connector(None).connect("kx.test".try_into().unwrap(), tcp).await.unwrap();
+	use tokio::io::{AsyncReadExt, AsyncWriteExt};
+	let _ = s.write_all(b"x").await;
+	let mut buf = [0u8; 16];
+	let _ = tokio::time::timeout(Duration::from_secs(3), s.read(&mut buf)).await;
+}
+
+/// `RPROXY_TLS_CLIENT_KEY_EXCHANGE` and `global.tls_client.key_exchange` (#439): the key
+/// exchange of the TLS where rproxy is the client and the target names none. The file wins
+/// over the environment, a target's own `key_exchange` over both, and a bad value stops
+/// the start. `GET /config/global` shows the item (restart only).
+#[tokio::test]
+async fn the_process_key_exchange_for_tls_clients_comes_from_the_file_or_the_environment() {
+	let dir = workdir("kx");
+	let pki = Pki::new("kx-start");
+	let cert = pki.server("front", &["kx.test"]);
+	let (backend, mut hellos) = client_hello_backend().await;
+	let (left_out, own) = (free_port(), free_port());
+	let cfg = dir.join("rproxy.yaml");
+	let write = |global: &str| {
+		let rule = |port: u16, extra: &str| {
+			format!(
+				"  - {{protocol: tcp, listen_addr: 127.0.0.1, listen_port: {port}, remote_addr: 127.0.0.1, remote_port: {bp},\n     tls: {{mode: terminate, certificates: [{{cert_file: {c}, key_file: {k}}}], upstream: {{tls: true, server_name: b.test{extra}}}}}}}\n",
+				bp = backend.port(),
+				c = cert.cert_file,
+				k = cert.key_file
+			)
+		};
+		fs::write(&cfg, format!("version: 1\n{global}rules:\n{}{}", rule(left_out, ""), rule(own, ", key_exchange: post_quantum"))).unwrap();
+	};
+	let env = [("RPROXY_CONFIG", cfg.to_str().unwrap()), ("RPROXY_TLS_CLIENT_KEY_EXCHANGE", "classic")];
+
+	// the environment: classic where the target names none
+	write("");
+	let port = free_port();
+	let rp = Rproxy::start(&dir, port, &env);
+	wait_for("the API", &rp, || async { api_status(port, None).await == Some(200) }).await;
+	poke_tls(&pki, left_out).await;
+	let offered = next_hello(&mut hellos).await;
+	assert!(!offered.has_ml_kem() && offered.key_shares == [X25519], "{offered:?}");
+	poke_tls(&pki, own).await;
+	assert!(next_hello(&mut hellos).await.has_ml_kem(), "the target's own post_quantum");
+	let (_, v) = get_json(port, "/config/global").await;
+	let item = &v["items"]["tls_client"];
+	assert_eq!(item["apply"], "restart", "{v}");
+	assert_eq!((item["source"].as_str(), item["value"]["key_exchange"].as_str()), (Some("env"), Some("classic")), "{v}");
+	drop(rp);
+
+	// the file wins over the environment
+	write("global:\n  tls_client: {key_exchange: post_quantum}\n");
+	let port = free_port();
+	let rp = Rproxy::start(&dir, port, &env);
+	wait_for("the API", &rp, || async { api_status(port, None).await == Some(200) }).await;
+	poke_tls(&pki, left_out).await;
+	assert!(next_hello(&mut hellos).await.has_ml_kem(), "global.tls_client wins");
+	drop(rp);
+
+	// mistakes stop the start
+	write("");
+	let (ok, out) =
+		Rproxy::start(&dir, free_port(), &[("RPROXY_CONFIG", cfg.to_str().unwrap()), ("RPROXY_TLS_CLIENT_KEY_EXCHANGE", "pq")]).exited();
+	assert!(!ok && out.contains("post_quantum"), "{out}");
+	write("global:\n  tls_client: {key_exchange: hybrid}\n");
+	let (ok, out) = Rproxy::start(&dir, free_port(), &[("RPROXY_CONFIG", cfg.to_str().unwrap())]).exited();
+	assert!(!ok && out.contains("hybrid"), "{out}");
+}

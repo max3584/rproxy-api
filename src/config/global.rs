@@ -13,7 +13,7 @@
 //! GeoIP databases (#345, the next connection or request), ACME (#345: the next
 //! order; the rules' certificates come from the new storage) or the UDP default
 //! session cap (the next session). Items read once at the start (`Apply::Restart`:
-//! `performance`, `files`, the control API's listener) are only shown; the API does
+//! `performance`, `files`, `tls_client`, the control API's listener) are only shown; the API does
 //! not change them (`409 restart_only`).
 //!
 //! A change is built first (files opened, a new CrowdSec bouncer started and
@@ -106,6 +106,8 @@ pub const ITEMS: &[Item] = &[
 	Item { name: "geoip", apply: Apply::Live, unix_only: true, path: ("geoip", None), in_file: true },
 	Item { name: "performance", apply: Apply::Restart, unix_only: false, path: ("performance", None), in_file: true },
 	Item { name: "files", apply: Apply::Restart, unix_only: false, path: ("files", None), in_file: true },
+	// the key exchange of the TLS where rproxy is the client (#439); RPROXY_TLS_CLIENT_KEY_EXCHANGE
+	Item { name: "tls_client", apply: Apply::Restart, unix_only: false, path: ("tls_client", None), in_file: true },
 	// RPROXY_API_ADDR / _PORT / _SOCKET
 	Item { name: "control_api", apply: Apply::Restart, unix_only: false, path: ("control_api", None), in_file: false },
 ];
@@ -2014,8 +2016,9 @@ fn redacted(item: &str, v: Value) -> Value {
 
 /// Parts of names whose values `redacted` masks.
 const SECRET_NAMES: [&str; 8] = ["headers", "body", "secret", "token", "key", "password", "credential", "eab"];
-/// Names with a part of `SECRET_NAMES` that are no secret: `acme.key_type` (`p256` / `p384`, #432).
-const NOT_SECRET: [&str; 1] = ["key_type"];
+/// Names with a part of `SECRET_NAMES` that are no secret: `acme.key_type` (`p256` / `p384`, #432),
+/// `tls_client.key_exchange` (`post_quantum` / `classic`, #439).
+const NOT_SECRET: [&str; 2] = ["key_type", "key_exchange"];
 
 fn redact_named(v: Value) -> Value {
 	match v {

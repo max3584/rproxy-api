@@ -41,6 +41,7 @@ The work is tracked in the milestone "performance" with the label "area: perform
 - **Why not:** ring already uses AES-NI / VAES; crypto was not the bottleneck (TLS termination is limited by record handling and copies).
 - **Found on the way:** with both rustls features `ring` and `aws-lc-rs` enabled, rustls can't pick a default provider and DTLS mTLS verification panics. With ring only, as today, it doesn't happen.
 - **Revisit when:** handshake-heavy use, or post-quantum key exchange (X25519MLKEM768) is needed.
+- **Later:** v0.4.25 (#439) moved to aws-lc-rs for the post-quantum key exchange (X25519MLKEM768), not for speed. The panic above is avoided by installing rproxy's provider as rustls' default at start (`tls::install_default_provider`). ring stays for dtls, minisign, OIDC and the like.
 
 ### kTLS (#204, closed)
 - **Tried:** for L4 TLS termination, after the rustls handshake, extract the secrets (`dangerous_extract_secrets`), hand them to `TCP_ULP tls` with `TLS_TX` / `TLS_RX`, and read/write plaintext. All 6 combinations of TLS 1.2 / 1.3 × AES-GCM 128/256 / ChaCha20 worked correctly.

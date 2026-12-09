@@ -563,6 +563,7 @@ This example adds `upstream` to the rule's `tls`.
 - `server_name` is the SNI sent to the target and the name used to check the target's certificate.
 - `ca_file` is the CA that checks the target's certificate. Set it when the certificate comes from an internal CA.
 - `cert_file` / `key_file` are the client certificate and key rproxy presents to the target. Set them only when the target requires mTLS.
+- `key_exchange: classic` leaves the post-quantum X25519MLKEM768 out of the key exchange offered to the target (v0.4.25). By default X25519MLKEM768 comes first, which makes the ClientHello about 1.4 KB, and some old devices, load balancers and TLS-inspecting boxes cannot connect then. Set it only for those. To leave it out for all of rproxy (ACME, OIDC and the rest too), use `global: {tls_client: {key_exchange: classic}}` in the settings file or the environment variable `RPROXY_TLS_CLIENT_KEY_EXCHANGE=classic` (effective after a restart).
 
 The other way round, to ask clients for a certificate, write `client_auth` in `tls`. For example, `client_auth: {mode: required, ca_file: /etc/rproxy/tls/clients-ca.pem}` lets through only clients whose certificate was issued by the CA in `clients-ca.pem`. `mode` is one of `none` (default), `optional` (check a certificate if one is presented), `required`, and `optional_no_verify` (ask for one, but let the client through even without one or if it does not verify).
 

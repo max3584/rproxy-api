@@ -48,7 +48,7 @@ jobs:
     steps:
       # g++: libfuzzer-sys builds libFuzzer (C++)
       - name: packages
-        run: apk add --no-cache bash git tar zstd curl gcc g++ musl-dev
+        run: apk add --no-cache bash git tar zstd curl gcc g++ musl-dev linux-headers
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
       - uses: taiki-e/install-action@v2

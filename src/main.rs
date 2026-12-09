@@ -222,6 +222,11 @@ struct Options {
 	/// Longest the old process waits for its connections after a live upgrade [default: 5m]
 	#[arg(long, env = "RPROXY_HANDOFF_DRAIN")]
 	handoff_drain: Option<String>,
+	/// Key exchange of the TLS where rproxy is the client (backends, ACME, OIDC, CrowdSec,
+	/// self-update) when the target sets none: post_quantum (X25519MLKEM768 first; default)
+	/// or classic (X25519, P-256, P-384); global.tls_client.key_exchange wins (v0.4.25, #439)
+	#[arg(long, env = "RPROXY_TLS_CLIENT_KEY_EXCHANGE", value_enum)]
+	tls_client_key_exchange: Option<rproxy_api::tls::KeyExchange>,
 	/// Where PUT /certs/{name} stores certificates and keys [default: /var/lib/rproxy/certs] (v0.4.2, #240)
 	#[arg(long, env = "RPROXY_CERT_STORE")]
 	cert_store: Option<PathBuf>,
@@ -347,6 +352,7 @@ fn acme_helper(opts: &Options) -> ExitCode {
 				group: socket_group.clone(),
 			},
 			allow_uids: allow_user.iter().map(|u| user_id(u)).collect::<Result<_, _>>()?,
+			key_exchange: opts.tls_client_key_exchange,
 		})
 	};
 	let result = setup().and_then(|helper| {
@@ -561,6 +567,8 @@ fn check_exposure(opts: &Options, addrs: &[IpAddr]) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+	// rustls' process default: the dtls crate's certificate verifiers use it (tls/mod.rs)
+	rproxy_api::tls::install_default_provider();
 	// a missing .env is fine; a malformed one is reported
 	if let Err(e) = dotenvy::dotenv() {
 		if !e.not_found() {
@@ -857,7 +865,6 @@ async fn run(opts: Options, perf: rproxy_api::config::performance::Effective, ha
 	let tls: Arc<OnceCell<RustlsConfig>> = Arc::default();
 	let tls_files = api_tls_files(&opts);
 	if let Some(files) = &tls_files {
-		let _ = rproxy_api::tls::crypto_provider().install_default();
 		match files.rustls() {
 			Ok(config) => {
 				let _ = tls.set(config);
@@ -902,6 +909,9 @@ async fn run(opts: Options, perf: rproxy_api::config::performance::Effective, ha
 	if let Some(Err(e)) = files_global.map(|f| f.validate()) {
 		return Err(e);
 	}
+	// global.tls_client.key_exchange (or RPROXY_TLS_CLIENT_KEY_EXCHANGE): before any TLS client is built (#439)
+	let tls_client = doc.as_ref().and_then(|(_, d)| d.global.tls_client.as_ref());
+	rproxy_api::tls::set_client_key_exchange(rproxy_api::tls::resolve_client_key_exchange(tls_client, opts.tls_client_key_exchange));
 	let trusted = rproxy_api::net::files::effective_trusted_dirs(files_global, opts.files_trusted_dirs.as_deref());
 	rproxy_api::net::files::check_dirs(&trusted).map_err(|e| format!("RPROXY_FILES_TRUSTED_DIRS: {e}"))?;
 	if !trusted.is_empty() {
@@ -1047,6 +1057,9 @@ async fn run(opts: Options, perf: rproxy_api::config::performance::Effective, ha
 		);
 		if let Some(dirs) = &opts.files_trusted_dirs {
 			startup.insert("files", (Source::Env, serde_json::json!({"trusted_dirs": dirs.split(':').collect::<Vec<_>>()})));
+		}
+		if let Some(k) = opts.tls_client_key_exchange {
+			startup.insert("tls_client", (Source::Env, serde_json::json!({"key_exchange": k})));
 		}
 		let database = opts.database_url.is_some() && registry.persist().is_some();
 		let access_log_dir = opts.api_access_log_dir.clone();

@@ -95,6 +95,8 @@ pub async fn harness_with_global(tokens: Tokens, http: rproxy_api::l7::access::H
 	rproxy_api::net::files::private_umask();
 	// as `main` does, before anything reads the descriptor budget (#373: TCP takes from it too)
 	rproxy_api::core::budget::raise_nofile_limit();
+	// as `main` does: the dtls crate's verifiers use rustls' default provider (tls/mod.rs)
+	rproxy_api::tls::install_default_provider();
 	offload_from_env();
 	let names: Names = Arc::default();
 	let registry = Registry::new(Config {
@@ -320,4 +322,97 @@ where
 		assert!(Instant::now() < deadline, "timed out after {timeout:?} waiting for {what}");
 		tokio::time::sleep(Duration::from_millis(20)).await;
 	}
+}
+
+/// What a TLS client offered for the key exchange (#439): the `supported_groups`
+/// and the groups of its `key_share` entries (IANA code points).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfferedGroups {
+	pub supported: Vec<u16>,
+	pub key_shares: Vec<u16>,
+}
+
+/// The code point of X25519MLKEM768.
+pub const X25519MLKEM768: u16 = 0x11ec;
+/// The code point of X25519.
+pub const X25519: u16 = 0x001d;
+
+impl OfferedGroups {
+	pub fn has_ml_kem(&self) -> bool {
+		self.supported.contains(&X25519MLKEM768) || self.key_shares.contains(&X25519MLKEM768)
+	}
+}
+
+/// A TCP backend that reads the first ClientHello of each connection, sends what it
+/// offered for the key exchange, and closes (no handshake).
+pub async fn client_hello_backend() -> (SocketAddr, tokio::sync::mpsc::UnboundedReceiver<OfferedGroups>) {
+	let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+	let addr = listener.local_addr().unwrap();
+	let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+	tokio::spawn(async move {
+		while let Ok((mut s, _)) = listener.accept().await {
+			let tx = tx.clone();
+			tokio::spawn(async move {
+				if let Ok(Ok(Some(offered))) = tokio::time::timeout(Duration::from_secs(5), read_offered_groups(&mut s)).await {
+					let _ = tx.send(offered);
+				}
+			});
+		}
+	});
+	(addr, rx)
+}
+
+/// The next ClientHello `client_hello_backend` saw.
+pub async fn next_hello(rx: &mut tokio::sync::mpsc::UnboundedReceiver<OfferedGroups>) -> OfferedGroups {
+	tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.expect("no ClientHello within 10 s").expect("backend gone")
+}
+
+/// Reads TLS records until one whole ClientHello is in, and picks out its groups.
+async fn read_offered_groups(s: &mut TcpStream) -> io::Result<Option<OfferedGroups>> {
+	let mut hs = vec![];
+	loop {
+		let mut header = [0u8; 5];
+		s.read_exact(&mut header).await?;
+		if header[0] != 22 {
+			return Ok(None);
+		}
+		let mut body = vec![0u8; u16::from_be_bytes([header[3], header[4]]) as usize];
+		s.read_exact(&mut body).await?;
+		hs.extend_from_slice(&body);
+		if hs.len() >= 4 {
+			let len = u32::from_be_bytes([0, hs[1], hs[2], hs[3]]) as usize;
+			if hs.len() >= 4 + len {
+				return Ok(parse_offered_groups(&hs[4..4 + len]));
+			}
+		}
+	}
+}
+
+/// The groups of a ClientHello body (after the handshake header).
+pub fn parse_offered_groups(b: &[u8]) -> Option<OfferedGroups> {
+	let u16_at = |i: usize| -> Option<usize> { Some(u16::from_be_bytes([*b.get(i)?, *b.get(i + 1)?]) as usize) };
+	let mut i = 2 + 32;
+	i += 1 + *b.get(i)? as usize; // session id
+	i += 2 + u16_at(i)?; // cipher suites
+	i += 1 + *b.get(i)? as usize; // compression
+	let end = i + 2 + u16_at(i)?;
+	i += 2;
+	let mut out = OfferedGroups { supported: vec![], key_shares: vec![] };
+	while i + 4 <= end {
+		let (ty, len) = (u16_at(i)?, u16_at(i + 2)?);
+		let data = b.get(i + 4..i + 4 + len)?;
+		match ty {
+			0x000a => out.supported = data.get(2..)?.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect(),
+			0x0033 => {
+				let mut j = 2;
+				while j + 4 <= data.len() {
+					out.key_shares.push(u16::from_be_bytes([data[j], data[j + 1]]));
+					j += 4 + u16::from_be_bytes([data[j + 2], data[j + 3]]) as usize;
+				}
+			}
+			_ => {}
+		}
+		i += 4 + len;
+	}
+	Some(out)
 }

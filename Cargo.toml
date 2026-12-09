@@ -116,7 +116,9 @@ axum = { version = "0.8.9", default-features = false, features = ["tokio", "http
 axum-server = { version = "0.9.0", features = ["tls-rustls-no-provider"] }
 # the client certificate of the control API reaches the requests as an extension (control/hardening.rs)
 tower-layer = "0.3.3"
-rustls = { version = "0.23.45", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+# the TLS stack (rustls, tokio-rustls, quinn) uses aws-lc-rs: X25519MLKEM768 (#439, src/tls/mod.rs).
+# ring stays for what is not TLS (minisign, OIDC, the DTLS keys, QUIC Initial in udp_sni, ACME)
+rustls = { version = "0.23.45", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 tracing = "0.1.44"
@@ -128,7 +130,7 @@ clap = { version = "4.6.7", features = ["derive", "env"] }
 dotenvy = "0.15.7"
 dtls = "0.17.2"
 webrtc-util = { version = "0.17.2", default-features = false, features = ["conn"] }
-tokio-rustls = { version = "0.26.5", default-features = false, features = ["ring", "tls12", "logging"] }
+tokio-rustls = { version = "0.26.5", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
 webpki-roots = "1.0.9"
 x509-parser = { version = "0.18.1", features = ["verify"] }
 async-trait = "0.1.92"
@@ -150,10 +152,12 @@ bcrypt = { version = "0.19.3", default-features = false, features = ["std"] }
 base64 = "0.23.1"
 ring = "0.17.14"
 time = { version = "0.3.55", features = ["formatting"] }
-quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 h3 = "0.0.8"
 h3-quinn = "0.0.10"
-# ACME (global.acme, src/acme/): the client, with our own HTTP client (src/acme/http.rs) and ring
+# ACME (global.acme, src/acme/): the client, with our own HTTP client (src/acme/http.rs, TLS through
+# tls::crypto_provider). The account key (JWS) and rcgen stay on ring: aws-lc-rs here would also switch
+# x509-parser's signature checks (tls/chain.rs) to aws-lc-rs in the test builds (rcgen x509-parser)
 instant-acme = { version = "0.8.5", default-features = false, features = ["ring", "time", "x509-parser"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
 # GeoIP (global.geoip, src/net/geoip.rs): MaxMind DB (mmdb) reader, ISC, pure Rust; read into memory (no mmap feature)
