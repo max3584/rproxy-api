@@ -188,3 +188,35 @@ async fn a_client_certificate_chain_in_any_order() {
 		assert_eq!((status, v["client"].as_str()), (StatusCode::OK, Some("chained-client")), "{what}: {v}");
 	}
 }
+
+/// `key_exchange` of a service's `tls` (BackendTLSPolicy, #439): `classic` leaves X25519MLKEM768 out of the ClientHello to the
+/// https:// servers; left out (no `global.tls_client` in this process) it is offered first.
+#[tokio::test]
+async fn service_tls_key_exchange_decides_what_the_servers_are_offered() {
+	let (b, mut hellos) = client_hello_backend().await;
+	let h = harness().await;
+	let port = free_port();
+	let svc = |tls: Value| json!({"servers": [{"url": format!("https://{b}")}], "tls": tls});
+	let routes: Vec<Value> = ["default", "classic", "pq"]
+		.iter()
+		.map(|n| json!({"name": n, "match": format!("PathPrefix(`/{n}/`)"), "service": n}))
+		.collect();
+	let (status, v) = h
+		.post(json!({"protocol": "tcp", "listen_addr": "127.0.0.1", "listen_port": port,
+			"http": {
+				"routes": routes,
+				"services": {
+					"default": svc(json!({"server_name": "b.test"})),
+					"classic": svc(json!({"server_name": "b.test", "key_exchange": "classic"})),
+					"pq": svc(json!({"server_name": "b.test", "key_exchange": "post_quantum"})),
+				},
+			}}))
+		.await;
+	assert_eq!(status, StatusCode::CREATED, "{v}");
+	assert_eq!(v["http"]["services"]["classic"]["tls"]["key_exchange"], "classic", "{v}");
+	for (path, ml_kem) in [("default", true), ("classic", false), ("pq", true)] {
+		assert_eq!(get(port, &format!("/{path}/")).await.0, StatusCode::BAD_GATEWAY, "{path}: the backend only reads the hello");
+		let offered = next_hello(&mut hellos).await;
+		assert_eq!(offered.has_ml_kem(), ml_kem, "{path}: {offered:?}");
+	}
+}

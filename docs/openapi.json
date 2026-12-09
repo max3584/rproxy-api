@@ -134,7 +134,7 @@
           },
           "upstream": {
             "type": "object",
-            "description": "terminate (tcp) routes that are not passthrough: how to reach this route's backends instead of the rule's tls.upstream (same fields: tls, server_name, ca_file, insecure_skip_verify, cert_file, chain_file, key_file); features.tls_route_upstream"
+            "description": "terminate (tcp) routes that are not passthrough: how to reach this route's backends instead of the rule's tls.upstream (same fields: tls, server_name, ca_file, insecure_skip_verify, cert_file, chain_file, key_file, key_exchange); features.tls_route_upstream"
           },
           "source_ip": {
             "type": "string",
@@ -222,6 +222,14 @@
           },
           "key_file": {
             "type": "string"
+          },
+          "key_exchange": {
+            "type": "string",
+            "enum": [
+              "post_quantum",
+              "classic"
+            ],
+            "description": "The key exchange offered to the backend (v0.4.25, #439): post_quantum (X25519MLKEM768, then X25519, P-256, P-384) or classic (X25519, P-256, P-384: a ClientHello of about 250 bytes, for backends, load balancers and TLS-inspecting boxes that fail on the bigger one). Left out: global.tls_client.key_exchange (RPROXY_TLS_CLIENT_KEY_EXCHANGE), post_quantum by default. No effect on DTLS; features.tls_key_exchange"
           }
         },
         "additionalProperties": false
@@ -501,6 +509,14 @@
               },
               "insecure_skip_verify": {
                 "type": "boolean"
+              },
+              "key_exchange": {
+                "type": "string",
+                "enum": [
+                  "post_quantum",
+                  "classic"
+                ],
+                "description": "The key exchange offered to the service's https:// servers (v0.4.25, #439): post_quantum (X25519MLKEM768, then X25519, P-256, P-384) or classic (X25519, P-256, P-384: a ClientHello of about 250 bytes, for backends, load balancers and TLS-inspecting boxes that fail on the bigger one). Left out: global.tls_client.key_exchange (RPROXY_TLS_CLIENT_KEY_EXCHANGE), post_quantum by default. No effect on DTLS; features.tls_key_exchange"
               }
             },
             "additionalProperties": false
@@ -2420,6 +2436,10 @@
               "acme_key_type": {
                 "type": "boolean",
                 "description": "global.acme.key_type: p256 (the default, as before) or p384, the key of the certificates obtained from the next order or renewal; DTLS termination takes ECDSA P-384 keys too (v0.4.24, #432)"
+              },
+              "tls_key_exchange": {
+                "type": "boolean",
+                "description": "key_exchange (post_quantum / classic) of tls.upstream, tls.routes[].upstream and a service's tls, and global.tls_client.key_exchange (RPROXY_TLS_CLIENT_KEY_EXCHANGE, read at the start): the key exchange where rproxy is the TLS client; X25519MLKEM768 first by default (v0.4.25, #439)"
               }
             }
           },
@@ -2578,7 +2598,7 @@
             "items": {
               "type": "string"
             },
-            "description": "global items changed in the file that take effect only after a restart: global.acme, global.geoip, global.performance, global.files (the live items are applied by the reload, #342)"
+            "description": "global items changed in the file that take effect only after a restart: global.acme, global.geoip, global.performance, global.files, global.tls_client (the live items are applied by the reload, #342)"
           },
           "crowdsec": {
             "$ref": "#/components/schemas/CrowdsecStatus"
@@ -2786,7 +2806,7 @@
             "items": {
               "type": "string"
             },
-            "description": "global items changed in the file that take effect only after a restart: global.acme, global.geoip, global.performance, global.files (the live items are applied by the reload, #342)"
+            "description": "global items changed in the file that take effect only after a restart: global.acme, global.geoip, global.performance, global.files, global.tls_client (the live items are applied by the reload, #342)"
           },
           "files": {
             "type": "array",
@@ -3663,7 +3683,7 @@
             "items": {
               "type": "string"
             },
-            "description": "global items changed in the file that take effect only after a restart: global.acme, global.geoip, global.performance, global.files (the live items are applied by the reload, #342)"
+            "description": "global items changed in the file that take effect only after a restart: global.acme, global.geoip, global.performance, global.files, global.tls_client (the live items are applied by the reload, #342)"
           },
           "global_changes": {
             "type": "array",
@@ -3978,7 +3998,7 @@
         "properties": {
           "items": {
             "type": "object",
-            "description": "By item: trusted_proxies, access_log, crowdsec, http.timeouts, udp_max_sessions, cache_max_memory, geoip, acme (live; geoip and acme since v0.4.22); performance, files, control_api (restart). acme's value from the settings file is shown by its shape only (every string ***)",
+            "description": "By item: trusted_proxies, access_log, crowdsec, http.timeouts, udp_max_sessions, cache_max_memory, geoip, acme (live; geoip and acme since v0.4.22); performance, files, tls_client, control_api (restart; tls_client since v0.4.25). acme's value from the settings file is shown by its shape only (every string ***)",
             "additionalProperties": {
               "$ref": "#/components/schemas/GlobalItem"
             }

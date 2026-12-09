@@ -35,6 +35,10 @@ pub struct ServiceTlsSpec {
 	/// Skip verifying the servers' certificates. For testing only.
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
 	pub insecure_skip_verify: bool,
+	/// The key exchange offered to the servers (#439): `post_quantum` or `classic`;
+	/// left out, `global.tls_client.key_exchange`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub key_exchange: Option<crate::tls::KeyExchange>,
 }
 
 impl ServiceTlsSpec {
@@ -76,6 +80,7 @@ impl ServiceTlsSpec {
 			cert_file: self.cert_file.clone(),
 			chain_file: self.chain_file.clone(),
 			key_file: self.key_file.clone(),
+			key_exchange: self.key_exchange,
 		}
 	}
 

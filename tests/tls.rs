@@ -616,6 +616,106 @@ async fn post_quantum_key_exchange_is_negotiated_and_classical_clients_still_con
 	assert_eq!(negotiate_group(only13, "pq.test", client_offering(&pki, &[tls13], &[X25519])).await.unwrap().1, NamedGroup::X25519);
 }
 
+/// `key_exchange` of `tls.upstream` and `tls.routes[].upstream` (#439): `classic` leaves
+/// X25519MLKEM768 out of the ClientHello towards the backend (supported_groups and
+/// key_share), `post_quantum` and leaving it out (this test process sets no
+/// `global.tls_client`) offer it first.
+#[tokio::test]
+async fn upstream_key_exchange_decides_what_the_backend_is_offered() {
+	let pki = Pki::new("kx-up");
+	let cert = pki.server("front", &["kx.test", "route.kx.test"]);
+	let h = harness().await;
+	let (backend, mut hellos) = client_hello_backend().await;
+	let files = json!([{"cert_file": cert.cert_file, "key_file": cert.key_file}]);
+	let (_, caps) = h.get("/capabilities").await;
+	assert_eq!(caps["features"]["tls_key_exchange"], true, "{caps}");
+
+	// pokes the rule so it dials the backend once; the backend closes without answering
+	let poke = |port: u16, name: &'static str| {
+		let connector = client_with(&pki, &[&rustls::version::TLS13]);
+		async move {
+			let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+			let mut s = connector.connect(name.try_into().unwrap(), tcp).await.unwrap();
+			let _ = s.write_all(b"x").await;
+			let mut buf = [0u8; 16];
+			let _ = tokio::time::timeout(Duration::from_secs(3), s.read(&mut buf)).await;
+		}
+	};
+	for (key_exchange, ml_kem) in [(None, true), (Some("post_quantum"), true), (Some("classic"), false)] {
+		let mut upstream = json!({"tls": true, "server_name": "b.test"});
+		if let Some(k) = key_exchange {
+			upstream["key_exchange"] = json!(k);
+		}
+		let port = free_port();
+		let (status, v) = h.post(tcp_rule(port, backend, json!({"mode": "terminate", "certificates": files, "upstream": upstream}))).await;
+		assert_eq!(status, StatusCode::CREATED, "{v}");
+		assert_eq!(v["tls"]["upstream"].get("key_exchange").and_then(Value::as_str), key_exchange, "shown as written: {v}");
+		poke(port, "kx.test").await;
+		let offered = next_hello(&mut hellos).await;
+		assert_eq!(offered.has_ml_kem(), ml_kem, "{key_exchange:?}: {offered:?}");
+		if ml_kem {
+			assert_eq!(offered.supported.first(), Some(&X25519MLKEM768), "{offered:?}");
+			assert!(offered.key_shares.contains(&X25519MLKEM768) && offered.key_shares.contains(&X25519), "{offered:?}");
+		} else {
+			assert_eq!(offered.key_shares, [X25519], "{offered:?}");
+			assert_eq!(offered.supported, [X25519, 0x0017, 0x0018], "X25519, P-256, P-384: {offered:?}");
+		}
+	}
+
+	// a route's own upstream, and a bad value
+	let port = free_port();
+	let routes = json!([{"server_names": ["route.kx.test"], "remote_addr": "127.0.0.1", "remote_port": backend.port(), "upstream": {"tls": true, "server_name": "b.test", "key_exchange": "classic"}}]);
+	let (status, v) = h
+		.post(tcp_rule(port, backend, json!({"mode": "terminate", "certificates": files, "routes": routes, "upstream": {"tls": true, "server_name": "b.test"}})))
+		.await;
+	assert_eq!(status, StatusCode::CREATED, "{v}");
+	poke(port, "route.kx.test").await;
+	assert!(!next_hello(&mut hellos).await.has_ml_kem(), "the route's classic");
+	poke(port, "kx.test").await;
+	assert!(next_hello(&mut hellos).await.has_ml_kem(), "the rule's default");
+	let (status, v) = h
+		.post(tcp_rule(free_port(), backend, json!({"mode": "terminate", "certificates": files, "upstream": {"tls": true, "key_exchange": "pq"}})))
+		.await;
+	assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+	assert!(v["error"].as_str().unwrap().contains("expected `post_quantum` or `classic`"), "{v}");
+}
+
+/// An ECDSA P-521 `key_file` (#439): aws-lc-rs signs with it (`ecdsa_secp521r1_sha512`), so TCP
+/// TLS takes it (refused with `tls_config` up to v0.4.24, with ring); DTLS still refuses it
+/// (`dtls_private_key`: the dtls crate signs with P-256, P-384 and Ed25519 only).
+#[tokio::test]
+async fn a_p521_key_loads_for_tcp_tls_but_not_for_dtls() {
+	let pki = Pki::new("p521");
+	let fixture = |name: &str| std::fs::read_to_string(format!("{}/tests/fixtures/p521/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+	let (cert_file, key_file) = (pki.write("p521.pem", &fixture("p521-leaf.pem")), pki.write("p521.key", &fixture("p521-leaf.key")));
+	let h = harness().await;
+	let files = json!([{"cert_file": cert_file, "key_file": key_file}]);
+	let port = free_port();
+	let (status, v) = h.post(tcp_rule(port, tcp_backend("P:").await, json!({"mode": "terminate", "certificates": files}))).await;
+	assert_eq!(status, StatusCode::CREATED, "{v}");
+
+	let mut roots = rustls::RootCertStore::empty();
+	for c in rustls::pki_types::pem::PemObject::pem_slice_iter(fixture("p521-root.pem").as_bytes()) {
+		roots.add(c.unwrap()).unwrap();
+	}
+	let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rproxy_api::tls::crypto_provider()))
+		.with_safe_default_protocol_versions()
+		.unwrap()
+		.with_root_certificates(roots)
+		.with_no_client_auth();
+	let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+	let mut s = tokio_rustls::TlsConnector::from(std::sync::Arc::new(config)).connect("p521.test".try_into().unwrap(), tcp).await.unwrap();
+	s.write_all(b"hi").await.unwrap();
+	let mut buf = [0u8; 16];
+	let n = tokio::time::timeout(Duration::from_secs(3), s.read(&mut buf)).await.unwrap().unwrap();
+	assert_eq!(&buf[..n], b"P:hi");
+
+	let mut dtls = rule("udp", free_udp_port(), udp_backend("U:").await);
+	dtls["tls"] = json!({"mode": "terminate", "certificates": files});
+	let (status, v) = h.post(dtls).await;
+	assert_eq!((status, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("tls_config")), "{v}");
+}
+
 /// One HTTP/1.1 request over TLS (`name` as SNI and Host); returns the response.
 async fn https_get(pki: &Pki, port: u16, name: &str) -> std::io::Result<String> {
 	let tcp = TcpStream::connect(("127.0.0.1", port)).await?;

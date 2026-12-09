@@ -27,6 +27,79 @@ pub static KX_GROUPS: &[&dyn rustls::crypto::SupportedKxGroup] = &[
 	rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
 ];
 
+/// The key exchange groups of [`KeyExchange::Classic`]: [`KX_GROUPS`] without
+/// X25519MLKEM768, so the ClientHello carries only an X25519 key share (about
+/// 250 bytes in all, as up to v0.4.24).
+pub static CLASSIC_KX_GROUPS: &[&dyn rustls::crypto::SupportedKxGroup] = &[
+	rustls::crypto::aws_lc_rs::kx_group::X25519,
+	rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
+	rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
+];
+
+/// The key exchange rproxy offers where it is the TLS client (#439): `key_exchange`
+/// of `tls.upstream` (and `tls.routes[].upstream`) and of a service's `tls`, and
+/// `global.tls_client.key_exchange` / `RPROXY_TLS_CLIENT_KEY_EXCHANGE` for what
+/// they leave out (ACME, OIDC, CrowdSec, the self-update and the targets).
+/// As a server rproxy offers every group of [`KX_GROUPS`] and follows the client.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyExchange {
+	/// X25519MLKEM768 first, then X25519, P-256, P-384 ([`KX_GROUPS`]; the default).
+	#[default]
+	#[value(name = "post_quantum")]
+	PostQuantum,
+	/// X25519, P-256, P-384 only ([`CLASSIC_KX_GROUPS`]): for servers, load balancers and
+	/// TLS-inspecting boxes that fail on the bigger ClientHello (about 1.4 KB, more
+	/// than one TCP segment) of X25519MLKEM768.
+	#[value(name = "classic")]
+	Classic,
+}
+
+impl KeyExchange {
+	pub fn groups(self) -> &'static [&'static dyn rustls::crypto::SupportedKxGroup] {
+		match self {
+			KeyExchange::PostQuantum => KX_GROUPS,
+			KeyExchange::Classic => CLASSIC_KX_GROUPS,
+		}
+	}
+}
+
+/// `global.tls_client` (#439): the TLS where rproxy is the client. Read at the start
+/// only (`config::global`: restart).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TlsClientGlobal {
+	/// The key exchange of the TLS that does not set its own (`RPROXY_TLS_CLIENT_KEY_EXCHANGE`
+	/// when left out; default `post_quantum`).
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub key_exchange: Option<KeyExchange>,
+}
+
+static CLIENT_KEY_EXCHANGE: std::sync::OnceLock<KeyExchange> = std::sync::OnceLock::new();
+
+/// Sets the key exchange of the TLS where rproxy is the client and names none of its
+/// own, once, at the start (`main`: `global.tls_client.key_exchange`, else
+/// `RPROXY_TLS_CLIENT_KEY_EXCHANGE`). False when it was set already (to anything).
+pub fn set_client_key_exchange(k: KeyExchange) -> bool {
+	CLIENT_KEY_EXCHANGE.set(k).is_ok()
+}
+
+/// The process's key exchange for TLS clients: `global.tls_client.key_exchange`, else
+/// `RPROXY_TLS_CLIENT_KEY_EXCHANGE`, else `post_quantum`.
+pub fn resolve_client_key_exchange(file: Option<&TlsClientGlobal>, env: Option<KeyExchange>) -> KeyExchange {
+	file.and_then(|f| f.key_exchange).or(env).unwrap_or_default()
+}
+
+/// The key exchange for a TLS client: its own setting, else the process's.
+pub fn client_key_exchange(own: Option<KeyExchange>) -> KeyExchange {
+	own.or_else(|| CLIENT_KEY_EXCHANGE.get().copied()).unwrap_or_default()
+}
+
+/// [`crypto_provider`] for a TLS client offering `k`.
+pub fn client_crypto_provider(k: KeyExchange) -> rustls::crypto::CryptoProvider {
+	rustls::crypto::CryptoProvider { kx_groups: k.groups().to_vec(), ..crypto_provider() }
+}
+
 /// The rustls crypto provider (aws-lc-rs, #439): every TLS connection (TCP,
 /// HTTP/2, HTTP/3, the control API, the targets, ACME) is built from this one.
 /// The cipher suites are the provider's defaults, the same names as with *ring*
@@ -86,6 +159,26 @@ mod tests {
 		// X25519MLKEM768 is for TLS 1.3 only
 		assert!(!p.kx_groups[0].usable_for_version(rustls::ProtocolVersion::TLSv1_2));
 		assert!(!p.fips());
+	}
+
+	/// `key_exchange` (#439): `classic` is the list without X25519MLKEM768; the file wins
+	/// over the environment; a target's own value over the process's.
+	#[test]
+	fn key_exchange_lists_and_precedence() {
+		use rustls::NamedGroup::*;
+		let names = |k: KeyExchange| k.groups().iter().map(|g| g.name()).collect::<Vec<_>>();
+		assert_eq!(names(KeyExchange::PostQuantum), [X25519MLKEM768, X25519, secp256r1, secp384r1]);
+		assert_eq!(names(KeyExchange::Classic), [X25519, secp256r1, secp384r1]);
+		assert_eq!(KeyExchange::default(), KeyExchange::PostQuantum);
+		let file = TlsClientGlobal { key_exchange: Some(KeyExchange::PostQuantum) };
+		assert_eq!(resolve_client_key_exchange(Some(&file), Some(KeyExchange::Classic)), KeyExchange::PostQuantum);
+		assert_eq!(resolve_client_key_exchange(Some(&TlsClientGlobal::default()), Some(KeyExchange::Classic)), KeyExchange::Classic);
+		assert_eq!(resolve_client_key_exchange(None, None), KeyExchange::PostQuantum);
+		// this test binary sets no process value
+		assert_eq!(client_key_exchange(Some(KeyExchange::Classic)), KeyExchange::Classic);
+		assert_eq!(serde_json::to_value(KeyExchange::PostQuantum).unwrap(), "post_quantum");
+		let bad = serde_json::from_value::<TlsClientGlobal>(serde_json::json!({"key_exchange": "hybrid"})).unwrap_err();
+		assert!(bad.to_string().contains("expected `post_quantum` or `classic`"), "{bad}");
 	}
 
 	/// The process default is ours, so the dtls crate's verifiers (rustls' default provider)

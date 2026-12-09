@@ -167,8 +167,9 @@ pub fn order(certs: Vec<CertificateDer<'static>>, key_spki: Option<&[u8]>, now: 
 	Ok(Ordered { chain, dropped, superseded })
 }
 
-/// `order` with the public key of `key` (PEM-decoded private key). When ring
-/// cannot load the key, the leaf is the first certificate that is not a CA.
+/// `order` with the public key of `key` (PEM-decoded private key). When the crypto
+/// provider (aws-lc-rs, #439) cannot load the key, the leaf is the first certificate
+/// that is not a CA.
 pub fn order_for_key(certs: Vec<CertificateDer<'static>>, key: &PrivateKeyDer<'_>, now: i64) -> Result<Ordered, OrderError> {
 	let signing = crate::tls::crypto_provider().key_provider.load_private_key(key.clone_key()).ok();
 	let spki = signing.as_ref().and_then(|s| s.public_key());

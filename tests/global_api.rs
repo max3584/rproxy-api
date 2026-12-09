@@ -197,6 +197,9 @@ async fn the_api_sets_what_the_file_leaves_out_and_the_next_request_takes_it() {
 	assert_eq!((status, &e["code"], &e["items"]), (StatusCode::CONFLICT, &json!("static"), &json!(["http.timeouts"])), "{e}");
 	let (status, e) = patch(&unix, "/config/global", json!({"performance": {"workers": 2}})).await;
 	assert_eq!((status, &e["code"], &e["items"]), (StatusCode::CONFLICT, &json!("restart_only"), &json!(["performance"])), "{e}");
+	// global.tls_client (#439): read at the start only
+	let (status, e) = patch(&unix, "/config/global", json!({"tls_client": {"key_exchange": "classic"}})).await;
+	assert_eq!((status, &e["code"], &e["items"]), (StatusCode::CONFLICT, &json!("restart_only"), &json!(["tls_client"])), "{e}");
 	for body in [json!({"crowdsec": null}), json!({"trusted_proxies": ["0.0.0.0/0"]}), json!({"access_log": dir.join("a.log")})] {
 		let (status, e) = patch(&tcp, "/config/global?dry_run=true", body.clone()).await;
 		assert_eq!((status, &e["code"]), (StatusCode::FORBIDDEN, &json!("forbidden")), "{body}: {e}");
