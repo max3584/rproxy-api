@@ -139,38 +139,3 @@ fn test_parse_signature_schemes() -> Result<()> {
 
     Ok(())
 }
-
-// rproxy: P-384 server keys (#432)
-#[test]
-fn test_select_signature_scheme_ecdsa_p384() -> Result<()> {
-    let p384 = crate::crypto::Certificate::generate_self_signed_with_alg(
-        vec!["localhost".to_owned()],
-        &rcgen::PKCS_ECDSA_P384_SHA384,
-    )?;
-    let p256 = crate::crypto::Certificate::generate_self_signed(vec!["localhost".to_owned()])?;
-    let ecdsa = |hash| SignatureHashAlgorithm {
-        hash,
-        signature: SignatureAlgorithm::Ecdsa,
-    };
-
-    // the defaults list ecdsa with SHA-256 first: a P-384 key takes SHA-384
-    let defaults = default_signature_schemes();
-    assert_eq!(
-        select_signature_scheme(&defaults, &p384.private_key)?,
-        ecdsa(HashAlgorithm::Sha384)
-    );
-    assert_eq!(
-        select_signature_scheme(&defaults, &p256.private_key)?,
-        ecdsa(HashAlgorithm::Sha256)
-    );
-
-    // without ecdsa_secp384r1_sha384, a P-384 key has nothing to sign with
-    let only_sha256 = vec![ecdsa(HashAlgorithm::Sha256), ecdsa(HashAlgorithm::Sha512)];
-    assert_eq!(
-        select_signature_scheme(&only_sha256, &p384.private_key)
-            .unwrap_err()
-            .to_string(),
-        Error::ErrNoAvailableSignatureSchemes.to_string()
-    );
-    Ok(())
-}

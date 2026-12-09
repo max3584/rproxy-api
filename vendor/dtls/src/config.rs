@@ -179,7 +179,6 @@ pub(crate) fn validate_config(is_client: bool, config: &Config) -> Result<()> {
         match cert.private_key.kind {
             CryptoPrivateKeyKind::Ed25519(_) => {}
             CryptoPrivateKeyKind::Ecdsa256(_) => {}
-            // rproxy: P-384 server keys (#432)
             CryptoPrivateKeyKind::Ecdsa384(_) => {}
             _ => return Err(Error::ErrInvalidPrivateKey),
         }

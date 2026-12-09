@@ -139,12 +139,11 @@ pub(crate) fn value_key_message(
     plaintext
 }
 
-/// Either ED25519, ECDSA or RSA keypair.
+/// Either ED25519, ECDSA (P-256 or P-384) or RSA keypair.
 #[derive(Debug)]
 pub enum CryptoPrivateKeyKind {
     Ed25519(Ed25519KeyPair),
     Ecdsa256(EcdsaKeyPair),
-    // rproxy: P-384 server keys (#432)
     Ecdsa384(EcdsaKeyPair),
     Rsa256(ring::rsa::KeyPair),
 }
@@ -173,7 +172,6 @@ impl PartialEq for CryptoPrivateKey {
                 CryptoPrivateKeyKind::Ecdsa256(_),
                 CryptoPrivateKeyKind::Ecdsa256(_)
             ) | (
-                // rproxy: P-384 server keys (#432)
                 CryptoPrivateKeyKind::Ecdsa384(_),
                 CryptoPrivateKeyKind::Ecdsa384(_)
             ) | (
@@ -204,7 +202,6 @@ impl Clone for CryptoPrivateKey {
                 ),
                 serialized_der: self.serialized_der.clone(),
             },
-            // rproxy: P-384 server keys (#432)
             CryptoPrivateKeyKind::Ecdsa384(_) => CryptoPrivateKey {
                 kind: CryptoPrivateKeyKind::Ecdsa384(
                     EcdsaKeyPair::from_pkcs8(
@@ -258,7 +255,6 @@ impl CryptoPrivateKey {
                 serialized_der,
             })
         } else if key_pair.is_compatible(&rcgen::PKCS_ECDSA_P384_SHA384) {
-            // rproxy: P-384 server keys (#432)
             Ok(CryptoPrivateKey {
                 kind: CryptoPrivateKeyKind::Ecdsa384(
                     EcdsaKeyPair::from_pkcs8(
@@ -299,7 +295,6 @@ pub(crate) fn generate_key_signature(
     let msg = value_key_message(client_random, server_random, public_key, named_curve);
     let signature = match &private_key.kind {
         CryptoPrivateKeyKind::Ed25519(kp) => kp.sign(&msg).as_ref().to_vec(),
-        // rproxy: P-384 server keys (#432)
         CryptoPrivateKeyKind::Ecdsa256(kp) | CryptoPrivateKeyKind::Ecdsa384(kp) => {
             let system_random = SystemRandom::new();
             kp.sign(&system_random, &msg)
@@ -422,7 +417,6 @@ pub(crate) fn generate_certificate_verify(
 ) -> Result<Vec<u8>> {
     let signature = match &private_key.kind {
         CryptoPrivateKeyKind::Ed25519(kp) => kp.sign(handshake_bodies).as_ref().to_vec(),
-        // rproxy: P-384 server keys (#432)
         CryptoPrivateKeyKind::Ecdsa256(kp) | CryptoPrivateKeyKind::Ecdsa384(kp) => {
             let system_random = SystemRandom::new();
             kp.sign(&system_random, handshake_bodies)
@@ -555,6 +549,26 @@ mod test {
         let pem = cert.serialize_pem();
         let loaded_cert = Certificate::from_pem(&pem)?;
 
+        assert_eq!(loaded_cert, cert);
+
+        Ok(())
+    }
+
+    #[cfg(feature = "pem")]
+    #[test]
+    fn test_ecdsa384_certificate_serialize_pem_and_from_pem() -> crate::error::Result<()> {
+        let cert = Certificate::generate_self_signed_with_alg(
+            vec!["webrtc.rs".to_owned()],
+            &rcgen::PKCS_ECDSA_P384_SHA384,
+        )?;
+
+        let pem = cert.serialize_pem();
+        let loaded_cert = Certificate::from_pem(&pem)?;
+
+        assert!(matches!(
+            loaded_cert.private_key.kind,
+            CryptoPrivateKeyKind::Ecdsa384(_)
+        ));
         assert_eq!(loaded_cert, cert);
 
         Ok(())
