@@ -123,27 +123,30 @@ async fn dtls_handshakes_with_the_address_sent_to() {
 	let cert = pki.server("front", &["media.test"]);
 	let h = harness().await;
 	let backend = udp_backend("D:").await;
-	let port = create(&h, "0.0.0.0", |p| {
-		let mut r = rule("udp", p, backend);
-		r["tls"] = json!({"mode": "terminate", "certificates": [{"cert_file": cert.cert_file, "key_file": cert.key_file}]});
-		r
-	}, false)
-	.await;
-	let conn: Arc<dyn Conn + Send + Sync> = Arc::new(connected(SocketAddr::new(TO, port)).await);
-	let config = Config {
-		roots_cas: pki.roots(),
-		server_name: "media.test".into(),
-		extended_master_secret: ExtendedMasterSecretType::Require,
-		..Default::default()
-	};
-	let c = tokio::time::timeout(Duration::from_secs(5), DTLSConn::new(conn, config, true, None))
-		.await
-		.expect("DTLS handshake timed out: replies came from another address")
-		.unwrap();
-	c.write(b"a", None).await.unwrap();
-	let mut buf = vec![0u8; 1500];
-	let n = tokio::time::timeout(Duration::from_secs(3), c.read(&mut buf, None)).await.unwrap().unwrap();
-	assert_eq!(&buf[..n], b"D:a");
+	// both DTLS engines (#442)
+	for engine in ["webrtc", "dtls13"] {
+		let port = create(&h, "0.0.0.0", |p| {
+			let mut r = rule("udp", p, backend);
+			r["tls"] = json!({"mode": "terminate", "dtls_engine": engine, "certificates": [{"cert_file": cert.cert_file, "key_file": cert.key_file}]});
+			r
+		}, false)
+		.await;
+		let conn: Arc<dyn Conn + Send + Sync> = Arc::new(connected(SocketAddr::new(TO, port)).await);
+		let config = Config {
+			roots_cas: pki.roots(),
+			server_name: "media.test".into(),
+			extended_master_secret: ExtendedMasterSecretType::Require,
+			..Default::default()
+		};
+		let c = tokio::time::timeout(Duration::from_secs(5), DTLSConn::new(conn, config, true, None))
+			.await
+			.expect("DTLS handshake timed out: replies came from another address")
+			.unwrap();
+		c.write(b"a", None).await.unwrap();
+		let mut buf = vec![0u8; 1500];
+		let n = tokio::time::timeout(Duration::from_secs(3), c.read(&mut buf, None)).await.unwrap().unwrap();
+		assert_eq!(&buf[..n], b"D:a", "{engine}");
+	}
 }
 
 /// A quinn client endpoint on a socket connected to `to`.

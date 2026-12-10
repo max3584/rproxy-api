@@ -710,10 +710,13 @@ async fn a_p521_key_loads_for_tcp_tls_but_not_for_dtls() {
 	let n = tokio::time::timeout(Duration::from_secs(3), s.read(&mut buf)).await.unwrap().unwrap();
 	assert_eq!(&buf[..n], b"P:hi");
 
-	let mut dtls = rule("udp", free_udp_port(), udp_backend("U:").await);
-	dtls["tls"] = json!({"mode": "terminate", "certificates": files});
-	let (status, v) = h.post(dtls).await;
-	assert_eq!((status, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("tls_config")), "{v}");
+	// both DTLS engines (#442)
+	for engine in ["webrtc", "dtls13"] {
+		let mut dtls = rule("udp", free_udp_port(), udp_backend("U:").await);
+		dtls["tls"] = json!({"mode": "terminate", "dtls_engine": engine, "certificates": files});
+		let (status, v) = h.post(dtls).await;
+		assert_eq!((status, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("tls_config")), "{engine}: {v}");
+	}
 }
 
 /// One HTTP/1.1 request over TLS (`name` as SNI and Host); returns the response.

@@ -85,6 +85,11 @@ rule "{\"protocol\":\"tcp\",\"listen_addr\":\"127.0.0.1\",\"listen_port\":25349,
 rule "{\"protocol\":\"udp\",\"listen_addr\":\"127.0.0.1\",\"listen_port\":25349,\"remote_addr\":\"127.0.0.1\",\"remote_port\":13478,\"tls\":$tls}"
 tls384="{\"mode\":\"terminate\",\"certificates\":[{\"cert_file\":\"$WORK/media384.pem\",\"key_file\":\"$WORK/media384.key\"}]}"
 rule "{\"protocol\":\"udp\",\"listen_addr\":\"127.0.0.1\",\"listen_port\":25350,\"remote_addr\":\"127.0.0.1\",\"remote_port\":13478,\"tls\":$tls384}"
+# the same DTLS termination with dtls13 (#442, tls.dtls_engine): the tls objects above with the engine added
+tls13="${tls%\}},\"dtls_engine\":\"dtls13\"}"
+tls384_13="${tls384%\}},\"dtls_engine\":\"dtls13\"}"
+rule "{\"protocol\":\"udp\",\"listen_addr\":\"127.0.0.1\",\"listen_port\":25351,\"remote_addr\":\"127.0.0.1\",\"remote_port\":13478,\"tls\":$tls13}"
+rule "{\"protocol\":\"udp\",\"listen_addr\":\"127.0.0.1\",\"listen_port\":25352,\"remote_addr\":\"127.0.0.1\",\"remote_port\":13478,\"tls\":$tls384_13}"
 rule '{"protocol":"udp","listen_addr":"127.0.0.2","listen_port":49200,"listen_port_end":49299,"remote_addr":"127.0.0.1","remote_port":49200}'
 
 turn() { # turn <name> <port> [uclient flags]
@@ -110,6 +115,8 @@ turn tcp 23478 -t
 turn tls 25349 -t -S
 turn dtls 25349 -S
 turn dtls-p384 25350 -S
+turn dtls13 25351 -S
+turn dtls13-p384 25352 -S
 
 echo "== DTLS with a P-384 key (OpenSSL)"
 # the chain checked against the CA; the server's signature is ecdsa_secp384r1_sha384, so a

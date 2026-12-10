@@ -1,0 +1,219 @@
+//! DTLS termination with dtls13 (#442, `tls.dtls_engine: dtls13`): the server settings of a
+//! rule, its certificates by server name, client certificates checked by the same verifier as
+//! the webrtc engine and TLS, and the stateless acceptor of a receive loop (cookies bound to
+//! the client's address and port, #383). The sessions are driven in `l4::udp::dtls13`.
+//!
+//! Only what rproxy decides is set here; the rest stays at dtls13's defaults (versions DTLS 1.3
+//! and 1.2, X25519MLKEM768 first, the suites, timers and limits).
+
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, SystemTime};
+
+use dtls13::cert::pki_types::{CertificateDer, UnixTime};
+use dtls13::cert::{CertError, CertifiedKey, ClientCertVerified, ClientHelloInfo, DistinguishedNameBuf, OtherError, ResolvesServerCert};
+use dtls13::codec::{DtlsVersion, SignatureScheme};
+use dtls13::cookie::{CookieConfig, CookieKeys, CookieSecret};
+use dtls13::crypto::{CryptoProvider, SUPPORTED_SCHEMES};
+use dtls13::server::{Acceptor, ChooseConfig, CookiePolicy, PoolConfig, ServerConfig, DEFAULT_POOL_BYTES};
+use rustls::pki_types::PrivateKeyDer;
+
+use crate::error::ApiError;
+use crate::tls::config::{name_matches, ClientAuth, ClientAuthMode, KeyedCert};
+
+/// The handshake must be through within this (the webrtc engine's `HANDSHAKE_TIMEOUT` too).
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The smallest pool of fragmented ClientHellos an acceptor gets when a port range shares
+/// `DEFAULT_POOL_BYTES` (`acceptor`).
+const MIN_POOL_BYTES: usize = 128 * 1024;
+
+/// The crypto provider of every dtls13 object (aws-lc-rs, as rustls in rproxy, #439).
+pub fn provider() -> Arc<dyn CryptoProvider> {
+	static PROVIDER: LazyLock<Arc<dyn CryptoProvider>> = LazyLock::new(dtls13::crypto::aws_lc_rs::provider);
+	PROVIDER.clone()
+}
+
+/// The seed of the cookie keys, one for the process: every acceptor (each shard of each
+/// port) derives the same rotating keys from it, so a client whose datagrams move to another
+/// shard (`udp_shards` changing the kernel's choice) still has a valid cookie. Not kept
+/// across restarts or handed over: a client then gets one more HelloRetryRequest.
+static COOKIE_SEED: LazyLock<Option<CookieSecret>> = LazyLock::new(|| CookieSecret::generate(&*provider()).ok());
+
+/// The dtls13 settings of a udp `terminate` rule: `certs` (unexpired, in the rule's order)
+/// chosen by server name, the client certificates of `tls.client_auth` checked in the
+/// handshake by `verifier` (the one the webrtc engine uses after its handshake, which the
+/// session also runs after this one: `TlsRuntime::verify_dtls_client_chain`).
+pub fn server_config(
+	auth: &ClientAuth,
+	verifier: Option<Arc<dyn rustls::server::danger::ClientCertVerifier>>,
+	certs: &[&KeyedCert],
+) -> Result<Arc<ServerConfig>, ApiError> {
+	let provider = provider();
+	let mut keys = Vec::with_capacity(certs.len());
+	for c in certs {
+		// `KeyedCert::dtls` has refused the keys DTLS cannot use (not PKCS#8, RSA) already
+		let PrivateKeyDer::Pkcs8(key) = &c.key else {
+			return Err(ApiError::tls_config("DTLS needs a PKCS#8 key"));
+		};
+		let key = CertifiedKey::from_der(c.chain.clone(), dtls13::crypto::PrivateKeyDer::Pkcs8(key.secret_pkcs8_der()), &*provider)
+			.map_err(|e| ApiError::tls_config(format!("DTLS (dtls13): {e}")))?;
+		keys.push((c.names.clone(), Arc::new(key)));
+	}
+	let mut builder = ServerConfig::builder_with_provider(provider.clone())
+		.with_cert_resolver(Arc::new(ByServerName { keys }))
+		.with_handshake_timeout(HANDSHAKE_TIMEOUT);
+	if let (true, Some(inner)) = (auth.mode != ClientAuthMode::None, verifier) {
+		builder =
+			builder.with_client_cert_verifier(Arc::new(ClientCerts { inner, mandatory: auth.mode == ClientAuthMode::Required, provider }));
+	}
+	builder.build().map(Arc::new).map_err(|e| ApiError::tls_config(format!("DTLS (dtls13): {e}")))
+}
+
+/// A receive loop's acceptor (one per shard of a port, made at its first ClientHello):
+/// cookies always (`CookiePolicy::Always`, RFC 9147 §5.1), from the process's seed; the pool
+/// of fragmented ClientHellos gets `DEFAULT_POOL_BYTES` per port, shared by a range of `ports`
+/// ports (at least `MIN_POOL_BYTES` each), the rest of its settings derived from that.
+pub fn acceptor(chooser: Arc<dyn ChooseConfig>, ports: u16) -> Result<Acceptor, String> {
+	let provider = provider();
+	let seed = COOKIE_SEED.as_ref().ok_or("no random seed for the DTLS cookies")?;
+	let now = dtls13::cookie::UnixTime::from(SystemTime::now());
+	let keys = CookieKeys::with_schedule(provider.clone(), CookieConfig::default(), seed, now).map_err(|e| e.to_string())?;
+	Acceptor::new(chooser, CookiePolicy::Always(keys))
+		.with_crypto_provider(provider)
+		.with_pool_config(pool_config(ports))
+		.map_err(|e| e.to_string())
+}
+
+fn pool_config(ports: u16) -> PoolConfig {
+	let mut pool = PoolConfig::default();
+	pool.max_bytes = (DEFAULT_POOL_BYTES / usize::from(ports.max(1))).max(MIN_POOL_BYTES);
+	if pool.validate().is_err() {
+		return PoolConfig::default();
+	}
+	pool
+}
+
+/// The server's key by server name, as the TCP side picks its certificate (`tls::config`'s
+/// resolver): the certificates whose names match the ClientHello's, else all of them; among
+/// those, the one that suits the client best (its signature schemes), the earliest on a tie.
+#[derive(Debug)]
+struct ByServerName {
+	keys: Vec<(Vec<String>, Arc<CertifiedKey>)>,
+}
+
+impl ResolvesServerCert for ByServerName {
+	fn resolve(&self, hello: &ClientHelloInfo<'_>) -> Option<Arc<CertifiedKey>> {
+		let named: Vec<Arc<CertifiedKey>> = match hello.server_name {
+			Some(name) => {
+				self.keys.iter().filter(|(names, _)| names.iter().any(|p| name_matches(p, name))).map(|(_, k)| k.clone()).collect()
+			}
+			None => vec![],
+		};
+		let all: Vec<Arc<CertifiedKey>>;
+		let keys = if named.is_empty() {
+			all = self.keys.iter().map(|(_, k)| k.clone()).collect();
+			&all
+		} else {
+			&named
+		};
+		dtls13::cert::choose_key(keys, hello).cloned()
+	}
+}
+
+/// `tls.client_auth` for dtls13: the chain checked by the rule's rustls verifier (the CA of
+/// `ca_file`, the intermediates of `chain_file`; anything for `optional_no_verify`), the
+/// CertificateVerify by dtls13 with the provider.
+#[derive(Debug)]
+struct ClientCerts {
+	inner: Arc<dyn rustls::server::danger::ClientCertVerifier>,
+	mandatory: bool,
+	provider: Arc<dyn CryptoProvider>,
+}
+
+impl dtls13::cert::ClientCertVerifier for ClientCerts {
+	fn client_auth_mandatory(&self) -> bool {
+		self.mandatory
+	}
+
+	fn root_hint_subjects(&self) -> &[DistinguishedNameBuf] {
+		&[]
+	}
+
+	fn verify_client_cert(
+		&self,
+		end_entity: &CertificateDer<'_>,
+		intermediates: &[CertificateDer<'_>],
+		now: UnixTime,
+	) -> Result<ClientCertVerified, CertError> {
+		use rustls::CertificateError as E;
+		match self.inner.verify_client_cert(end_entity, intermediates, now) {
+			Ok(_) => Ok(ClientCertVerified::assertion()),
+			Err(rustls::Error::InvalidCertificate(E::UnknownIssuer)) => Err(CertError::UnknownIssuer),
+			Err(rustls::Error::InvalidCertificate(E::Expired | E::ExpiredContext { .. })) => Err(CertError::Expired),
+			Err(rustls::Error::InvalidCertificate(E::NotValidYet | E::NotValidYetContext { .. })) => Err(CertError::NotValidYet),
+			Err(rustls::Error::InvalidCertificate(E::Revoked)) => Err(CertError::Revoked),
+			Err(rustls::Error::InvalidCertificate(E::BadSignature)) => Err(CertError::BadChainSignature),
+			Err(e) => Err(CertError::Other(OtherError(Arc::new(e)))),
+		}
+	}
+
+	fn verify_signature(
+		&self,
+		version: DtlsVersion,
+		message: &[u8],
+		end_entity: &CertificateDer<'_>,
+		scheme: SignatureScheme,
+		signature: &[u8],
+	) -> Result<(), CertError> {
+		dtls13::cert::verify_signature(
+			self.provider.signature_verifier(),
+			version,
+			SUPPORTED_SCHEMES,
+			end_entity.as_ref(),
+			scheme,
+			message,
+			signature,
+		)
+	}
+
+	fn supported_schemes(&self) -> &[SignatureScheme] {
+		SUPPORTED_SCHEMES
+	}
+}
+
+/// How a negotiated version is written in the logs.
+pub fn version_str(v: DtlsVersion) -> &'static str {
+	match v {
+		DtlsVersion::Dtls12 => "1.2",
+		DtlsVersion::Dtls13 => "1.3",
+		_ => "",
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn a_range_shares_the_pool_budget() {
+		assert_eq!(pool_config(1).max_bytes, DEFAULT_POOL_BYTES);
+		assert_eq!(pool_config(4).max_bytes, DEFAULT_POOL_BYTES / 4);
+		// a 10 000-port range: each port's acceptor still holds a few hellos
+		assert_eq!(pool_config(10_000).max_bytes, MIN_POOL_BYTES);
+		assert!(pool_config(10_000).validate().is_ok());
+	}
+
+	#[test]
+	fn acceptors_share_the_cookie_seed() {
+		#[derive(Debug)]
+		struct None_;
+		impl ChooseConfig for None_ {
+			fn choose(&self, _: &ClientHelloInfo<'_>) -> Option<Arc<ServerConfig>> {
+				None
+			}
+		}
+		assert!(acceptor(Arc::new(None_), 1).is_ok());
+		assert!(acceptor(Arc::new(None_), 10_000).is_ok());
+		assert!(COOKIE_SEED.is_some());
+	}
+}

@@ -1624,8 +1624,8 @@ async fn udp_survives_hostile_traffic() {
 	let behind = pki.server("behind", &["q.test", "d.test"]);
 	let front = pki.server("front", &["t.test"]);
 	let (quic, dtls, echo) = (quic_backend(&behind, "Q:").await, dtls_backend(&behind, "D:").await, udp_echo_backend().await);
-	let (plain, sni, term) = (free_udp_port(), free_udp_port(), free_udp_port());
-	let mut rules = vec![rule("udp", plain, echo), rule("udp", sni, echo), rule("udp", term, echo)];
+	let (plain, sni, term, term13) = (free_udp_port(), free_udp_port(), free_udp_port(), free_udp_port());
+	let mut rules = vec![rule("udp", plain, echo), rule("udp", sni, echo), rule("udp", term, echo), rule("udp", term13, echo)];
 	for r in &mut rules {
 		// sessions of hostile clients go away soon after the load
 		r["udp_idle_secs"] = json!(2);
@@ -1635,6 +1635,8 @@ async fn udp_survives_hostile_traffic() {
 		{"server_name": "d.test", "remote_addr": "127.0.0.1", "remote_port": dtls.port()},
 	]});
 	rules[2]["tls"] = json!({"mode": "terminate", "certificates": [{"cert_file": front.cert_file, "key_file": front.key_file}]});
+	// the same with dtls13 (#442)
+	rules[3]["tls"] = json!({"mode": "terminate", "dtls_engine": "dtls13", "certificates": [{"cert_file": front.cert_file, "key_file": front.key_file}]});
 	let s = Server::start("udp", rules).await;
 
 	let legit = {
@@ -1643,7 +1645,7 @@ async fn udp_survives_hostile_traffic() {
 			let pki = pki.clone();
 			async move {
 				let msg = r.bytes_in(1, 1000);
-				match r.range(0, 5) {
+				match r.range(0, 6) {
 					// plain datagrams on the plain rule, and on the sni rule (its own target)
 					0 => udp_exchange(plain, &mut r).await,
 					1 => udp_exchange(sni, &mut r).await,
@@ -1655,9 +1657,13 @@ async fn udp_survives_hostile_traffic() {
 						let got = dtls_echo(&pki, sni, "d.test", &msg).await?;
 						(got == [b"D:", &msg[..]].concat()).then_some(()).ok_or_else(|| "DTLS (sni) echo differs".to_string())
 					}
-					_ => {
+					4 => {
 						let got = dtls_echo(&pki, term, "t.test", &msg).await?;
 						(got == msg).then_some(()).ok_or_else(|| "DTLS (terminate) echo differs".to_string())
+					}
+					_ => {
+						let got = dtls_echo(&pki, term13, "t.test", &msg).await?;
+						(got == msg).then_some(()).ok_or_else(|| "DTLS (terminate, dtls13) echo differs".to_string())
 					}
 				}
 			}
@@ -1666,7 +1672,7 @@ async fn udp_survives_hostile_traffic() {
 
 	let initials = Arc::new(vec![captured_quic_initial(&pki, "q.test").await, captured_quic_initial(&pki, "x.test").await]);
 	let hellos = Arc::new(vec![captured_dtls_hello(&pki, "d.test").await, captured_dtls_hello(&pki, "t.test").await]);
-	let ports = Arc::new([plain, sni, term]);
+	let ports = Arc::new([plain, sni, term, term13]);
 	let mut hostile: Vec<(&'static str, Job)> = vec![];
 	macro_rules! attack {
 		($name:literal, |$r:ident, $port:ident, $initials:ident, $hellos:ident| $body:expr) => {{

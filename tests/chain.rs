@@ -230,13 +230,16 @@ async fn dtls_serves_a_shuffled_chain() {
 	let (l, i2, i1) = (server.der(), server.intermediates[0].clone(), server.intermediates[1].clone());
 	let file = pki.write("dtls-any.pem", &pem_of(&[&i1, &l, &i2]));
 	let h = harness().await;
-	let port = free_udp_port();
-	let mut body = rule("udp", port, udp_backend("E:").await);
-	body["tls"] = json!({"mode": "terminate", "certificates": [cert(&file, None, &server.key_file)]});
-	assert_eq!(h.post(body).await.0, StatusCode::CREATED);
-	// the client trusts only the root: it verifies only with leaf → intermediate 2 → intermediate 1
-	let c = dtls_client(&pki, port, None).await.unwrap();
-	assert!(dtls_echo(&c).await);
+	// both DTLS engines (#442)
+	for engine in ["webrtc", "dtls13"] {
+		let port = free_udp_port();
+		let mut body = rule("udp", port, udp_backend("E:").await);
+		body["tls"] = json!({"mode": "terminate", "dtls_engine": engine, "certificates": [cert(&file, None, &server.key_file)]});
+		assert_eq!(h.post(body).await.0, StatusCode::CREATED);
+		// the client trusts only the root: it verifies only with leaf → intermediate 2 → intermediate 1
+		let c = dtls_client(&pki, port, None).await.unwrap_or_else(|e| panic!("{engine}: {e}"));
+		assert!(dtls_echo(&c).await, "{engine}");
+	}
 }
 
 async fn mtls_rule(h: &Harness, pki: &Pki, server: &Issued, chain_file: Option<&str>) -> u16 {
@@ -321,13 +324,19 @@ async fn dtls_mtls_with_multi_tier_client_certificates() {
 	let server = pki.server("front", &["media.test"]);
 	let alice = pki.client("alice", "alice");
 	let h = harness().await;
+	// both DTLS engines (#442)
+	for engine in ["webrtc", "dtls13"] {
+		dtls_mtls_chains(&h, &pki, &server, &alice, engine).await;
+	}
+}
 
+async fn dtls_mtls_chains(h: &Harness, pki: &Pki, server: &Issued, alice: &Issued, engine: &str) {
 	let rule_with = |chain: Option<String>| {
 		let mut auth = json!({"mode": "required", "ca_file": pki.ca_file});
 		if let Some(c) = chain {
 			auth["chain_file"] = json!(c);
 		}
-		json!({"mode": "terminate", "certificates": [cert(&server.cert_file, pki.chain_file.as_deref(), &server.key_file)], "client_auth": auth})
+		json!({"mode": "terminate", "dtls_engine": engine, "certificates": [cert(&server.cert_file, pki.chain_file.as_deref(), &server.key_file)], "client_auth": auth})
 	};
 	let backend = udp_backend("E:").await;
 
@@ -336,25 +345,25 @@ async fn dtls_mtls_with_multi_tier_client_certificates() {
 	body["tls"] = rule_with(None);
 	assert_eq!(h.post(body).await.0, StatusCode::CREATED);
 	// the server's own chain lets the client verify it; the client's full chain verifies against the root
-	let c = dtls_client(&pki, port, Some(alice.dtls())).await.unwrap();
-	assert!(dtls_echo(&c).await, "full client chain");
+	let c = dtls_client(pki, port, Some(alice.dtls())).await.unwrap_or_else(|e| panic!("{engine}: {e}"));
+	assert!(dtls_echo(&c).await, "{engine}: full client chain");
 	// leaf only: the handshake completes, but rproxy drops the session before forwarding anything
 	let leaf_only = dtls::crypto::Certificate {
 		certificate: vec![alice.der()],
 		private_key: rproxy_api::tls::config::dtls_private_key(&alice.key.serialize_der()).unwrap(),
 	};
-	if let Ok(c) = dtls_client(&pki, port, Some(leaf_only.clone())).await {
-		assert!(!dtls_echo(&c).await, "leaf only must not be forwarded");
+	if let Ok(c) = dtls_client(pki, port, Some(leaf_only.clone())).await {
+		assert!(!dtls_echo(&c).await, "{engine}: leaf only must not be forwarded");
 	}
 
 	let port = free_udp_port();
 	let mut body = rule("udp", port, backend);
 	body["tls"] = rule_with(pki.chain_file.clone());
 	assert_eq!(h.post(body).await.0, StatusCode::CREATED);
-	let c = dtls_client(&pki, port, Some(leaf_only)).await.unwrap();
-	assert!(dtls_echo(&c).await, "chain_file fills in the intermediates");
+	let c = dtls_client(pki, port, Some(leaf_only)).await.unwrap_or_else(|e| panic!("{engine}: {e}"));
+	assert!(dtls_echo(&c).await, "{engine}: chain_file fills in the intermediates");
 	// no certificate: refused in the handshake, or at least never forwarded
-	if let Ok(c) = dtls_client(&pki, port, None).await {
-		assert!(!dtls_echo(&c).await, "a client without a certificate must not be forwarded");
+	if let Ok(c) = dtls_client(pki, port, None).await {
+		assert!(!dtls_echo(&c).await, "{engine}: a client without a certificate must not be forwarded");
 	}
 }

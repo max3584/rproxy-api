@@ -513,6 +513,8 @@ kill -9 の直後に起動し直したプロセスが、止まったプロセス
 
 ## 23. DTLS の cookie を状態を持たずに確かめる（#366 で調べて見送り、#383）
 
+（v0.4.26：`tls.dtls_engine: dtls13` で状態を持たない cookie になった。28. を参照。以下は既定の `webrtc` の話。）
+
 DTLS の終端で、最初の ClientHello に rproxy が自分の HelloVerifyRequest（送信元のアドレスに対する HMAC の cookie）で答え、cookie を持つ ClientHello が戻ってから `DTLSConn` を作れば、偽った送信元は crate の接続も鍵の複製も作れない。使っている `dtls` 0.17.2 では fork しない限りできないので、#360 の形（crate の HelloVerifyRequest の cookie を覚えて 5 秒、`SniSlots`、上限での追い出し）のままにした。
 
 - crate のサーバは `Flight0::generate` で cookie を `rand::rng()` から 20 バイト作り（設定から決められない）、`Flight2::parse` は `message_seq` がいちばん大きい ClientHello の cookie がそれと同じかを見る。受信は `message_seq` 0 から順で、`Flight0` は 0 番の ClientHello を要る。
@@ -592,3 +594,24 @@ DTLS の終端で、最初の ClientHello に rproxy が自分の HelloVerifyReq
 - 一時停止・再開：rproxy の API には一時停止・再開の口がない（UI は `DELETE` と `POST`。`forward_rules` の `options.enabled: false` の行は起動で作らない）。`api.rs` でルールを変えるのは `POST`・`PATCH`・`DELETE /rules` と重ねる分の `PUT`・`DELETE`、組の `PUT`・`DELETE` だけで、どれも持ち主を見る（`POST` は作るだけ）。ACME の `POST /acme/...` はルールではなく `acme:write` と Unix ソケットで守る。
 - rproxy-gateway：コントローラは組（`PUT` / `DELETE /rulesets`）と `GET /rules` だけを使うので変わらない（`src/rproxy/client.rs`）。組の断りの `code` が `forbidden` から `not_owner` に変わるが、コントローラは `code` を見ていない（状態 403 は同じ）。
 - 試験：`tests/rule_owners.rs`（ほかのトークンの `PATCH`・`DELETE`・dry run は `not_owner`、作ったトークンと `admin` は通る、`admin` が直しても持ち主のまま、`allow_restored` はほかのトークンのルールには効かない、`forward_rules` から戻したルール・検証に通らない戻したルール・`created_by` が空の行は `admin` と `allow_restored` だけ、重ねる分は作ったトークンと `admin`・なければ誰でも、組の断りは `not_owner`・組のルールは `409 owned`、同じ名前で入れ替えたトークンは持ち主のまま・名前を変えると違う、ルールの表の鍵の中の確かめ（先の確かめの後に別のトークンのルールがキーを取ったときの `take_as`・`update_as`、検証に通らないルールの直し）、`rule_owners` の印）、`tests/handoff_freeze.rs`（引き継ぎの後も作ったトークンが `dynamic` のルールを直す・消すことができ、ほかは `not_owner`）、`control::auth` の単体テスト（`may_change`）。前の動きを確かめていた `tests/persist.rs`・`cert_api.rs`・`static_overlay.rs`・`handoff_freeze.rs` は、ほかのトークンの変更を `admin` に替えた。
+
+## 28. DTLS の実装を選ぶ `tls.dtls_engine`（v0.4.26、#442・#383）
+
+| 項目 | 形 | `features` | 既定 |
+|---|---|---|---|
+| `tls.dtls_engine` | udp の `terminate` だけ。`webrtc`（webrtc-rs の `dtls` 0.17、`vendor/dtls`）か `dtls13`（[max3584/dtls13](https://github.com/max3584/dtls13)、DTLS 1.3 と 1.2）。ほかのルールは `tls_config` | `dtls_engines`（`["webrtc", "dtls13"]`） | 省略は `webrtc`（v0.4.25 と同じ）。表示は書いたときだけ |
+
+- オーナーの方針：DTLS を自前の dtls13 に切り替える。最初はオプトインにし、今の webrtc-rs の `dtls` を既定のまま残す。CI で十分に確かめてから既定にし、その後で `vendor/dtls` と `[patch.crates-io]` を外す（この変更ではしない）。設定は主なもの（実装の切り替え）だけ出し、細かいもの（版・暗号スイート・鍵交換・タイマー・断片の記憶の上限）は dtls13 の既定に従う。dtls13 は crates.io にまだないので git の固定の rev で使う（`deny.toml` の `sources.allow-git` はこのリポジトリだけ）。MIT。
+- 形の選び方：ルールの `tls` の 1 項目（サービスごと）。`global` の切り替えにしなかったのは、ルールごとに試して戻せるようにするため（オプトインの間）。`PATCH` は接続を切らずに替わる（`config::plan::in_place`）：新しいセッションから効き、動いているセッションは終わるまで前の実装のまま。
+- 組み込み（`src/l4/udp/dtls13.rs`・`src/tls/dtls13.rs`）：dtls13 の sans-I/O の API（`Acceptor` と `ServerConnection`）を rproxy の tokio の UDP のソケットで動かす。受信のループ（shard ごとの `serve`）が状態を持たない `Acceptor` を 1 つ持ち（最初の ClientHello で作る。範囲のルールの何千もの shard が DTLS を見なければ何も持たない）、データグラムの行き先は dtls13 の「Routing datagrams safely」（`Acceptor::route`）のとおり：セッションのないアドレスは `accept`、セッションのあるアドレスの ClientHello でないもの・そのセッションの ClientHello（再送）はセッションへ、別の ClientHello（新しいハンドシェイク、RFC 9147 §5.11）は `accept_requiring_cookie` で、cookie で証明した接続だけが前のセッションと入れ替わる。そのため shard の表はセッションの接続（`Link`：`Arc<Mutex<Box<ServerConnection>>>`）も持つ（鍵は接続を 1 回呼ぶ間だけで、`.await` をまたがない）。
+- cookie はいつも求める（`CookiePolicy::Always`、RFC 9147 §5.1）。鍵はプロセスに 1 つの種から（`CookieKeys::with_schedule`、自分で回る）で、すべての shard・ポートが同じ鍵を持つ（`udp_shards` でカーネルの振り分けが変わっても cookie は通る）。cookie はクライアントのアドレスとポート（`proxy_protocol` ではヘッダのクライアント）に結びつく。種は再起動・引き継ぎで渡さない（クライアントはもう 1 回 HelloRetryRequest を受けるだけ）。
+- #383 の解決：cookie のない ClientHello への答え（HelloRetryRequest / HelloVerifyRequest）は何も残さず、正しい cookie の ClientHello で `Accept::New` になって初めて、ほかのセッションと同じ受け入れ（`udp::admit`：既定の上限・`limits`・ファイルの数の枠、確立していないセッションとして上限で終える対象）を通してセッションを作る。webrtc のセッションの 5 秒の cookie 待ちと「名前を読む」枠（`SniSlots`）は、偽った送信元がセッションを作れないので使わない。webrtc の道（`udp::open` の残り）は変えていない。
+- セッション（`dtls13::session`）：ハンドシェイク（dtls13 の `with_handshake_timeout` で 10 秒、webrtc の `HANDSHAKE_TIMEOUT` と同じ）→ `Event::HandshakeComplete` で確立（`Mark::replied`）→ クライアント証明書を webrtc と同じ `TlsRuntime::verify_dtls_client_chain` で確かめる → 転送先は webrtc と共有の `udp::dtls_backend`（平文か、`upstream.tls` なら webrtc-rs の DTLS のクライアント。dtls13 にはまだクライアントがない）→ 中継。時間切れは `udp_idle`（データが両方向とも流れない時間、webrtc と同じ。dtls13 の `idle_timeout` は使わない）で、終わるときは close_notify を送る。`poll_timeout` で再送のタイマー。
+- クライアント証明書：dtls13 の `ClientCertVerifier` を rproxy で実装し（`ClientCerts`）、チェーンはルールの rustls の検証器（`ca_file`・`chain_file`、`optional_no_verify` は誰でも）、CertificateVerify は dtls13 の `verify_signature`。`required` は空の Certificate をハンドシェイクで断る。ハンドシェイクの後にも webrtc と同じ検証をもう 1 回通す（`optional` で通らないチェーンを残さない）。
+- 証明書の選び方：SNI に一致する名前の証明書（TCP の `SniCertResolver` と同じ `name_matches`）、なければすべてから、dtls13 の `choose_key`（クライアントの署名の方式に合うもの、同じなら先のもの）。鍵は webrtc と同じ確かめ（`KeyedCert::dtls`：PKCS#8 の P-256・P-384・Ed25519）を通ったものだけ。
+- アプリケーションのデータの大きさ：dtls13 の `send` は MTU（既定 1200）の 1 データグラムに収まるものしか封じないので、ハンドシェイクの後に接続の MTU を 1 レコード（2^14 + 256）に上げる（`APP_MTU`）。webrtc と同じく転送先のデータグラムをそのまま送る（経路が運べなければ IP が分ける）。ハンドシェイクの断片は 1200 のまま。接続の作業用のバッファがその大きさになる（1 セッション約 16 KiB）。
+- 断片に分かれた ClientHello の記憶（`PoolConfig`）は 1 ポート `DEFAULT_POOL_BYTES`（2 MiB）、範囲のルールはポートで分け合い 1 ポート 128 KiB 以上（`tls::dtls13::acceptor`）。設定には出さない。
+- ログ：`conn.open` に `dtls_engine`・`dtls_version`・`dtls_group`、`conn.close`・`tls.error` に `dtls_engine`。統計は webrtc と同じ（`tls_failures`・`dropped`・`total_connections`）。受け付け役が捨てたもの（`DropReason`）は `dropped` と `debug` の `udp.drop`。cookie を求める答えは数えない。
+- 依存：aws-lc-rs 1.18.1 → 1.19.0（dtls13 が 1.19 を要る。rustls も同じものを使う）。試験に dimpl 0.9（DTLS 1.3 のクライアント、MIT OR Apache-2.0）。同じ PR で ecdsa 0.17.0 → 0.17.1（0.17.0 が yank され cargo-deny が落ちていた。変更は P-521 の prehash の修正で、dtls の P-256・P-384 には効かない）。
+- 試験：`tests/dtls.rs` の DTLS の終端の試験を両方の実装で（`ENGINES`）、`dtls13` の切り替え・版（dimpl で 1.3・両方・1.2、webrtc-rs で 1.2）・状態を持たない cookie・新しいハンドシェイクの入れ替え・時間切れと多くのクライアント。`tests/chain.rs`・`integrity.rs`・`proxy_protocol_udp.rs`・`udp_source.rs`・`tls.rs`・`hostile.rs` の DTLS の終端も両方。相互接続は `scripts/interop/dtls.sh`（OpenSSL 4.1 の `s_client` で DTLS 1.3・X25519MLKEM768・cookie・鍵の種類・mTLS・同時接続、1.2）と `media.sh`（coturn）。
+- 既定にする前に見ること（この変更の後）：CI での相互接続の積み重ね（Interop・Hostile）、負荷（`scripts/load`、手動）、webrtc のセッションとのメモリ・CPU の比べ（`examples/resource_probe.rs`）。既定にするのは別のマイナー / パッチで決める（既定が変わるので「変更」）。

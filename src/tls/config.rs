@@ -222,6 +222,31 @@ pub struct TlsSpec {
 	/// API's listeners on one port, HTTP/2 connection coalescing).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub misdirected: Option<Misdirected>,
+	/// The DTLS implementation that terminates a udp `terminate` rule (#442): `webrtc` (the
+	/// webrtc-rs `dtls` crate, DTLS 1.2) or `dtls13` (DTLS 1.3 and 1.2, X25519MLKEM768, stateless
+	/// cookies, #383). Left out: `webrtc`. `features.dtls_engines`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub dtls_engine: Option<DtlsEngine>,
+}
+
+/// `tls.dtls_engine` (#442).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DtlsEngine {
+	/// The webrtc-rs `dtls` crate (vendor/dtls): DTLS 1.2.
+	#[default]
+	Webrtc,
+	/// dtls13 (crates of max3584/dtls13): DTLS 1.3 and 1.2, sans-I/O.
+	Dtls13,
+}
+
+impl DtlsEngine {
+	pub fn as_str(self) -> &'static str {
+		match self {
+			DtlsEngine::Webrtc => "webrtc",
+			DtlsEngine::Dtls13 => "dtls13",
+		}
+	}
 }
 
 /// `tls.misdirected`: groups of server name patterns (as in `routes`, plus `*` for
@@ -435,6 +460,9 @@ pub fn validate_range(protocol: Protocol, tls: &TlsSpec, starttls: Option<StartT
 	}
 	if protocol == Protocol::Udp && !tls.alpn.is_empty() {
 		return Err(tls_error("alpn is supported for tcp only"));
+	}
+	if tls.dtls_engine.is_some() && (protocol != Protocol::Udp || tls.mode != TlsMode::Terminate) {
+		return Err(tls_error("dtls_engine is for udp rules with mode terminate (DTLS termination)"));
 	}
 	if tls.upstream.cert_file.is_some() != tls.upstream.key_file.is_some() {
 		return Err(tls_error("upstream cert_file and key_file must be given together"));
@@ -1257,6 +1285,9 @@ pub struct TlsRuntime {
 	dtls_client_verifier: Option<Arc<dyn ClientCertVerifier>>,
 	dtls_upstream_roots: Option<RootCertStore>,
 	dtls_upstream_cert: Option<dtls::crypto::Certificate>,
+	/// `tls.dtls_engine: dtls13` (#442): the dtls13 server settings, shared by the rule's acceptors
+	/// and connections (`l4::udp::dtls13`).
+	dtls13_server: Option<Arc<dtls13::ServerConfig>>,
 	/// `optional_no_verify`: judges presented client certificates (`client_verified`).
 	client_check: Option<Arc<dyn ClientCertVerifier>>,
 }
@@ -1292,6 +1323,7 @@ impl TlsRuntime {
 			dtls_client_verifier: None,
 			dtls_upstream_roots: None,
 			dtls_upstream_cert: None,
+			dtls13_server: None,
 			client_check: None,
 		};
 		if spec.mode != TlsMode::Terminate {
@@ -1331,8 +1363,14 @@ impl TlsRuntime {
 				if certificates.is_empty() {
 					return Err(all_expired(spec));
 				}
-				rt.dtls_server = Some(dtls_server_config(&spec.client_auth, certificates));
 				rt.dtls_client_verifier = client_verifier(&spec.client_auth, loaded)?;
+				if spec.dtls_engine == Some(DtlsEngine::Dtls13) {
+					// the same keys as the webrtc engine takes (checked by `cert.dtls` above), unexpired
+					let live: Vec<&KeyedCert> = loaded.servers.iter().filter(|c| !c.expired(now)).map(|c| &**c).collect();
+					rt.dtls13_server = Some(crate::tls::dtls13::server_config(&spec.client_auth, rt.dtls_client_verifier.clone(), &live)?);
+				} else {
+					rt.dtls_server = Some(dtls_server_config(&spec.client_auth, certificates));
+				}
 				if spec.upstream.tls {
 					rt.dtls_upstream_roots = Some(match (&spec.upstream.ca_file, &loaded.upstream_ca) {
 						(Some(ca), Some(bundle)) => bundle.roots(ca)?,
@@ -1351,6 +1389,16 @@ impl TlsRuntime {
 
 	pub fn mode(&self) -> TlsMode {
 		self.spec.mode
+	}
+
+	/// The DTLS implementation of a udp `terminate` rule (#442).
+	pub fn dtls_engine(&self) -> DtlsEngine {
+		self.spec.dtls_engine.unwrap_or_default()
+	}
+
+	/// The dtls13 server settings (`tls.dtls_engine: dtls13`; None otherwise).
+	pub fn dtls13_config(&self) -> Option<&Arc<dtls13::ServerConfig>> {
+		self.dtls13_server.as_ref()
 	}
 
 	/// DTLS server settings for one client session: a copy of those built with the rule's
@@ -1376,6 +1424,12 @@ impl TlsRuntime {
 
 	/// Checks a DTLS client's certificate chain the same way TLS does.
 	pub fn verify_dtls_client(&self, peer: &[Vec<u8>]) -> Result<(), String> {
+		let chain: Vec<CertificateDer<'_>> = peer.iter().map(|c| CertificateDer::from(c.as_slice())).collect();
+		self.verify_dtls_client_chain(&chain)
+	}
+
+	/// `verify_dtls_client` for a chain already in `CertificateDer`s (the dtls13 engine's).
+	pub fn verify_dtls_client_chain(&self, peer: &[CertificateDer<'_>]) -> Result<(), String> {
 		let Some(verifier) = &self.dtls_client_verifier else { return Ok(()) };
 		let Some((leaf, rest)) = peer.split_first() else {
 			return if self.spec.client_auth.mode == ClientAuthMode::Required {
@@ -1384,9 +1438,7 @@ impl TlsRuntime {
 				Ok(())
 			};
 		};
-		let leaf = CertificateDer::from(leaf.clone());
-		let rest: Vec<CertificateDer<'_>> = rest.iter().map(|c| CertificateDer::from(c.clone())).collect();
-		verifier.verify_client_cert(&leaf, &rest, UnixTime::now()).map(|_| ()).map_err(|e| e.to_string())
+		verifier.verify_client_cert(leaf, rest, UnixTime::now()).map(|_| ()).map_err(|e| e.to_string())
 	}
 
 	/// DTLS client settings towards the backend.

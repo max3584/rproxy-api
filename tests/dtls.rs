@@ -1,4 +1,6 @@
-//! DTLS termination on UDP rules, with client certificates and re-encryption.
+//! DTLS termination on UDP rules, with client certificates and re-encryption, for both
+//! engines (`tls.dtls_engine`: the webrtc-rs `dtls` crate, the default, and dtls13, #442).
+//! The clients are webrtc-rs `dtls` (DTLS 1.2) and dimpl (DTLS 1.3 and 1.2).
 
 mod common;
 
@@ -48,25 +50,44 @@ fn dtls_rule(port: u16, target: SocketAddr, tls: Value) -> Value {
 	r
 }
 
+/// The DTLS engines every test of both runs against: the default (left out: webrtc) and dtls13.
+const ENGINES: [&str; 2] = ["webrtc", "dtls13"];
+
+/// `tls` with the engine: left out for webrtc (the default), `dtls_engine` otherwise.
+fn on(engine: &str, mut tls: Value) -> Value {
+	if engine != "webrtc" {
+		tls["dtls_engine"] = json!(engine);
+	}
+	tls
+}
+
+/// `tls` terminating with `cert` on `engine`.
+fn terminate(engine: &str, cert: &Issued) -> Value {
+	on(engine, json!({"mode": "terminate", "certificates": [{"cert_file": cert.cert_file, "key_file": cert.key_file}]}))
+}
+
 #[tokio::test]
 async fn dtls_is_terminated_and_forwarded_as_plain_udp() {
 	let pki = Pki::new("dtls");
 	let cert = pki.server("front", &["media.test"]);
 	let h = harness().await;
-	let port = free_udp_port();
-	let tls = json!({"mode": "terminate", "certificates": [{"cert_file": cert.cert_file, "key_file": cert.key_file}]});
-	let (status, v) = h.post(dtls_rule(port, udp_backend("P:").await, tls)).await;
-	assert_eq!(status, StatusCode::CREATED, "{v}");
+	for engine in ENGINES {
+		let port = free_udp_port();
+		let (status, v) = h.post(dtls_rule(port, udp_backend("P:").await, terminate(engine, &cert))).await;
+		assert_eq!(status, StatusCode::CREATED, "{engine}: {v}");
 
-	let c = dtls_client(&pki, port, "media.test", None).await.unwrap();
-	assert_eq!(dtls_roundtrip(&c, "a").await, "P:a");
-	assert_eq!(dtls_roundtrip(&c, "b").await, "P:b");
-	wait_for(&h, &format!("/rules/udp/127.0.0.1/{port}"), |v| v["connections"] == 1).await;
-	c.close().await.unwrap();
+		let c = dtls_client(&pki, port, "media.test", None).await.unwrap_or_else(|e| panic!("{engine}: {e}"));
+		assert_eq!(dtls_roundtrip(&c, "a").await, "P:a");
+		assert_eq!(dtls_roundtrip(&c, "b").await, "P:b");
+		wait_for(&h, &format!("/rules/udp/127.0.0.1/{port}"), |v| v["connections"] == 1).await;
+		c.close().await.unwrap();
+		// the client's close_notify ends the session
+		wait_for(&h, &format!("/rules/udp/127.0.0.1/{port}"), |v| v["connections"] == 0).await;
 
-	// a second client gets its own session
-	let c2 = dtls_client(&pki, port, "media.test", None).await.unwrap();
-	assert_eq!(dtls_roundtrip(&c2, "c").await, "P:c");
+		// a second client gets its own session
+		let c2 = dtls_client(&pki, port, "media.test", None).await.unwrap();
+		assert_eq!(dtls_roundtrip(&c2, "c").await, "P:c");
+	}
 }
 
 #[tokio::test]
@@ -75,9 +96,15 @@ async fn dtls_sessions_count_against_the_target_cap() {
 	let pki = Pki::new("dtls-caps");
 	let cert = pki.server("front", &["media.test"]);
 	let h = harness().await;
+	for engine in ENGINES {
+		target_cap(&h, &pki, &cert, engine).await;
+	}
+}
+
+async fn target_cap(h: &Harness, pki: &Pki, cert: &Issued, engine: &str) {
 	let port = free_udp_port();
 	let backend = udp_backend("P:").await;
-	let mut body = dtls_rule(port, backend, json!({"mode": "terminate", "certificates": [{"cert_file": cert.cert_file, "key_file": cert.key_file}]}));
+	let mut body = dtls_rule(port, backend, terminate(engine, cert));
 	let obj = body.as_object_mut().unwrap();
 	obj.remove("remote_addr");
 	obj.remove("remote_port");
@@ -86,21 +113,21 @@ async fn dtls_sessions_count_against_the_target_cap() {
 	assert_eq!(status, StatusCode::CREATED, "{v}");
 	let path = format!("/rules/udp/127.0.0.1/{port}");
 
-	let c1 = dtls_client(&pki, port, "media.test", None).await.unwrap();
+	let c1 = dtls_client(pki, port, "media.test", None).await.unwrap();
 	assert_eq!(dtls_roundtrip(&c1, "a").await, "P:a");
 	// the target is full: the second client's datagrams are dropped (each one counted), or, had
 	// a place come free meanwhile, its session would end after the handshake; nothing is forwarded
-	if let Ok(c2) = dtls_client(&pki, port, "media.test", None).await {
+	if let Ok(c2) = dtls_client(pki, port, "media.test", None).await {
 		let _ = c2.write(b"b", None).await;
 		let mut buf = vec![0u8; 1500];
 		let read = tokio::time::timeout(Duration::from_millis(500), c2.read(&mut buf, None)).await;
 		assert!(!matches!(read, Ok(Ok(n)) if &buf[..n] == b"P:b"), "the second session was forwarded");
 	}
-	let v = wait_for(&h, &path, |v| v["stats"]["limited"].as_u64().is_some_and(|n| n >= 1)).await;
-	assert_eq!(v["stats"]["targets"][0]["full"], true, "{v}");
+	let v = wait_for(h, &path, |v| v["stats"]["limited"].as_u64().is_some_and(|n| n >= 1)).await;
+	assert_eq!(v["stats"]["targets"][0]["full"], true, "{engine}: {v}");
 	c1.close().await.unwrap();
-	wait_for(&h, &path, |v| v["stats"]["targets"][0]["connections"] == 0).await;
-	let c3 = dtls_client(&pki, port, "media.test", None).await.unwrap();
+	wait_for(h, &path, |v| v["stats"]["targets"][0]["connections"] == 0).await;
+	let c3 = dtls_client(pki, port, "media.test", None).await.unwrap();
 	assert_eq!(dtls_roundtrip(&c3, "c").await, "P:c");
 }
 
@@ -109,18 +136,34 @@ async fn dtls_client_certificates_can_be_required() {
 	let pki = Pki::new("dtls-mtls");
 	let cert = pki.server("front", &["media.test"]);
 	let alice = pki.client("alice", "alice");
+	let stranger = Pki::new("dtls-mtls-other").client("mallory", "mallory");
 	let h = harness().await;
-	let port = free_udp_port();
-	let tls = json!({
-		"mode": "terminate",
-		"certificates": [{"cert_file": cert.cert_file, "key_file": cert.key_file}],
-		"client_auth": {"mode": "required", "ca_file": pki.ca_file},
-	});
-	h.post(dtls_rule(port, udp_backend("M:").await, tls)).await;
+	for engine in ENGINES {
+		let port = free_udp_port();
+		let tls = on(
+			engine,
+			json!({
+				"mode": "terminate",
+				"certificates": [{"cert_file": cert.cert_file, "key_file": cert.key_file}],
+				"client_auth": {"mode": "required", "ca_file": pki.ca_file},
+			}),
+		);
+		let (status, v) = h.post(dtls_rule(port, udp_backend("M:").await, tls)).await;
+		assert_eq!(status, StatusCode::CREATED, "{engine}: {v}");
 
-	assert!(dtls_client(&pki, port, "media.test", None).await.is_err(), "no client certificate");
-	let c = dtls_client(&pki, port, "media.test", Some(&alice)).await.unwrap();
-	assert_eq!(dtls_roundtrip(&c, "ok").await, "M:ok");
+		assert!(dtls_client(&pki, port, "media.test", None).await.is_err(), "{engine}: no client certificate");
+		// a certificate of another CA gets no data through
+		if let Ok(c) = dtls_client(&pki, port, "media.test", Some(&stranger)).await {
+			let _ = c.write(b"no", None).await;
+			let mut buf = vec![0u8; 1500];
+			let read = tokio::time::timeout(Duration::from_millis(500), c.read(&mut buf, None)).await;
+			assert!(!matches!(read, Ok(Ok(n)) if &buf[..n] == b"M:no"), "{engine}: a client of another CA was forwarded");
+		}
+		let c = dtls_client(&pki, port, "media.test", Some(&alice)).await.unwrap_or_else(|e| panic!("{engine}: {e}"));
+		assert_eq!(dtls_roundtrip(&c, "ok").await, "M:ok");
+		let v = wait_for(&h, &format!("/rules/udp/127.0.0.1/{port}"), |v| v["stats"]["tls_failures"].as_u64() >= Some(2)).await;
+		assert_eq!(v["connections"], 1, "{engine}: {v}");
+	}
 }
 
 #[tokio::test]
@@ -151,17 +194,22 @@ async fn dtls_can_be_re_encrypted_towards_the_backend() {
 	});
 
 	let h = harness().await;
-	let port = free_udp_port();
-	let tls = json!({
-		"mode": "terminate",
-		"certificates": [{"cert_file": front.cert_file, "key_file": front.key_file}],
-		"upstream": {"tls": true, "server_name": "back.test", "ca_file": pki.ca_file},
-	});
-	let (status, v) = h.post(dtls_rule(port, backend, tls)).await;
-	assert_eq!(status, StatusCode::CREATED, "{v}");
+	for engine in ENGINES {
+		let port = free_udp_port();
+		let tls = on(
+			engine,
+			json!({
+				"mode": "terminate",
+				"certificates": [{"cert_file": front.cert_file, "key_file": front.key_file}],
+				"upstream": {"tls": true, "server_name": "back.test", "ca_file": pki.ca_file},
+			}),
+		);
+		let (status, v) = h.post(dtls_rule(port, backend, tls)).await;
+		assert_eq!(status, StatusCode::CREATED, "{engine}: {v}");
 
-	let c = dtls_client(&pki, port, "front.test", None).await.unwrap();
-	assert_eq!(dtls_roundtrip(&c, "x").await, "D:x");
+		let c = dtls_client(&pki, port, "front.test", None).await.unwrap_or_else(|e| panic!("{engine}: {e}"));
+		assert_eq!(dtls_roundtrip(&c, "x").await, "D:x");
+	}
 }
 
 /// A client offering only `schemes` (signature and hash pairs) for the server's signature.
@@ -196,13 +244,15 @@ async fn dtls_terminates_with_p256_p384_and_ed25519_keys() {
 		let pki = Pki::tiers_with_alg(&format!("dtls-{tag}"), 1, alg);
 		let cert = pki.server("front", &["media.test"]);
 		assert!(cert.key.is_compatible(alg), "{tag}");
-		let port = free_udp_port();
-		let tls = json!({"mode": "terminate", "certificates": [{"cert_file": cert.cert_file, "key_file": cert.key_file, "chain_file": pki.chain_file}]});
-		let (status, v) = h.post(dtls_rule(port, udp_backend("K:").await, tls)).await;
-		assert_eq!(status, StatusCode::CREATED, "{tag}: {v}");
-		let c = dtls_client(&pki, port, "media.test", None).await.unwrap_or_else(|e| panic!("{tag}: {e}"));
-		assert_eq!(dtls_roundtrip(&c, tag).await, format!("K:{tag}"));
-		c.close().await.unwrap();
+		for engine in ENGINES {
+			let port = free_udp_port();
+			let tls = on(engine, json!({"mode": "terminate", "certificates": [{"cert_file": cert.cert_file, "key_file": cert.key_file, "chain_file": pki.chain_file}]}));
+			let (status, v) = h.post(dtls_rule(port, udp_backend("K:").await, tls)).await;
+			assert_eq!(status, StatusCode::CREATED, "{tag} {engine}: {v}");
+			let c = dtls_client(&pki, port, "media.test", None).await.unwrap_or_else(|e| panic!("{tag} {engine}: {e}"));
+			assert_eq!(dtls_roundtrip(&c, tag).await, format!("K:{tag}"));
+			c.close().await.unwrap();
+		}
 	}
 }
 
@@ -215,21 +265,29 @@ async fn dtls_with_a_p384_key_signs_with_ecdsa_secp384r1_sha384() {
 	let pki = Pki::tiers_with_alg("dtls-p384-sig", 1, &rcgen::PKCS_ECDSA_P384_SHA384);
 	let cert = pki.server("front", &["media.test"]);
 	let h = harness().await;
-	let port = free_udp_port();
-	let tls = json!({"mode": "terminate", "certificates": [{"cert_file": cert.cert_file, "key_file": cert.key_file, "chain_file": pki.chain_file}]});
-	let (status, v) = h.post(dtls_rule(port, udp_backend("S:").await, tls)).await;
-	assert_eq!(status, StatusCode::CREATED, "{v}");
+	for engine in ENGINES {
+		let port = free_udp_port();
+		let tls = on(engine, json!({"mode": "terminate", "certificates": [{"cert_file": cert.cert_file, "key_file": cert.key_file, "chain_file": pki.chain_file}]}));
+		let (status, v) = h.post(dtls_rule(port, udp_backend("S:").await, tls)).await;
+		assert_eq!(status, StatusCode::CREATED, "{engine}: {v}");
 
-	let c = dtls_client_offering(&pki, port, vec![SignatureScheme::EcdsaWithP384AndSha384]).await.unwrap();
-	assert_eq!(dtls_roundtrip(&c, "a").await, "S:a");
-	c.close().await.unwrap();
+		let c = dtls_client_offering(&pki, port, vec![SignatureScheme::EcdsaWithP384AndSha384]).await.unwrap_or_else(|e| panic!("{engine}: {e}"));
+		assert_eq!(dtls_roundtrip(&c, "a").await, "S:a");
+		c.close().await.unwrap();
 
-	let e = dtls_client_offering(&pki, port, vec![SignatureScheme::EcdsaWithP256AndSha256]).await.err().expect("a client without ecdsa_secp384r1_sha384");
-	assert!(e.contains("no SignatureScheme satisfy"), "{e}");
+		let e = dtls_client_offering(&pki, port, vec![SignatureScheme::EcdsaWithP256AndSha256])
+			.await
+			.err()
+			.unwrap_or_else(|| panic!("{engine}: a client without ecdsa_secp384r1_sha384"));
+		// webrtc signs anyway and the client refuses it; dtls13 finds no scheme for its key and ends the handshake
+		if engine == "webrtc" {
+			assert!(e.contains("no SignatureScheme satisfy"), "{e}");
+		}
 
-	let other = Pki::with_alg("dtls-p384-other", &rcgen::PKCS_ECDSA_P384_SHA384);
-	let e = dtls_client(&other, port, "media.test", None).await.err().expect("a client that does not trust the CA");
-	assert!(!e.contains("no SignatureScheme"), "the chain, not the signature: {e}");
+		let other = Pki::with_alg("dtls-p384-other", &rcgen::PKCS_ECDSA_P384_SHA384);
+		let e = dtls_client(&other, port, "media.test", None).await.err().unwrap_or_else(|| panic!("{engine}: a client that does not trust the CA"));
+		assert!(!e.contains("no SignatureScheme"), "the chain, not the signature: {e}");
+	}
 }
 
 #[tokio::test]
@@ -243,9 +301,11 @@ async fn dtls_needs_a_pkcs8_key() {
 	std::fs::write(&sec1_file, pem.replace("PRIVATE KEY", "EC PRIVATE KEY")).unwrap();
 
 	let h = harness().await;
-	let tls = json!({"mode": "terminate", "certificates": [{"cert_file": cert.cert_file, "key_file": sec1_file}]});
-	let (status, v) = h.post(dtls_rule(free_udp_port(), udp_backend("").await, tls)).await;
-	assert_eq!((status, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("tls_config")), "{v}");
+	for engine in ENGINES {
+		let tls = on(engine, json!({"mode": "terminate", "certificates": [{"cert_file": cert.cert_file, "key_file": sec1_file}]}));
+		let (status, v) = h.post(dtls_rule(free_udp_port(), udp_backend("").await, tls)).await;
+		assert_eq!((status, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("tls_config")), "{engine}: {v}");
+	}
 }
 
 /// #433: the dtls crate cannot sign with an RSA key, so a DTLS rule with one is
@@ -263,10 +323,12 @@ async fn an_rsa_key_is_refused_for_dtls_but_serves_tls_over_tcp() {
 	let tls = json!({"mode": "terminate", "certificates": [{"cert_file": cert_file, "key_file": key_file}]});
 
 	let h = harness().await;
-	let (status, v) = h.post(dtls_rule(free_udp_port(), udp_backend("").await, tls.clone())).await;
-	assert_eq!((status, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("tls_config")), "{v}");
-	let e = v["error"].as_str().unwrap();
-	assert!(e.contains("cannot use an RSA key") && e.contains("ECDSA P-256, ECDSA P-384 or Ed25519"), "{e}");
+	for engine in ENGINES {
+		let (status, v) = h.post(dtls_rule(free_udp_port(), udp_backend("").await, on(engine, tls.clone()))).await;
+		assert_eq!((status, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("tls_config")), "{engine}: {v}");
+		let e = v["error"].as_str().unwrap();
+		assert!(e.contains("cannot use an RSA key") && e.contains("ECDSA P-256, ECDSA P-384 or Ed25519"), "{e}");
+	}
 
 	let port = free_port();
 	let mut r = rule("tcp", port, tcp_backend("T:").await);
@@ -314,7 +376,8 @@ async fn first_client_hello(pki: &Pki) -> Vec<u8> {
 }
 
 // #354: only a ClientHello starts a session, and a source that never answers the HelloVerifyRequest (a spoofed one)
-// is given up after 5 s instead of the handshake timeout
+// is given up after 5 s instead of the handshake timeout. The webrtc engine only: dtls13 makes no session before the
+// cookie comes back (`dtls13_keeps_nothing_before_the_cookie`)
 #[tokio::test]
 async fn dtls_sessions_start_with_a_client_hello_and_need_a_second() {
 	let pki = Pki::new("dtls-hello");
@@ -384,16 +447,380 @@ async fn a_closing_dtls_backend_ends_the_session() {
 		}
 	});
 	let h = harness().await;
+	for engine in ENGINES {
+		let port = free_udp_port();
+		let tls = on(
+			engine,
+			json!({
+				"mode": "terminate",
+				"certificates": [{"cert_file": front.cert_file, "key_file": front.key_file}],
+				"upstream": {"tls": true, "server_name": "back.test", "ca_file": pki.ca_file},
+			}),
+		);
+		let (status, v) = h.post(dtls_rule(port, backend, tls)).await;
+		assert_eq!(status, StatusCode::CREATED, "{engine}: {v}");
+		let c = dtls_client(&pki, port, "front.test", None).await.unwrap_or_else(|e| panic!("{engine}: {e}"));
+		assert_eq!(dtls_roundtrip(&c, "x").await, "D:x");
+		// udp_idle is 30 s: only the backend's close ends it this soon
+		wait_for(&h, &format!("/rules/udp/127.0.0.1/{port}"), |v| v["connections"] == 0 && v["stats"]["total_connections"] == 1).await;
+	}
+}
+
+// ---------------------------------------------------------------- dtls13 (#442)
+
+/// Which DTLS version a dimpl client offers.
+#[derive(Clone, Copy, Debug)]
+enum Offer {
+	Dtls12,
+	Dtls13,
+	/// A ClientHello for both (dimpl's auto mode): the server picks.
+	Both,
+}
+
+/// A dimpl client over a UDP socket (dimpl is sans-I/O): the DTLS 1.3 client the tests have.
+/// It does not check the server's chain itself; `peer_cert` is the leaf the server sent.
+struct Dimpl {
+	dtls: dimpl::Dtls,
+	sock: UdpSocket,
+	timer: std::time::Instant,
+	peer_cert: Option<Vec<u8>>,
+	connected: bool,
+	closed: bool,
+	received: std::collections::VecDeque<Vec<u8>>,
+}
+
+impl Dimpl {
+	/// A client of the server on `port` from a new socket.
+	async fn connect(port: u16, offer: Offer) -> Result<Dimpl, String> {
+		let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+		sock.connect(("127.0.0.1", port)).await.unwrap();
+		Self::connect_on(sock, offer).await
+	}
+
+	/// A client on `sock` (a new association from an address that may have one already).
+	async fn connect_on(sock: UdpSocket, offer: Offer) -> Result<Dimpl, String> {
+		let mut c = Self::start(sock, offer);
+		c.pump(Duration::from_secs(5), |c| c.connected).await?;
+		Ok(c)
+	}
+
+	fn start(sock: UdpSocket, offer: Offer) -> Dimpl {
+		// dimpl needs a certificate of its own, sent only when the server asks for one
+		let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+		let cert = rcgen::CertificateParams::new(vec!["client.test".to_string()]).unwrap().self_signed(&key).unwrap();
+		let cert = dimpl::DtlsCertificate { certificate: cert.der().to_vec(), private_key: key.serialize_der() };
+		let config = Arc::new(dimpl::Config::default());
+		let now = std::time::Instant::now();
+		let mut dtls = match offer {
+			Offer::Dtls12 => dimpl::Dtls::new_12(config, cert, now),
+			Offer::Dtls13 => dimpl::Dtls::new_13(config, cert, now),
+			Offer::Both => dimpl::Dtls::new_auto(config, cert, now),
+		};
+		dtls.set_active(true);
+		// the first ClientHello comes out on the first timer
+		dtls.handle_timeout(now).unwrap();
+		Dimpl { dtls, sock, timer: now, peer_cert: None, connected: false, closed: false, received: Default::default() }
+	}
+
+	/// Sends what dimpl has to send and takes in its events.
+	async fn flush(&mut self) -> Result<(), String> {
+		let mut buf = vec![0u8; 4096];
+		let mut out = vec![];
+		loop {
+			match self.dtls.poll_output(&mut buf) {
+				dimpl::Output::Packet(p) => out.push(p.to_vec()),
+				dimpl::Output::BufferTooSmall { needed } => buf.resize(needed, 0),
+				dimpl::Output::Timeout(t) => {
+					self.timer = t;
+					break;
+				}
+				dimpl::Output::Connected => self.connected = true,
+				dimpl::Output::PeerCert(c) => self.peer_cert = Some(c.to_vec()),
+				dimpl::Output::ApplicationData(d) => self.received.push_back(d.to_vec()),
+				dimpl::Output::CloseNotify => self.closed = true,
+				_ => {}
+			}
+		}
+		for p in out {
+			self.sock.send(&p).await.map_err(|e| e.to_string())?;
+		}
+		Ok(())
+	}
+
+	/// Runs the client until `done` (or an error, or `limit`).
+	async fn pump(&mut self, limit: Duration, done: impl Fn(&Dimpl) -> bool) -> Result<(), String> {
+		let end = tokio::time::Instant::now() + limit;
+		let mut buf = vec![0u8; 65536];
+		loop {
+			self.flush().await?;
+			if done(self) {
+				return Ok(());
+			}
+			let timer = tokio::time::Instant::from_std(self.timer).min(end);
+			tokio::select! {
+				r = self.sock.recv(&mut buf) => {
+					let n = r.map_err(|e| e.to_string())?;
+					self.dtls.handle_packet(&buf[..n]).map_err(|e| format!("{e:?}"))?;
+				}
+				_ = tokio::time::sleep_until(timer) => {
+					if tokio::time::Instant::now() >= end {
+						return Err(format!("timeout (connected: {})", self.connected));
+					}
+					self.dtls.handle_timeout(std::time::Instant::now()).map_err(|e| format!("{e:?}"))?;
+				}
+			}
+		}
+	}
+
+	async fn roundtrip(&mut self, msg: &str) -> String {
+		self.dtls.send_application_data(msg.as_bytes()).unwrap();
+		self.pump(Duration::from_secs(3), |c| !c.received.is_empty()).await.unwrap();
+		String::from_utf8(self.received.pop_front().unwrap()).unwrap()
+	}
+
+	/// Sends close_notify.
+	async fn close(&mut self) {
+		self.dtls.close().unwrap();
+		self.flush().await.unwrap();
+	}
+
+	fn version(&self) -> &'static str {
+		match self.dtls.protocol_version() {
+			Some(dimpl::ProtocolVersion::DTLS1_3) => "1.3",
+			Some(dimpl::ProtocolVersion::DTLS1_2) => "1.2",
+			_ => "?",
+		}
+	}
+
+	fn local(&self) -> SocketAddr {
+		self.sock.local_addr().unwrap()
+	}
+}
+
+/// The `conn.open` line of the session of `client` (the dtls13 engine adds its version and group).
+async fn opened(client: SocketAddr) -> Value {
+	let client = client.to_string();
+	logs::wait_for("conn.open", |v| v["event"] == "conn.open" && v["client"] == client.as_str()).await
+}
+
+/// #442: `tls.dtls_engine` is a switch of udp `terminate` rules, in the rule's view only when set,
+/// and `features.dtls_engines` lists the values; a PATCH turns a running rule over to the other engine
+#[tokio::test]
+async fn dtls_engine_is_a_switch_of_udp_terminate_rules() {
+	let pki = Pki::new("dtls-engine");
+	let cert = pki.server("front", &["media.test"]);
+	let h = harness().await;
+	let (_, caps) = h.get("/capabilities").await;
+	assert_eq!(caps["features"]["dtls_engines"], json!(["webrtc", "dtls13"]), "{caps}");
+
+	// where it does not apply
+	let tcp = {
+		let mut r = rule("tcp", free_port(), tcp_backend("").await);
+		r["tls"] = terminate("dtls13", &cert);
+		r
+	};
+	let (status, v) = h.post(tcp).await;
+	assert_eq!((status, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("tls_config")), "{v}");
+	assert!(v["error"].as_str().unwrap().contains("dtls_engine"), "{v}");
+	let sni = dtls_rule(free_udp_port(), udp_backend("").await, json!({"mode": "sni", "dtls_engine": "dtls13"}));
+	let (status, v) = h.post(sni).await;
+	assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+	let unknown = dtls_rule(free_udp_port(), udp_backend("").await, on("openssl", terminate("webrtc", &cert)));
+	let (status, v) = h.post(unknown).await;
+	assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+
+	// in the view only when set: rules without it look as before
 	let port = free_udp_port();
-	let tls = json!({
-		"mode": "terminate",
-		"certificates": [{"cert_file": front.cert_file, "key_file": front.key_file}],
-		"upstream": {"tls": true, "server_name": "back.test", "ca_file": pki.ca_file},
-	});
-	let (status, v) = h.post(dtls_rule(port, backend, tls)).await;
+	let path = format!("udp/127.0.0.1/{port}");
+	let backend = udp_backend("E:").await;
+	// a PATCH gives the targets again
+	let patch = |tls: Value| json!({"remote_addr": "127.0.0.1", "remote_port": backend.port(), "tls": tls});
+	let (status, v) = h.post(dtls_rule(port, backend, terminate("webrtc", &cert))).await;
 	assert_eq!(status, StatusCode::CREATED, "{v}");
-	let c = dtls_client(&pki, port, "front.test", None).await.unwrap();
-	assert_eq!(dtls_roundtrip(&c, "x").await, "D:x");
-	// udp_idle is 30 s: only the backend's close ends it this soon
-	wait_for(&h, &format!("/rules/udp/127.0.0.1/{port}"), |v| v["connections"] == 0 && v["stats"]["total_connections"] == 1).await;
+	assert!(v["tls"].get("dtls_engine").is_none(), "{v}");
+	// webrtc speaks DTLS 1.2 only: a DTLS 1.3-only client does not get through
+	assert!(Dimpl::connect(port, Offer::Dtls13).await.is_err());
+
+	// turned over to dtls13 while running
+	let (status, v) = h.patch(&path, patch(terminate("dtls13", &cert))).await;
+	assert_eq!(status, StatusCode::OK, "{v}");
+	let (_, v) = h.get(&format!("/rules/{path}")).await;
+	assert_eq!(v["tls"]["dtls_engine"], "dtls13", "{v}");
+	let mut c = Dimpl::connect(port, Offer::Dtls13).await.unwrap();
+	assert_eq!(c.roundtrip("13").await, "E:13");
+	assert_eq!(c.peer_cert.as_deref(), Some(cert.der().as_ref()), "the rule's certificate");
+
+	// and back, with `webrtc` (the default) written out
+	let mut t = terminate("webrtc", &cert);
+	t["dtls_engine"] = json!("webrtc");
+	let (status, v) = h.patch(&path, patch(t)).await;
+	assert_eq!(status, StatusCode::OK, "{v}");
+	assert_eq!(v["tls"]["dtls_engine"], "webrtc", "{v}");
+	let w = dtls_client(&pki, port, "media.test", None).await.unwrap();
+	assert_eq!(dtls_roundtrip(&w, "12").await, "E:12");
+	assert!(Dimpl::connect(port, Offer::Dtls13).await.is_err());
+}
+
+/// #442: dtls13 speaks DTLS 1.3 and 1.2 and picks 1.3 when a client offers both; the session's
+/// `conn.open` says which (and the key exchange group)
+#[tokio::test]
+async fn dtls13_negotiates_dtls_1_3_and_1_2() {
+	logs::capture();
+	let pki = Pki::new("dtls13-versions");
+	let cert = pki.server("front", &["media.test"]);
+	let h = harness().await;
+	let port = free_udp_port();
+	let (status, v) = h.post(dtls_rule(port, udp_backend("V:").await, terminate("dtls13", &cert))).await;
+	assert_eq!(status, StatusCode::CREATED, "{v}");
+
+	for (offer, version) in [(Offer::Dtls13, "1.3"), (Offer::Both, "1.3"), (Offer::Dtls12, "1.2")] {
+		let mut c = Dimpl::connect(port, offer).await.unwrap_or_else(|e| panic!("{offer:?}: {e}"));
+		assert_eq!(c.version(), version, "{offer:?}");
+		assert_eq!(c.roundtrip("v").await, "V:v");
+		let line = opened(c.local()).await;
+		assert_eq!((line["dtls_engine"].as_str(), line["dtls_version"].as_str()), (Some("dtls13"), Some(version)), "{line}");
+		// dimpl has no X25519MLKEM768: the server takes a classical group the client offers
+		let group = line["dtls_group"].as_str().unwrap_or_default().to_ascii_lowercase();
+		assert!(["x25519", "secp256r1", "secp384r1"].contains(&group.as_str()), "{line}");
+	}
+	// webrtc-rs: DTLS 1.2
+	let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+	let local = sock.local_addr().unwrap();
+	sock.connect(("127.0.0.1", port)).await.unwrap();
+	let conn: Arc<dyn Conn + Send + Sync> = Arc::new(sock);
+	let config = Config { roots_cas: pki.roots(), server_name: "media.test".into(), extended_master_secret: ExtendedMasterSecretType::Require, ..Default::default() };
+	let w = tokio::time::timeout(Duration::from_secs(5), DTLSConn::new(conn, config, true, None)).await.unwrap().unwrap();
+	assert_eq!(dtls_roundtrip(&w, "w").await, "V:w");
+	assert_eq!(opened(local).await["dtls_version"], "1.2");
+}
+
+/// The first ClientHello of a dimpl client offering `offer`, caught on a socket that never answers.
+async fn dimpl_first_hello(offer: Offer) -> Vec<u8> {
+	let catcher = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+	let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+	sock.connect(catcher.local_addr().unwrap()).await.unwrap();
+	let mut c = Dimpl::start(sock, offer);
+	c.flush().await.unwrap();
+	let mut buf = vec![0u8; 4096];
+	let n = tokio::time::timeout(Duration::from_secs(3), catcher.recv(&mut buf)).await.unwrap().unwrap();
+	buf.truncate(n);
+	buf
+}
+
+/// #383: with dtls13 a ClientHello without a cookie is answered (a HelloRetryRequest for DTLS 1.3, a
+/// HelloVerifyRequest for 1.2) and nothing is kept for it: no session, no place of the rule's caps.
+/// A flood of them from many sources (spoofed: none answers) leaves the one place of
+/// `limits.max_connections` free for a real client, at once; the webrtc engine's session per hello
+/// holds it until it is given up
+#[tokio::test]
+async fn dtls13_keeps_nothing_before_the_cookie() {
+	let pki = Pki::new("dtls13-cookie");
+	let cert = pki.server("front", &["media.test"]);
+	let h = harness().await;
+	let port = free_udp_port();
+	let mut body = dtls_rule(port, udp_backend("C:").await, terminate("dtls13", &cert));
+	body["limits"] = json!({"max_connections": 1});
+	let (status, v) = h.post(body).await;
+	assert_eq!(status, StatusCode::CREATED, "{v}");
+	let path = format!("/rules/udp/127.0.0.1/{port}");
+
+	let hellos = [(first_client_hello(&pki).await, 3u8), (dimpl_first_hello(Offer::Dtls13).await, 2u8)];
+	let mut buf = vec![0u8; 4096];
+	for (hello, reply) in &hellos {
+		for _ in 0..100 {
+			let s = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+			s.connect(("127.0.0.1", port)).await.unwrap();
+			s.send(hello).await.unwrap();
+			let n = tokio::time::timeout(Duration::from_secs(2), s.recv(&mut buf)).await.unwrap().unwrap();
+			// a handshake record of epoch 0: a HelloVerifyRequest (3) or the ServerHello of a HelloRetryRequest (2)
+			assert!(n > 25 && buf[0] == 22 && buf[3..5] == [0, 0] && buf[13] == *reply, "{:?}", &buf[..n.min(26)]);
+			// three times the ClientHello at most (RFC 9147 §5.1)
+			assert!(n <= 3 * hello.len(), "{n} for a ClientHello of {}", hello.len());
+		}
+	}
+	let (_, v) = h.get(&path).await;
+	assert_eq!((v["connections"].as_u64(), v["stats"]["total_connections"].as_u64()), (Some(0), Some(0)), "{v}");
+	assert_eq!((v["stats"]["limited"].as_u64(), v["stats"]["dropped"].as_u64()), (Some(0), Some(0)), "{v}");
+	// the place is free: real clients of both versions get through at once, one after the other
+	let mut c = Dimpl::connect(port, Offer::Dtls13).await.unwrap();
+	assert_eq!(c.roundtrip("a").await, "C:a");
+	c.close().await;
+	wait_for(&h, &path, |v| v["connections"] == 0).await;
+	let w = dtls_client(&pki, port, "media.test", None).await.unwrap();
+	assert_eq!(dtls_roundtrip(&w, "b").await, "C:b");
+	let (_, v) = h.get(&path).await;
+	assert_eq!((v["stats"]["total_connections"].as_u64(), v["stats"]["limited"].as_u64()), (Some(2), Some(0)), "{v}");
+	// an application record from an address without a session: dropped, nothing answers
+	let stray = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+	stray.connect(("127.0.0.1", port)).await.unwrap();
+	stray.send(&[23, 0xfe, 0xfd, 0, 1, 0, 0, 0, 0, 0, 1, 0, 2, 9, 9]).await.unwrap();
+	assert!(tokio::time::timeout(Duration::from_millis(300), stray.recv(&mut buf)).await.is_err());
+	wait_for(&h, &path, |v| v["stats"]["dropped"] == 1).await;
+}
+
+/// #442, RFC 9147 §5.11: a ClientHello of a new association from the address of a dtls13 session
+/// replaces the session only once it has proved the address (a cookie); a hello without one (which
+/// anyone who knows the address could send) leaves the session as it is
+#[tokio::test]
+async fn dtls13_a_new_association_replaces_the_session_only_with_a_cookie() {
+	let pki = Pki::new("dtls13-assoc");
+	let cert = pki.server("front", &["media.test"]);
+	let h = harness().await;
+	let port = free_udp_port();
+	let (status, v) = h.post(dtls_rule(port, udp_backend("N:").await, terminate("dtls13", &cert))).await;
+	assert_eq!(status, StatusCode::CREATED, "{v}");
+	let path = format!("/rules/udp/127.0.0.1/{port}");
+
+	let mut first = Dimpl::connect(port, Offer::Dtls13).await.unwrap();
+	assert_eq!(first.roundtrip("1").await, "N:1");
+	// another client's first ClientHello, sent from the session's address: a HelloRetryRequest, the session stays
+	let hello = dimpl_first_hello(Offer::Dtls13).await;
+	first.sock.send(&hello).await.unwrap();
+	let mut buf = vec![0u8; 4096];
+	let n = tokio::time::timeout(Duration::from_secs(2), first.sock.recv(&mut buf)).await.unwrap().unwrap();
+	assert!(n > 25 && buf[13] == 2, "a HelloRetryRequest: {:?}", &buf[..n.min(26)]);
+	assert_eq!(first.roundtrip("2").await, "N:2");
+	assert_eq!(h.get(&path).await.1["stats"]["total_connections"], 1);
+
+	// a client that restarted on the same socket goes through the cookie and takes the address over
+	let mut second = Dimpl::connect_on(first.sock, Offer::Dtls13).await.unwrap();
+	assert_eq!(second.roundtrip("3").await, "N:3");
+	let v = wait_for(&h, &path, |v| v["stats"]["total_connections"] == 2 && v["connections"] == 1).await;
+	assert_eq!(v["stats"]["tls_failures"], 0, "{v}");
+}
+
+/// #442: a dtls13 session ends after `udp_idle_secs` without data either way (as the webrtc
+/// engine's), and many clients at once each get their own session
+#[tokio::test]
+async fn dtls13_sessions_end_when_idle_and_many_clients_are_served() {
+	logs::capture();
+	let pki = Pki::new("dtls13-idle");
+	let cert = pki.server("front", &["media.test"]);
+	let h = harness().await;
+	let port = free_udp_port();
+	let mut body = dtls_rule(port, udp_backend("I:").await, terminate("dtls13", &cert));
+	body["udp_idle_secs"] = json!(1);
+	let (status, v) = h.post(body).await;
+	assert_eq!(status, StatusCode::CREATED, "{v}");
+	let path = format!("/rules/udp/127.0.0.1/{port}");
+
+	let mut c = Dimpl::connect(port, Offer::Dtls13).await.unwrap();
+	assert_eq!(c.roundtrip("x").await, "I:x");
+	let local = c.local().to_string();
+	let line = logs::wait_for("conn.close", |v| v["event"] == "conn.close" && v["client"] == local.as_str()).await;
+	assert_eq!((line["reason"].as_str(), line["dtls_engine"].as_str()), (Some("idle"), Some("dtls13")), "{line}");
+	// the client was told: close_notify
+	c.pump(Duration::from_secs(2), |c| c.closed).await.unwrap();
+	wait_for(&h, &path, |v| v["connections"] == 0).await;
+
+	let clients = (0..40).map(|i| async move {
+		let mut c = Dimpl::connect(port, if i % 2 == 0 { Offer::Dtls13 } else { Offer::Dtls12 }).await.unwrap_or_else(|e| panic!("client {i}: {e}"));
+		let msg = format!("m{i}");
+		assert_eq!(c.roundtrip(&msg).await, format!("I:{msg}"));
+		c
+	});
+	let clients = futures_util::future::join_all(clients).await;
+	let v = wait_for(&h, &path, |v| v["connections"] == 40).await;
+	assert_eq!(v["stats"]["total_connections"], 41, "{v}");
+	drop(clients);
 }

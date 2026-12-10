@@ -220,6 +220,7 @@ UDP のルールを `0.0.0.0` / `::` で待ち受けると、rproxy は受けた
 | `client_auth` | クライアント証明書の検証（mTLS）。`mode` は `none`（既定）/ `optional`（送られてきたら検証する）/ `required` / `optional_no_verify`（#238。下の「証明書を確かめない `optional_no_verify`」）。`optional` と `required` では `ca_file` が必須。`ca_file` はルート CA（信頼の起点）。`chain_file` はクライアント証明書の中間 CA で、中間 CA を送ってこないクライアントのために、検証の途中経路を補う（信頼の起点にはしない）。TLS と DTLS で同じ規則で検証する |
 | `alpn` | `terminate` でクライアントに提示する ALPN（tcp のみ） |
 | `upstream` | `terminate` の転送先側。`tls: true` で再暗号化する（tcp は TLS、udp は DTLS）。`server_name`（既定は転送先のホスト名）、`ca_file`（既定は Mozilla のルート証明書）、`insecure_skip_verify`（検証しない。テスト用）、`cert_file` / `chain_file` / `key_file`（転送先へのクライアント証明書と、その中間 CA）、`key_exchange`（v0.4.25、#439。転送先へ出す鍵交換：`post_quantum`（X25519MLKEM768 を先に）か `classic`（X25519・P-256・P-384 だけ。大きな ClientHello を扱えない古い転送先・ロードバランサ・TLS を検査する機器のため）。省略は `global.tls_client.key_exchange`。DTLS には効かない。下の「鍵交換」） |
+| `dtls_engine` | udp の `terminate`（DTLS の終端）の実装（v0.4.26、#442、`features.dtls_engines`）：`webrtc`（既定。webrtc-rs の `dtls` クレート、DTLS 1.2）か `dtls13`（DTLS 1.3 と 1.2、X25519MLKEM768、状態を持たない cookie）。省略すると `webrtc`（v0.4.25 までと同じ）。tcp のルール・`sni`・`passthrough` には書けない（`tls_config`）。下の「DTLS の実装（`dtls_engine`）」 |
 
 ### 証明書のチェーンの順（v0.4.24）
 
@@ -243,7 +244,22 @@ UDP のルールを `0.0.0.0` / `::` で待ち受けると、rproxy は受けた
 
 `tls.client_auth.mode: optional_no_verify` は、クライアント証明書を求めるが、送られなくても、検証に通らなくても接続を受ける（Gateway API の `AllowInsecureFallback`）。`tcp` の `terminate`（`http` のルールと HTTP/3 を含む）と `udp` の DTLS の終端で使える。`GET /capabilities` の `features.client_auth_modes` に `optional_no_verify` があれば使える。
 
-`udp` の DTLS の終端は、ClientHello を断片に分けずに 1 つのレコードで送るクライアントを受ける（v0.4.11 から）。断片に分かれた ClientHello と、拡張の欄が途中で切れた ClientHello は捨てる（`debug` の `udp.drop`）。rproxy が使う DTLS のライブラリ（`dtls` 0.17.2）は、拡張が途中で切れた ClientHello を読むとそのセッションの処理が panic で止まるため（#287）。DTLS 1.2 の ClientHello はふつう 1 つのデータグラムに収まる。名前で振り分ける `sni` は rproxy の自前の読み取りなので、断片に分かれていても扱える。v0.4.20 から、新しい送信元の最初のデータグラムが ClientHello でなければセッションを作らず、5 秒のうちに HelloVerifyRequest の cookie を持つ ClientHello が戻らなければ終える（「UDP の送信元の偽装への備え」、#354）。
+`udp` の DTLS の終端は、ClientHello を断片に分けずに 1 つのレコードで送るクライアントを受ける（v0.4.11 から）。断片に分かれた ClientHello と、拡張の欄が途中で切れた ClientHello は捨てる（`debug` の `udp.drop`）。rproxy が使う DTLS のライブラリ（`dtls` 0.17.2）は、拡張が途中で切れた ClientHello を読むとそのセッションの処理が panic で止まるため（#287）。DTLS 1.2 の ClientHello はふつう 1 つのデータグラムに収まる。名前で振り分ける `sni` は rproxy の自前の読み取りなので、断片に分かれていても扱える。v0.4.20 から、新しい送信元の最初のデータグラムが ClientHello でなければセッションを作らず、5 秒のうちに HelloVerifyRequest の cookie を持つ ClientHello が戻らなければ終える（「UDP の送信元の偽装への備え」、#354）。ここまでは既定の `dtls_engine: webrtc` の話で、`dtls13` は次のとおり。
+
+### DTLS の実装（`dtls_engine`）
+
+`tls.dtls_engine: dtls13`（v0.4.26、#442、オプトイン）で、DTLS の終端を [dtls13](https://github.com/max3584/dtls13)（DTLS 1.3（RFC 9147）と 1.2（RFC 6347）の sans-I/O の実装。MIT）に替える。省略・`webrtc` は今までどおり webrtc-rs の `dtls` クレート（DTLS 1.2）。CI で十分に確かめてから既定にする予定で、それまでは既定を変えない。`GET /capabilities` の `features.dtls_engines` に `dtls13` があれば使える。稼働中の `PATCH` で替えられ、新しいセッションから効く（動いているセッションは終わるまで前の実装のまま）。
+
+`dtls13` で変わること：
+
+- **DTLS 1.3 と 1.2**：クライアントが両方を出せば 1.3。鍵交換はハイブリッドの X25519MLKEM768（耐量子）を先に、X25519・P-256・P-384 も（クライアントが X25519MLKEM768 を出さなければ古典的な鍵交換）。暗号スイートは AES-128-GCM・AES-256-GCM・ChaCha20-Poly1305。これらの細かい設定は出さず、dtls13 の既定に従う
+- **状態を持たない cookie（#383）**：cookie のない ClientHello には、クライアントのアドレスとポートに結びつけた cookie の HelloRetryRequest（DTLS 1.3）か HelloVerifyRequest（DTLS 1.2）で答え、何も覚えない（セッション・ルールの上限の枠・ファイルの数を使わない。答えは ClientHello の 3 倍まで）。正しい cookie を持つ ClientHello が戻って初めてセッションを作り、ほかのセッションと同じ上限・`limits`・ファイルの数の枠（確立していないセッションとして上限で終える対象）を通す。cookie はいつも求める。偽った送信元はセッションを作れないので、`webrtc` の 5 秒の待ちと「名前を読む」枠は使わない
+- **同じアドレスからの新しいハンドシェイク**：セッションのあるアドレス（とポート）からの別の ClientHello（クライアントの再起動など）は cookie を求め、アドレスを証明してから前のセッションと入れ替える（RFC 9147 §5.11。cookie のない ClientHello では前のセッションを消さない）
+- **断片に分かれた ClientHello** も受ける（X25519MLKEM768 の鍵を持つ ClientHello は 1 つのデータグラムに収まらないことがある）。断片を待つ間の記憶はポートごとに 2 MiB まで（範囲のルールはポートで分け合い、1 ポート 128 KiB 以上）
+- **鍵**：今までと同じ（PKCS#8 の ECDSA P-256・P-384・Ed25519。RSA・P-521 は `tls_config`）。SNI で証明書を選び（`tcp` と同じ。一致しなければすべてから、クライアントに合うもの）、`client_auth` は `webrtc` と同じ検証（`ca_file`・`chain_file`）をハンドシェイクの中と後で行う
+- **時間**：ハンドシェイクは 10 秒まで。ハンドシェイクの後は `udp_idle_secs`（データが両方向とも流れない時間）で終え、クライアントに close_notify を送る（`webrtc` と同じ）。転送先からのデータグラムは 16 KiB（DTLS の 1 レコード）まで、それより大きいものは捨てる（`stats.dropped`）
+- **ログ**：`conn.open` に `dtls_engine: "dtls13"`・`dtls_version`（`1.3` / `1.2`）・`dtls_group`（鍵交換。`X25519_MLKEM768` など）、`conn.close`・`tls.error` に `dtls_engine`。cookie を求める答えはログに出さない（`debug` の `udp.drop` は捨てたものだけ）
+- 転送先への DTLS（`upstream.tls`）は今までどおり webrtc-rs の `dtls`（DTLS 1.2）
 
 ```json
 "client_auth": {"mode": "optional_no_verify", "ca_file": "/etc/rproxy/clients-root.pem"}
@@ -894,7 +910,7 @@ UDP の送信元は偽れるので、1 つのデータグラムで作れるも�
   - TCP・`http` の接続も同じ枠を使う（v0.4.20、#373）：受け付けた接続は、すぐに 2 つ（受けたソケットと転送先へのソケット）を取る。`http` のルールの接続はそのうち 1 つを返して 1 つを持ち、転送先への接続（`forward_auth`・`mirror`・エラーページも）は開くたびに 1 つを取って、そのソケットが閉じるまで持つ（使い回す接続・Upgrade した接続も）。平文の TCP の中継が splice で使うパイプも 1 本につき 2 つ取り、取れなければその向きはユーザー空間のコピーで運ぶ。HTTP/3 は QUIC の接続ごとには取らない（ルールの 1 つの UDP のソケットを共有する）。ヘルスチェックの接続も取らない（転送先ごとに 1 つで、枠が埋まっても転送先を down にしないため）。
   - 取れなければ、受け付けた接続は何も送らずにすぐ閉じる（`allow_from` などより前。ログの `client` は接続元のアドレス）。`http` の転送先への接続が取れなければ、そのリクエストは 503（ほかの転送先も試さない）で、クライアントの接続はそのまま。この 503 は転送先のせいではないので、`outlier_detection` と `circuit_breaker` には数えない。どちらも `stats.limited`・`/metrics` の `rproxy_rule_limited_total{reason="fd_budget"}` に数え、`conn.limited`（`reason: fd_budget`、`transport` は `tcp` / `udp` / `http`）を送信元ごとに間引いて出す。制御 API の接続はこの枠に入らない（埋まっても答える）。
   - 枠の数は上のとおり（ユニットの `LimitNOFILE=65536` では 32256）なので、TCP の中継なら同時に約 16000 本。ただし splice（平文の TCP の大きな転送）をしている中継は、向きごとのパイプでさらに 2 本（4 つ）まで持つので、大きな転送が多いと少なくなる。足りなければ `LimitNOFILE` を上げる。
-- **DTLS の終端**：新しい送信元の最初のデータグラムが ClientHello（epoch 0 のハンドシェイクのレコード）でなければ、セッションを作らずに捨てる。ハンドシェイクの間は、1 つのポートで「名前を読む」セッションと同じ枠（1 ポート 4096、1 つのプレフィックス（IPv4 /24・IPv6 /48）は 64 まで。超えたらそのプレフィックスのいちばん古いものをあきらめる）を使い、ハンドシェイクが終わるまでは確立していないセッションとして上限で終える対象になる。5 秒のうちに、DTLS のライブラリが送った HelloVerifyRequest の cookie を持つ ClientHello が戻ってこなければ終える（偽った送信元には cookie が届かない）。DTLS の設定はルールの TLS と一緒に 1 回だけ組み立てる。HelloVerifyRequest を rproxy が状態を持たずに答える（cookie を確かめてから DTLS の接続を作る）のは、使っている `dtls` クレート（0.17）ではできない（ライブラリが自分の cookie とハンドシェイクの番号を決めるため。#383）。ライブラリはセッションごとに証明書の鍵を複製する。
+- **DTLS の終端**：新しい送信元の最初のデータグラムが ClientHello（epoch 0 のハンドシェイクのレコード）でなければ、セッションを作らずに捨てる。ハンドシェイクの間は、1 つのポートで「名前を読む」セッションと同じ枠（1 ポート 4096、1 つのプレフィックス（IPv4 /24・IPv6 /48）は 64 まで。超えたらそのプレフィックスのいちばん古いものをあきらめる）を使い、ハンドシェイクが終わるまでは確立していないセッションとして上限で終える対象になる。5 秒のうちに、DTLS のライブラリが送った HelloVerifyRequest の cookie を持つ ClientHello が戻ってこなければ終える（偽った送信元には cookie が届かない）。DTLS の設定はルールの TLS と一緒に 1 回だけ組み立てる。HelloVerifyRequest を rproxy が状態を持たずに答える（cookie を確かめてから DTLS の接続を作る）のは、使っている `dtls` クレート（0.17）ではできない（ライブラリが自分の cookie とハンドシェイクの番号を決めるため。#383）。ライブラリはセッションごとに証明書の鍵を複製する。`tls.dtls_engine: dtls13`（v0.4.26）では状態を持たずに答え、cookie が戻るまでセッションを作らない（上の「DTLS の実装（`dtls_engine`）」）。
 - **DTLS の転送先が閉じたとき**：転送先への DTLS が閉じる・失敗すると、そのセッションを終える（`reason: backend closed`。前は読み出しの誤りを繰り返して CPU を使い続けた）。
 - **QUIC の名前読み**：1 つのセッションで見る Initial は 16 まで（前は 64）、鍵は最初の Initial の接続 ID から 1 回だけ導き、違う接続 ID の Initial は読まない（RFC 9000 §12.2）。同じソケットからの別の名前の新しい接続を読む間に持つデータグラムは、数（16）に加えてバイト（64 KiB）でも上限がある。
 - **セッションのキュー**：1 つのセッションに渡す前のデータグラムは、数（1024）に加えて、大きさでも上限がある（そのデータグラムと同じ大きさで 2 MiB 分より多く並んでいれば捨てる。1 つのキューは多くて約 9 MiB。前は 64 MiB まで）。
