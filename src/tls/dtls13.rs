@@ -27,6 +27,21 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// `DEFAULT_POOL_BYTES` (`acceptor`).
 const MIN_POOL_BYTES: usize = 128 * 1024;
 
+/// dtls13 connections built (`ValidatedHello::build`: the key exchange and the signature) by
+/// this process. Only for tests that show a refused client costs no build.
+static BUILT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A connection is being built (`l4::udp::dtls13`).
+pub fn note_built() {
+	BUILT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The connections built so far (tests).
+#[doc(hidden)]
+pub fn connections_built() -> u64 {
+	BUILT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The crypto provider of every dtls13 object (aws-lc-rs, as rustls in rproxy, #439).
 pub fn provider() -> Arc<dyn CryptoProvider> {
 	static PROVIDER: LazyLock<Arc<dyn CryptoProvider>> = LazyLock::new(dtls13::crypto::aws_lc_rs::provider);

@@ -223,6 +223,7 @@ DTLS を終端する試験は、2 つの実装（`tls.dtls_engine`：既定の `
 | `dtls13_keeps_nothing_before_the_cookie` | #383：cookie のない ClientHello（1.2 と 1.3、200 の送信元）には HelloVerifyRequest / HelloRetryRequest（ClientHello の 3 倍まで）で答え、セッションも `limits.max_connections: 1` の枠も使わない。その直後に本物のクライアントが通る。セッションのないアドレスからの ClientHello でないデータグラムは捨てる |
 | `dtls13_a_new_association_replaces_the_session_only_with_a_cookie` | RFC 9147 §5.11：セッションのあるアドレスからの別の ClientHello は cookie を求められ、cookie のないものではセッションは消えない。同じソケットで再起動したクライアントは cookie を通ってセッションを入れ替える |
 | `dtls13_sessions_end_when_idle_and_many_clients_are_served` | `udp_idle_secs` で終わり（`reason: idle`）、クライアントに close_notify が届く。40 のクライアント（1.3 と 1.2）が同時にそれぞれのセッションを持つ |
+| `tests/dtls13_admission.rs` の `a_refused_client_costs_no_build` | dtls13 は受け入れの後に接続を組み立てる（#442、dtls13 #19）：枠 1 のルールに cookie つきの同じ ClientHello を 300 回送ると `stats.limited` は 300 増え、組み立て（鍵交換・署名）は 0 回、答えも返らない。枠が空けば同じ ClientHello で組み立てて最初の flight を返す（数えるのは `tls::dtls13::connections_built`。プロセスごとの数なので試験のバイナリを分けている） |
 | `dtls13_answers_the_client_while_the_backend_connects` | 転送先への DTLS が 6 秒かかる間も、rproxy の最初の flight 6（ChangeCipherSpec）を失った DTLS 1.2 のクライアントの flight 5 の送り直しに答えてハンドシェイクが終わり、その間に送ったデータはつながってから届く（間に落とす・遅らせる UDP の中継 `relay`） |
 
 ## 結合テスト：データの完全性（`tests/integrity.rs`、#134）

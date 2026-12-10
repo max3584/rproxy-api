@@ -986,7 +986,7 @@ dependencies = [
 [[package]]
 name = "dtls13"
 version = "0.0.0"
-source = "git+https://github.com/max3584/dtls13?rev=2417b359224fa8e1aea6f8f59dfc24c854180122#2417b359224fa8e1aea6f8f59dfc24c854180122"
+source = "git+https://github.com/max3584/dtls13?rev=4cbcf56ceafdb7f7924c192a342ae2aab17d5118#4cbcf56ceafdb7f7924c192a342ae2aab17d5118"
 dependencies = [
  "dtls13-cert",
  "dtls13-codec",
@@ -1001,7 +1001,7 @@ dependencies = [
 [[package]]
 name = "dtls13-cert"
 version = "0.0.0"
-source = "git+https://github.com/max3584/dtls13?rev=2417b359224fa8e1aea6f8f59dfc24c854180122#2417b359224fa8e1aea6f8f59dfc24c854180122"
+source = "git+https://github.com/max3584/dtls13?rev=4cbcf56ceafdb7f7924c192a342ae2aab17d5118#4cbcf56ceafdb7f7924c192a342ae2aab17d5118"
 dependencies = [
  "dtls13-codec",
  "dtls13-crypto",
@@ -1012,12 +1012,12 @@ dependencies = [
 [[package]]
 name = "dtls13-codec"
 version = "0.0.0"
-source = "git+https://github.com/max3584/dtls13?rev=2417b359224fa8e1aea6f8f59dfc24c854180122#2417b359224fa8e1aea6f8f59dfc24c854180122"
+source = "git+https://github.com/max3584/dtls13?rev=4cbcf56ceafdb7f7924c192a342ae2aab17d5118#4cbcf56ceafdb7f7924c192a342ae2aab17d5118"
 
 [[package]]
 name = "dtls13-cookie"
 version = "0.0.0"
-source = "git+https://github.com/max3584/dtls13?rev=2417b359224fa8e1aea6f8f59dfc24c854180122#2417b359224fa8e1aea6f8f59dfc24c854180122"
+source = "git+https://github.com/max3584/dtls13?rev=4cbcf56ceafdb7f7924c192a342ae2aab17d5118#4cbcf56ceafdb7f7924c192a342ae2aab17d5118"
 dependencies = [
  "dtls13-codec",
  "dtls13-crypto",
@@ -1027,7 +1027,7 @@ dependencies = [
 [[package]]
 name = "dtls13-crypto"
 version = "0.0.0"
-source = "git+https://github.com/max3584/dtls13?rev=2417b359224fa8e1aea6f8f59dfc24c854180122#2417b359224fa8e1aea6f8f59dfc24c854180122"
+source = "git+https://github.com/max3584/dtls13?rev=4cbcf56ceafdb7f7924c192a342ae2aab17d5118#4cbcf56ceafdb7f7924c192a342ae2aab17d5118"
 dependencies = [
  "aws-lc-rs",
  "dtls13-codec",
@@ -1037,7 +1037,7 @@ dependencies = [
 [[package]]
 name = "dtls13-fragment"
 version = "0.0.0"
-source = "git+https://github.com/max3584/dtls13?rev=2417b359224fa8e1aea6f8f59dfc24c854180122#2417b359224fa8e1aea6f8f59dfc24c854180122"
+source = "git+https://github.com/max3584/dtls13?rev=4cbcf56ceafdb7f7924c192a342ae2aab17d5118#4cbcf56ceafdb7f7924c192a342ae2aab17d5118"
 dependencies = [
  "dtls13-codec",
 ]
@@ -1045,7 +1045,7 @@ dependencies = [
 [[package]]
 name = "dtls13-handshake"
 version = "0.0.0"
-source = "git+https://github.com/max3584/dtls13?rev=2417b359224fa8e1aea6f8f59dfc24c854180122#2417b359224fa8e1aea6f8f59dfc24c854180122"
+source = "git+https://github.com/max3584/dtls13?rev=4cbcf56ceafdb7f7924c192a342ae2aab17d5118#4cbcf56ceafdb7f7924c192a342ae2aab17d5118"
 dependencies = [
  "dtls13-cert",
  "dtls13-codec",
@@ -1059,7 +1059,7 @@ dependencies = [
 [[package]]
 name = "dtls13-keys"
 version = "0.0.0"
-source = "git+https://github.com/max3584/dtls13?rev=2417b359224fa8e1aea6f8f59dfc24c854180122#2417b359224fa8e1aea6f8f59dfc24c854180122"
+source = "git+https://github.com/max3584/dtls13?rev=4cbcf56ceafdb7f7924c192a342ae2aab17d5118#4cbcf56ceafdb7f7924c192a342ae2aab17d5118"
 dependencies = [
  "dtls13-codec",
  "dtls13-crypto",
@@ -1069,7 +1069,7 @@ dependencies = [
 [[package]]
 name = "dtls13-record"
 version = "0.0.0"
-source = "git+https://github.com/max3584/dtls13?rev=2417b359224fa8e1aea6f8f59dfc24c854180122#2417b359224fa8e1aea6f8f59dfc24c854180122"
+source = "git+https://github.com/max3584/dtls13?rev=4cbcf56ceafdb7f7924c192a342ae2aab17d5118#4cbcf56ceafdb7f7924c192a342ae2aab17d5118"
 dependencies = [
  "dtls13-codec",
  "dtls13-crypto",

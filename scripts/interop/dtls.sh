@@ -109,7 +109,7 @@ if [ "$DTLS13" = 1 ]; then
 	# the default groups: X25519MLKEM768 first (OpenSSL 4.1 offers it with a key share). s_client does not name the
 	# group: the ServerHello's key_share (0x0033) holds an X25519MLKEM768 (0x11ec) share of 1120 bytes
 	expect p256-13 '00 33 04 64 11 ec'
-	grep -q '"dtls_version":"1.3","dtls_group":"X25519_MLKEM768"' "$WORK/rproxy.log" || fail "p256-13: not X25519MLKEM768 in rproxy's log"
+	grep -q '"dtls_version":"1.3","dtls_group":"X25519MLKEM768"' "$WORK/rproxy.log" || fail "p256-13: not X25519MLKEM768 in rproxy's log"
 	# the stateless cookie: always a HelloRetryRequest first (CookiePolicy::Always), so two ClientHellos and two
 	# ServerHellos (the first is the HelloRetryRequest)
 	[ "$(grep -c 'Handshake \[length [0-9a-f]*\], ClientHello$' "$WORK/s_client-p256-13.log")" = 2 ] || fail "p256-13: no cookie exchange"

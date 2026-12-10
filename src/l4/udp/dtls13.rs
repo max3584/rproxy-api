@@ -3,15 +3,18 @@
 //! The receive loop (`serve`) keeps one stateless `Acceptor` per shard (`Front`). A ClientHello
 //! from an address without a session gets a HelloRetryRequest (DTLS 1.3) or HelloVerifyRequest
 //! (DTLS 1.2) whose cookie is bound to the client's address and port, and nothing is kept for
-//! it (#383): no session, no count of the rule's caps, no descriptor. Only a ClientHello that
-//! brings a valid cookie back makes a connection, and only then does the session go through
-//! the same admission as any other (`admit`: the caps, `limits`, the descriptors, a session not
-//! replied to until its handshake is through). The datagrams of an address with a session go
-//! the way `Acceptor::route` says (dtls13's "Routing datagrams safely"): to the session, or, for
-//! a ClientHello of a new association (RFC 9147 §5.11), to the acceptor with a cookie required,
-//! the new connection replacing the session only once the address is proved.
+//! it (#383): no session, no count of the rule's caps, no descriptor. A ClientHello that brings
+//! a valid cookie back is validated (`Acceptor::validate`: the cookie checked, the parameters
+//! negotiated, no public-key work) and goes through the same admission as any other session
+//! (`admit`: the caps, `limits`, the descriptors, a session not replied to until its handshake
+//! is through); only an admitted one has its connection built, by the session's task
+//! (`ValidatedHello::build`: the key exchange and the signature), so a refused client costs none.
+//! The datagrams of an address with a session go the way `Acceptor::route` says (dtls13's
+//! "Routing datagrams safely"; `route` here, with the rules for a connection still being built):
+//! to the session, or, for a ClientHello of a new association (RFC 9147 §5.11), to the acceptor
+//! with a cookie required, the new session replacing the old one only once the address is proved.
 //!
-//! The session task drives its connection (sans-I/O): datagrams in, `poll_transmit` out of the
+//! The session task builds and drives its connection (sans-I/O): datagrams in, `poll_transmit` out of the
 //! shard's socket from the address the client sent to, `poll_timeout` for the retransmissions,
 //! and, once the handshake is through, the same backend, idle time (`udp_idle`), `bandwidth`,
 //! statistics and logs as the webrtc engine's sessions (`dtls_session`).
@@ -21,7 +24,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
-use dtls13::server::{Accept, Acceptor, ChooseConfig, Event, Route, ServerConfig, ServerConnection};
+use dtls13::server::{Accept, Acceptor, ChooseConfig, Event, Route, ServerConfig, ServerConnection, ValidatedHello, MAX_RECORD_LEN};
 use tokio::sync::mpsc;
 use tokio::time::sleep_until;
 use tracing::{debug, info};
@@ -42,17 +45,45 @@ use crate::tls::config::TlsRuntime;
 /// A dtls13 session's connection, shared by its task and its shard's table (the receive loop
 /// asks it whether a ClientHello is its own, `Acceptor::route`). The lock is held only for
 /// one call into the connection, never across an `.await`.
-pub(super) type Link = Arc<Mutex<Box<ServerConnection>>>;
+pub(super) type Link = Arc<Mutex<Slot>>;
 
-fn lock(link: &Link) -> MutexGuard<'_, Box<ServerConnection>> {
+/// A session's connection: not built yet (the session's task builds it from the validated
+/// ClientHello, whose `random` this keeps), or built.
+pub(super) enum Slot {
+	Pending([u8; 32]),
+	Built(Box<ServerConnection>),
+}
+
+fn lock(link: &Link) -> MutexGuard<'_, Slot> {
 	link.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Whether `data`, from the address of the session holding `link`, is a ClientHello of a new
-/// association (RFC 9147 §5.11), for the acceptor rather than the session. Cheap for anything
-/// else: no lock unless the datagram starts with a ClientHello.
-pub(super) fn new_association(link: &Link, data: &[u8]) -> bool {
-	Acceptor::is_client_hello(data) && Acceptor::route(data, Some(&lock(link))) == Route::AcceptRequiringCookie
+/// Where a datagram from the address of a dtls13 session goes (`Route`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Where {
+	/// To the session (its own datagrams, its ClientHello resent once built).
+	Session,
+	/// A ClientHello of a new association (RFC 9147 §5.11): to the acceptor, with a cookie required.
+	Acceptor,
+	/// The session's ClientHello again while its connection is being built: dropped (the
+	/// connection answers the client's next retransmission with its flight).
+	Retransmission,
+}
+
+/// Where `data`, from the address of the session holding `link`, goes. Cheap for anything but a
+/// ClientHello: no lock unless the datagram starts with one.
+pub(super) fn route(link: &Link, data: &[u8]) -> Where {
+	if !Acceptor::is_client_hello(data) {
+		return Where::Session;
+	}
+	match &*lock(link) {
+		Slot::Built(conn) => match Acceptor::route(data, Some(conn)) {
+			Route::AcceptRequiringCookie => Where::Acceptor,
+			_ => Where::Session,
+		},
+		Slot::Pending(random) if Acceptor::client_hello_random(data) == Some(*random) => Where::Retransmission,
+		Slot::Pending(_) => Where::Acceptor,
+	}
 }
 
 /// The configuration the acceptor uses for a ClientHello: the rule's, as it is now (a rule
@@ -82,13 +113,6 @@ pub(super) struct Front {
 	ports: u16,
 	acceptor: Option<(Acceptor, Vec<u8>)>,
 }
-
-/// The largest datagram a session sends once its handshake is through: one record of the most
-/// plaintext DTLS takes (2^14 bytes, RFC 9147 §4) with room for its header and tag. The handshake's
-/// flights keep dtls13's MTU (1200 bytes); application data is not cut to it, so that a backend's
-/// datagram goes to the client whole as with the webrtc engine (IP fragments what the path cannot
-/// carry). Larger ones (and those over the client's `record_size_limit`) are dropped, counted.
-const APP_MTU: usize = (1 << 14) + 256;
 
 /// Room for a reply of the acceptor: a HelloRetryRequest or HelloVerifyRequest is at most three
 /// times the ClientHello's datagram (RFC 9147 §5.1), which is one datagram of the client.
@@ -138,8 +162,13 @@ impl Front {
 		let now = Instant::now();
 		// the cookie is bound to the client's address and port (with `proxy_protocol`, the client the header names)
 		let address = client.into();
-		let accepted =
-			if replacing { acceptor.accept_requiring_cookie(now, &address, data, out) } else { acceptor.accept(now, &address, data, out) };
+		// `validate`: the cookie checked and the parameters negotiated, the public-key work left to
+		// the session's task once the session is admitted (a refused client costs none)
+		let accepted = if replacing {
+			acceptor.validate_requiring_cookie(now, &address, data, out)
+		} else {
+			acceptor.validate(now, &address, data, out)
+		};
 		match accepted {
 			// a HelloRetryRequest / HelloVerifyRequest (or an alert, or an ACK of a fragmented
 			// hello): stateless. A full send buffer drops it: the client sends its hello again
@@ -153,22 +182,22 @@ impl Front {
 				rt.stats.dropped();
 				debug!(event = "udp.drop", rule = %rt.key, client = %client, reason = ?reason, dtls_engine = "dtls13");
 			}
-			Accept::New { conn, hello } => {
-				// never with `accept_requiring_cookie`: the old session stays otherwise
-				if replacing && !hello.may_replace_existing() {
+			Accept::Validated(validated) => {
+				// never with `validate_requiring_cookie`: the old session stays otherwise
+				if replacing && !validated.hello().may_replace_existing() {
 					return;
 				}
 				if targets_full(rt, client) {
 					return;
 				}
 				let Some(admitted) = admit(rt, shard, client, limiter) else { return };
-				let link: Link = Arc::new(Mutex::new(conn));
+				let link: Link = Arc::new(Mutex::new(Slot::Pending(validated.client_random())));
 				let id = next_id.fetch_add(1, Ordering::Relaxed);
 				let (tx, rx) = mpsc::channel(SESSION_QUEUE);
 				// a session of the same peer this replaces ends when its queue closes
 				map.insert(peer, (id, tx, Some(link.clone())));
 				let registered = Registered { sessions: shard.sessions.clone(), peer, id };
-				let session = session(peer, rx, shard.clone(), rt.clone(), tls, admitted, registered, link);
+				let session = session(peer, rx, shard.clone(), rt.clone(), tls, admitted, registered, link, validated);
 				rt.tracker.spawn(proxy_in::with_peer(peer.via(), session));
 			}
 			_ => {}
@@ -191,7 +220,11 @@ struct Io {
 	listener: Arc<Listener>,
 	to: SocketAddr,
 	local: Option<Local>,
-	out: RecvBuf,
+	/// One datagram out: room for the largest record (`MAX_RECORD_LEN`). Application data goes as
+	/// one record of up to what the protocol allows (the client's `record_size_limit`, else 2^14
+	/// bytes), not cut to the MTU of the handshake's flights, so a backend's datagram reaches the
+	/// client whole as with the webrtc engine; a larger one is dropped, counted.
+	out: Vec<u8>,
 	/// Datagrams the socket could not take at once, sent after the lock is given back.
 	held: Vec<Vec<u8>>,
 }
@@ -212,7 +245,8 @@ impl Io {
 		let mut step = Step::Going;
 		{
 			let now = Instant::now();
-			let mut conn = lock(&self.link);
+			let mut slot = lock(&self.link);
+			let Slot::Built(conn) = &mut *slot else { return Step::Ended(None) };
 			while let Some(n) = conn.poll_transmit(now, &mut self.out) {
 				Self::transmit(&self.listener, &mut self.held, &self.out[..n], self.to, self.local);
 			}
@@ -238,22 +272,31 @@ impl Io {
 
 	/// The connection's next timer (a retransmission, the handshake's deadline, a linger).
 	fn timeout(&self) -> Option<Instant> {
-		lock(&self.link).poll_timeout()
+		self.with(|c| c.poll_timeout()).flatten()
 	}
 
 	fn timer(&self) {
-		lock(&self.link).handle_timeout(Instant::now());
+		self.with(|c| c.handle_timeout(Instant::now()));
 	}
 
 	/// A datagram of the client: the application data in it, decrypted in place.
-	fn receive<'d>(&self, d: &'d mut [u8]) -> dtls13::server::Incoming<'d> {
-		lock(&self.link).handle_datagram(Instant::now(), d)
+	fn receive<'d>(&self, d: &'d mut [u8]) -> impl Iterator<Item = &'d [u8]> {
+		self.with(|c| c.handle_datagram(Instant::now(), d)).into_iter().flatten()
+	}
+
+	/// `f` with the connection, once built (it is, from the session's first step on).
+	fn with<R>(&self, f: impl FnOnce(&mut ServerConnection) -> R) -> Option<R> {
+		match &mut *lock(&self.link) {
+			Slot::Built(conn) => Some(f(conn)),
+			Slot::Pending(_) => None,
+		}
 	}
 
 	/// Application data for the client, sealed into one datagram and sent.
 	async fn send(&mut self, data: &[u8]) -> Result<(), String> {
 		let sent = {
-			let mut conn = lock(&self.link);
+			let mut slot = lock(&self.link);
+			let Slot::Built(conn) = &mut *slot else { return Err("no connection".into()) };
 			let n = conn.send(Instant::now(), data, &mut self.out).map_err(|e| e.to_string())?;
 			match self.listener.try_send_to(&self.out[..n], self.to, self.local) {
 				Ok(_) => None,
@@ -269,7 +312,7 @@ impl Io {
 
 	/// Queues close_notify and sends it.
 	async fn close(&mut self) {
-		lock(&self.link).close(Instant::now());
+		self.with(|c| c.close(Instant::now()));
 		self.flush().await;
 	}
 }
@@ -294,6 +337,7 @@ async fn session(
 	admitted: Admitted,
 	registered: Registered,
 	link: Link,
+	validated: Box<ValidatedHello>,
 ) {
 	let _registered = registered;
 	let (client, local) = (peer.client(), peer.local);
@@ -301,7 +345,27 @@ async fn session(
 	let stop = mark.stop().clone();
 	let started = std::time::Instant::now();
 	let listen = shard.listener.local_for(local);
-	let mut io = Io { link, listener: shard.listener.clone(), to: peer.from, local, out: RecvBuf::new(), held: vec![] };
+	let mut io = Io { link, listener: shard.listener.clone(), to: peer.from, local, out: vec![0; MAX_RECORD_LEN], held: vec![] };
+
+	// the connection, built here once the session was admitted: the key exchange, the signature,
+	// the first flight. What `accept` would have answered otherwise is answered the same way
+	crate::tls::dtls13::note_built();
+	match validated.build(Instant::now(), &mut io.out) {
+		Accept::New { conn, .. } => *lock(&io.link) = Slot::Built(conn),
+		Accept::Reply(n) => {
+			// an alert (an invalid key share, say): sent, as `accept` would have, and nothing kept
+			if let Err(e) = shard.listener.try_send_to(&io.out[..n], peer.from, local) {
+				debug!(event = "udp.send_error", rule = %rt.key, client = %client, error = %e);
+			}
+			return;
+		}
+		Accept::Drop(reason) => {
+			rt.stats.dropped();
+			debug!(event = "udp.drop", rule = %rt.key, client = %client, reason = ?reason, dtls_engine = "dtls13");
+			return;
+		}
+		_ => return,
+	}
 
 	// the handshake; application data that came with the client's last flight waits in `early`
 	let mut early: Vec<Vec<u8>> = vec![];
@@ -328,10 +392,9 @@ async fn session(
 		}
 	}
 	mark.replied();
-	let (chain, negotiated) = {
-		let mut conn = lock(&io.link);
-		conn.set_mtu(APP_MTU);
-		(conn.peer_certificates().map(<[_]>::to_vec).unwrap_or_default(), conn.negotiated())
+	let Some((chain, negotiated)) = io.with(|conn| (conn.peer_certificates().map(<[_]>::to_vec).unwrap_or_default(), conn.negotiated()))
+	else {
+		return;
 	};
 	if let Err(e) = tls.verify_dtls_client_chain(&chain) {
 		rt.stats.tls_failed();
@@ -411,9 +474,9 @@ async fn session(
 				// the shard ended, or a new association of the address replaced this session (RFC 9147 §5.11)
 				None => break "closed",
 				Some(mut d) => {
-					let incoming = io.receive(&mut d);
-					let any = incoming.remaining() > 0;
-					for data in incoming {
+					let mut any = false;
+					for data in io.receive(&mut d) {
+						any = true;
 						to_backend(data, &mut up, &mut rx_bytes).await;
 					}
 					if any {

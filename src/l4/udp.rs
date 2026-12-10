@@ -631,12 +631,19 @@ pub async fn serve(socket: UdpSocket, port: Arc<Port>, rt: Arc<Runtime>, offset:
 						}
 						let tx = match map.get(&peer) {
 							Some((_, tx, None)) if !tx.is_closed() => tx.clone(),
-							Some((_, tx, Some(link))) if !tx.is_closed() && (draining || !dtls13::new_association(link, data)) => tx.clone(),
-							// dtls13: a ClientHello of a new association on the address (RFC 9147 §5.11), which
-							// replaces the session only once it has proved the address with a cookie
-							Some((_, tx, Some(_))) if !tx.is_closed() => {
-								front.accept(&rt, &shard, &mut map, &next_id, peer, data, limiter.as_deref(), true);
-								return;
+							Some((_, tx, Some(link))) if !tx.is_closed() => {
+								let (tx, to) = (tx.clone(), if draining { dtls13::Where::Session } else { dtls13::route(link, data) });
+								match to {
+									dtls13::Where::Session => tx,
+									// its own ClientHello again while its connection is built: the connection answers the next one
+									dtls13::Where::Retransmission => return,
+									// dtls13: a ClientHello of a new association on the address (RFC 9147 §5.11), which
+									// replaces the session only once it has proved the address with a cookie
+									dtls13::Where::Acceptor => {
+										front.accept(&rt, &shard, &mut map, &next_id, peer, data, limiter.as_deref(), true);
+										return;
+									}
+								}
 							}
 							_ if draining => {
 								// shutting down: no new sessions
