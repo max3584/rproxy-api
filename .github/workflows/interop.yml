@@ -76,6 +76,55 @@ jobs:
       - run: chmod +x target/debug/rproxy-api
       - run: scripts/interop/media.sh
 
+  dtls:
+    # DTLS termination against OpenSSL's s_client, both engines (tls.dtls_engine, #442): dtls13 with DTLS 1.3
+    # (OpenSSL 4.1 is the first with it; no distribution ships it yet, so it is built from the release tarball and
+    # cached) and 1.2, X25519MLKEM768, the cookie exchange, client certificates; webrtc with DTLS 1.2
+    name: dtls (OpenSSL 4.1 s_client, DTLS 1.3 and 1.2)
+    needs: build
+    runs-on: ubuntu-latest
+    container: alpine:3.25
+    env:
+      OPENSSL_VERSION: 4.1.1
+      # https://github.com/openssl/openssl/releases/download/openssl-4.1.1/openssl-4.1.1.tar.gz.sha256
+      OPENSSL_SHA256: cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62
+    steps:
+      - name: packages
+        run: apk add --no-cache bash coreutils curl tar zstd python3 perl make gcc musl-dev linux-headers
+      - uses: actions/checkout@v7
+      - name: cache the OpenSSL build
+        id: cache-openssl
+        uses: actions/cache@v6
+        with:
+          path: /opt/openssl-${{ env.OPENSSL_VERSION }}
+          key: openssl-${{ env.OPENSSL_VERSION }}-${{ env.OPENSSL_SHA256 }}-alpine-3.25-v1
+      - name: build OpenSSL from the release tarball
+        if: steps.cache-openssl.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/openssl-build"
+          mkdir -p "$work"
+          cd "$work"
+          tarball="openssl-$OPENSSL_VERSION.tar.gz"
+          curl -fsSL --retry 3 -o "$tarball" "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/$tarball"
+          echo "$OPENSSL_SHA256  $tarball" | sha256sum -c -
+          tar -xzf "$tarball"
+          cd "openssl-$OPENSSL_VERSION"
+          # static, only the command line tool (and its configuration, for req / x509) is needed
+          ./Configure no-shared no-tests no-docs --prefix="/opt/openssl-$OPENSSL_VERSION"
+          make -j"$(nproc)" build_programs
+          mkdir -p "/opt/openssl-$OPENSSL_VERSION/bin"
+          cp apps/openssl apps/openssl.cnf "/opt/openssl-$OPENSSL_VERSION/bin/"
+      - uses: actions/download-artifact@v8
+        with:
+          name: rproxy-api
+          path: target/debug
+      - run: chmod +x target/debug/rproxy-api
+      - name: scripts/interop/dtls.sh
+        shell: bash
+        run: OPENSSL="/opt/openssl-$OPENSSL_VERSION/bin/openssl" REQUIRE_DTLS13=1 scripts/interop/dtls.sh
+
   webrtc:
     name: webrtc (headless Chromium, MediaMTX WHIP/WHEP, TURN relay)
     needs: build

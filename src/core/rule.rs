@@ -278,7 +278,13 @@ pub struct Features {
 	/// and a service's `tls`, and `global.tls_client.key_exchange`: the key exchange where
 	/// rproxy is the TLS client; X25519MLKEM768 by default (#439)
 	pub tls_key_exchange: bool,
+	/// Values of `tls.dtls_engine` (a udp `terminate` rule's DTLS implementation): `webrtc`
+	/// (the default) and `dtls13` (DTLS 1.3 and 1.2, X25519MLKEM768, stateless cookies; #442)
+	pub dtls_engines: &'static [&'static str],
 }
+
+/// Every name of `Features::dtls_engines`.
+const DTLS_ENGINES: &[&str] = &["webrtc", "dtls13"];
 
 /// Every name of `Features::forward_auth`.
 const FORWARD_AUTH: &[&str] = &["service", "grpc", "client_request", "allow_status", "forward_body", "all_response_headers"];
@@ -360,6 +366,7 @@ impl Features {
 		rule_owners: true,
 		acme_key_type: true,
 		tls_key_exchange: true,
+		dtls_engines: DTLS_ENGINES,
 	};
 
 	/// Everything the settings can describe; for registering a startup rule
@@ -424,6 +431,7 @@ impl Features {
 		rule_owners: true,
 		acme_key_type: true,
 		tls_key_exchange: true,
+		dtls_engines: DTLS_ENGINES,
 	};
 
 	/// The first setting in `tls` / `http` that this build cannot run.
@@ -483,6 +491,9 @@ impl Features {
 		let service_kx = http.is_some_and(|h| h.services.values().any(|s| s.tls.as_ref().is_some_and(|t| t.key_exchange.is_some())));
 		if !self.tls_key_exchange && (tls.upstream.key_exchange.is_some() || route_kx || service_kx) {
 			return missing("key_exchange of the TLS towards the backends");
+		}
+		if let Some(engine) = tls.dtls_engine.map(|e| e.as_str()).filter(|e| !self.dtls_engines.contains(e)) {
+			return missing(&format!("tls.dtls_engine {engine}"));
 		}
 		let mode = serde_json::to_value(tls.client_auth.mode).ok();
 		if let Some(m) = mode.as_ref().and_then(|v| v.as_str()).filter(|m| !self.client_auth_modes.contains(m)) {

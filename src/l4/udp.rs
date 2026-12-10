@@ -27,8 +27,11 @@ use crate::core::rule::SourceIp;
 use crate::net::proxy_in::{self, peer_field};
 use crate::net::source;
 use crate::logging::{clip, throttled, udp_errors};
-use crate::tls::config::{TlsMode, TlsRuntime};
+use crate::tls::config::{DtlsEngine, TlsMode, TlsRuntime};
 use crate::net::udpsock::{Batch, Listener, Local, Meta, RecvBuf, BATCH};
+
+/// DTLS termination with dtls13 (`tls.dtls_engine: dtls13`, #442).
+mod dtls13;
 
 const SESSION_QUEUE: usize = 1024;
 /// The bytes of datagrams one session's queue is sized for (#354): a datagram waits only
@@ -113,8 +116,9 @@ impl std::hash::Hash for Peer {
 	}
 }
 
-/// A shard's sessions: the id of each (a newer session of the same peer replaces it) and its queue.
-type Table = HashMap<Peer, (u64, mpsc::Sender<Vec<u8>>)>;
+/// A shard's sessions: the id of each (a newer session of the same peer replaces it), its queue,
+/// and a dtls13 session's connection (`dtls13::Link`: the receive loop routes a ClientHello by it).
+type Table = HashMap<Peer, (u64, mpsc::Sender<Vec<u8>>, Option<dtls13::Link>)>;
 type Sessions = Arc<Mutex<Table>>;
 
 /// The table of a shard, whatever a panic left it in: a session's entry is put in and
@@ -153,7 +157,7 @@ struct Registered {
 impl Drop for Registered {
 	fn drop(&mut self) {
 		let mut map = lock(&self.sessions);
-		if map.get(&self.peer).is_some_and(|(current, _)| *current == self.id) {
+		if map.get(&self.peer).is_some_and(|(current, _, _)| *current == self.id) {
 			map.remove(&self.peer);
 		}
 	}
@@ -419,6 +423,8 @@ impl Drop for Mark {
 pub struct Port {
 	sniffing: Arc<SniSlots>,
 	batch: usize,
+	/// The ports of the rule (1, or a range's): the dtls13 acceptors share a budget (`tls::dtls13::acceptor`).
+	ports: u16,
 }
 
 impl Port {
@@ -429,6 +435,7 @@ impl Port {
 		Port {
 			sniffing: Arc::new(SniSlots::new(SNI_MAX_PENDING, SNI_MAX_PENDING_PER_PREFIX)),
 			batch: (64 / usize::from(ports.max(1))).clamp(1, BATCH),
+			ports,
 		}
 	}
 }
@@ -583,6 +590,8 @@ pub async fn serve(socket: UdpSocket, port: Arc<Port>, rt: Arc<Runtime>, offset:
 	let next_id = AtomicU64::new(0);
 	let mut batch = Batch::new(port.batch);
 	let mut draining = false;
+	// `tls.dtls_engine: dtls13`: the shard's stateless acceptor, made at its first ClientHello
+	let mut front = dtls13::Front::new(port.ports);
 
 	loop {
 		tokio::select! {
@@ -621,14 +630,28 @@ pub async fn serve(socket: UdpSocket, port: Arc<Port>, rt: Arc<Runtime>, offset:
 							return;
 						}
 						let tx = match map.get(&peer) {
-							Some((_, tx)) if !tx.is_closed() => tx.clone(),
+							Some((_, tx, None)) if !tx.is_closed() => tx.clone(),
+							Some((_, tx, Some(link))) if !tx.is_closed() => {
+								let (tx, to) = (tx.clone(), if draining { dtls13::Where::Session } else { dtls13::route(link, data) });
+								match to {
+									dtls13::Where::Session => tx,
+									// its own ClientHello again while its connection is built: the connection answers the next one
+									dtls13::Where::Retransmission => return,
+									// dtls13: a ClientHello of a new association on the address (RFC 9147 §5.11), which
+									// replaces the session only once it has proved the address with a cookie
+									dtls13::Where::Acceptor => {
+										front.accept(&rt, &shard, &mut map, &next_id, peer, data, limiter.as_deref(), true);
+										return;
+									}
+								}
+							}
 							_ if draining => {
 								// shutting down: no new sessions
 								rt.stats.dropped();
 								return;
 							}
 							_ => {
-								let Some(tx) = open(&rt, &shard, &mut map, &next_id, peer, data, limiter.as_deref()) else { return };
+								let Some(tx) = open(&rt, &shard, &mut map, &next_id, peer, data, limiter.as_deref(), &mut front) else { return };
 								tx
 							}
 						};
@@ -667,7 +690,8 @@ pub async fn serve(socket: UdpSocket, port: Arc<Port>, rt: Arc<Runtime>, offset:
 }
 
 /// A new session for the first datagram of `peer`: within the limits, or the datagram is
-/// dropped (None).
+/// dropped (None). With dtls13 (`tls.dtls_engine`) the datagram goes to the shard's stateless
+/// acceptor, which makes the session itself once the client has proved its address (None).
 #[allow(clippy::too_many_arguments)]
 fn open(
 	rt: &Arc<Runtime>,
@@ -677,21 +701,49 @@ fn open(
 	peer: Peer,
 	data: &[u8],
 	limiter: Option<&Limiter>,
+	front: &mut dtls13::Front,
 ) -> Option<mpsc::Sender<Vec<u8>>> {
 	let client = peer.client();
-	// every target full (#341): no session (with `tls.routes`, the route's
-	// targets are looked at once the name is read)
-	if rt.pool().all_full() && rt.routes.read().unwrap_or_else(|e| e.into_inner()).is_empty() {
-		limits::refused(rt, client, Reason::TargetFull, "udp");
+	// read once: the session runs with these settings (a PATCH meanwhile is for the next sessions)
+	let tls = rt.tls();
+	let terminate = (tls.mode() == TlsMode::Terminate).then(|| tls.dtls_engine());
+	if terminate == Some(DtlsEngine::Dtls13) {
+		front.accept(rt, shard, map, next_id, peer, data, limiter, false);
+		return None;
+	}
+	if targets_full(rt, client) {
 		return None;
 	}
 	// DTLS terminate (#354): only a ClientHello starts a session, so stray or spoofed records
 	// of other kinds take nothing
-	if rt.tls().mode() == TlsMode::Terminate && !crate::tls::dtls::opens_handshake(data) {
+	if terminate.is_some() && !crate::tls::dtls::opens_handshake(data) {
 		rt.stats.dropped();
 		debug!(event = "udp.drop", rule = %rt.key, client = %client, reason = "not a DTLS ClientHello");
 		return None;
 	}
+	let admitted = admit(rt, shard, client, limiter)?;
+	let id = next_id.fetch_add(1, Ordering::Relaxed);
+	let (tx, rx) = mpsc::channel(SESSION_QUEUE);
+	map.insert(peer, (id, tx.clone(), None));
+	let registered = Registered { sessions: shard.sessions.clone(), peer, id };
+	let session = run_session(peer, rx, shard.clone(), rt.clone(), tls, admitted, registered);
+	rt.tracker.spawn(proxy_in::with_peer(peer.via(), session));
+	Some(tx)
+}
+
+/// Every target full (#341): no session (with `tls.routes`, the route's targets are looked at
+/// once the name is read). Counted and logged as refused.
+fn targets_full(rt: &Runtime, client: SocketAddr) -> bool {
+	if rt.pool().all_full() && rt.routes.read().unwrap_or_else(|e| e.into_inner()).is_empty() {
+		limits::refused(rt, client, Reason::TargetFull, "udp");
+		return true;
+	}
+	false
+}
+
+/// A new session of `client` within the rule's caps, `limits` and the process's descriptors
+/// (making room by evicting a session not replied to when it may), or None (refused, counted).
+fn admit(rt: &Arc<Runtime>, shard: &Shard, client: SocketAddr, limiter: Option<&Limiter>) -> Option<Admitted> {
 	// the default cap first: a datagram refused there spends nothing of the source's `limits`;
 	// at the cap, room is made only when there is a session to evict
 	let (counted, over) = count_session(rt, limiter);
@@ -717,14 +769,7 @@ fn open(
 		return None;
 	};
 	let mark = rt.udp_unreplied.track(client.ip(), shard.ended.child_token());
-	let admitted = Admitted { _permit: permit, _counted: counted, _ticket: ticket, mark };
-	let id = next_id.fetch_add(1, Ordering::Relaxed);
-	let (tx, rx) = mpsc::channel(SESSION_QUEUE);
-	map.insert(peer, (id, tx.clone()));
-	let registered = Registered { sessions: shard.sessions.clone(), peer, id };
-	let session = run_session(peer, rx, shard.clone(), rt.clone(), admitted, registered);
-	rt.tracker.spawn(proxy_in::with_peer(peer.via(), session));
-	Some(tx)
+	Some(Admitted { _permit: permit, _counted: counted, _ticket: ticket, mark })
 }
 
 /// A refused datagram: counted always, logged like TCP's refusals but at most
@@ -758,11 +803,11 @@ async fn run_session(
 	mut from_client: mpsc::Receiver<Vec<u8>>,
 	shard: Arc<Shard>,
 	rt: Arc<Runtime>,
+	tls: Arc<TlsRuntime>,
 	admitted: Admitted,
 	registered: Registered,
 ) {
 	let _registered = registered;
-	let tls = rt.tls();
 	if tls.mode() == TlsMode::Terminate {
 		return dtls_session(peer, from_client, &shard, rt, tls, admitted).await;
 	}
@@ -1443,50 +1488,9 @@ async fn dtls_session(peer: Peer, from_client: mpsc::Receiver<Vec<u8>>, shard: &
 	let chain: Vec<rustls::pki_types::CertificateDer<'_>> = state.peer_certificates.iter().map(|c| rustls::pki_types::CertificateDer::from(c.as_slice())).collect();
 	let client_verify = source::TlsInfo::default().with_client(&chain, tls.client_verified(&chain)).client_verify();
 
-	let Some(target) = rt.select(None, offset) else {
+	let Some((addr, upstream, lease)) = dtls_backend(&rt, &tls, client, offset).await else {
 		let _ = dtls.close().await;
 		return;
-	};
-	// the first with addresses and room (`max_connections`, #341)
-	let mut full = false;
-	let chosen = target.candidates.iter().filter(|c| !c.addrs.is_empty()).find_map(|c| match c.lease() {
-		Ok(lease) => Some((c, lease)),
-		Err(_) => {
-			full = true;
-			None
-		}
-	});
-	let Some((chosen, lease)) = chosen else {
-		if full {
-			limits::refused(&rt, client, Reason::TargetFull, "udp");
-		} else {
-			throttled!(udp_errors(), client.ip(), warn, event = "conn.error", rule = %rt.key, client = %client, error = "no resolved target",
-				dtls = true);
-		}
-		let _ = dtls.close().await;
-		return;
-	};
-	let upstream = async {
-		let addr = chosen.addrs[0];
-		let socket = Arc::new(source::udp_upstream(addr, rt.bind_as(client)).await.map_err(|e| e.to_string())?);
-		if !tls.spec.upstream.tls {
-			return Ok::<_, String>((addr, Upstream::Plain(socket)));
-		}
-		let conn: Arc<dyn Conn + Send + Sync> = socket;
-		let up = tokio::time::timeout(HANDSHAKE_TIMEOUT, DTLSConn::new(conn, tls.dtls_client_config(&chosen.host), true, None))
-			.await
-			.map_err(|_| "backend DTLS handshake timed out".to_string())?
-			.map_err(|e| e.to_string())?;
-		Ok((addr, Upstream::Dtls(Box::new(up))))
-	}
-	.await;
-	let (addr, upstream) = match upstream {
-		Ok(u) => u,
-		Err(e) => {
-			throttled!(udp_errors(), client.ip(), warn, event = "conn.error", rule = %rt.key, client = %client, error = %e, dtls = true);
-			let _ = dtls.close().await;
-			return;
-		}
 	};
 
 	rt.stats.opened();
@@ -1561,6 +1565,51 @@ async fn dtls_session(peer: Peer, from_client: mpsc::Receiver<Vec<u8>>, shard: &
 	rt.stats.closed();
 	info!(event = "conn.close", rule = %rt.key, client = %client, target = %addr, dtls = true,
 		rx_bytes, tx_bytes, duration_ms = started.elapsed().as_millis() as u64, reason, proxy_peer = peer_field());
+}
+
+/// The backend of a terminated DTLS session (either engine), once the handshake is through:
+/// the first target with addresses and room (`max_connections`, #341), plain or DTLS again
+/// (`tls.upstream.tls`). None: refused or failed, counted and logged.
+async fn dtls_backend(rt: &Arc<Runtime>, tls: &TlsRuntime, client: SocketAddr, offset: u16) -> Option<(SocketAddr, Upstream, Option<Lease>)> {
+	let target = rt.select(None, offset)?;
+	let mut full = false;
+	let chosen = target.candidates.iter().filter(|c| !c.addrs.is_empty()).find_map(|c| match c.lease() {
+		Ok(lease) => Some((c, lease)),
+		Err(_) => {
+			full = true;
+			None
+		}
+	});
+	let Some((chosen, lease)) = chosen else {
+		if full {
+			limits::refused(rt, client, Reason::TargetFull, "udp");
+		} else {
+			throttled!(udp_errors(), client.ip(), warn, event = "conn.error", rule = %rt.key, client = %client, error = "no resolved target",
+				dtls = true);
+		}
+		return None;
+	};
+	let upstream = async {
+		let addr = chosen.addrs[0];
+		let socket = Arc::new(source::udp_upstream(addr, rt.bind_as(client)).await.map_err(|e| e.to_string())?);
+		if !tls.spec.upstream.tls {
+			return Ok::<_, String>((addr, Upstream::Plain(socket)));
+		}
+		let conn: Arc<dyn Conn + Send + Sync> = socket;
+		let up = tokio::time::timeout(HANDSHAKE_TIMEOUT, DTLSConn::new(conn, tls.dtls_client_config(&chosen.host), true, None))
+			.await
+			.map_err(|_| "backend DTLS handshake timed out".to_string())?
+			.map_err(|e| e.to_string())?;
+		Ok((addr, Upstream::Dtls(Box::new(up))))
+	}
+	.await;
+	match upstream {
+		Ok((addr, upstream)) => Some((addr, upstream, lease)),
+		Err(e) => {
+			throttled!(udp_errors(), client.ip(), warn, event = "conn.error", rule = %rt.key, client = %client, error = %e, dtls = true);
+			None
+		}
+	}
 }
 
 fn addr_or_empty(target: Option<SocketAddr>) -> String {

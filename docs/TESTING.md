@@ -77,6 +77,7 @@ SIEM・CrowdSec が読むログの行は、テストのプロセスの中で本�
 | | `missing_files_are_reported` | 読めない証明書ファイルは、パスを含めて `tls_config` で返す |
 | `tls/chain.rs` | `ordered_input_is_unchanged` / `any_order_comes_out_leaf_first` / `duplicates_are_merged_and_strangers_dropped` / `a_same_named_intermediate_with_another_key_follows_the_path` / `the_key_picks_the_leaf` / `the_renewed_leaf_wins_over_the_old_one` / `a_missing_issuer_with_strangers_is_an_error` / `too_many_certificates_are_refused` / `warnings_list_a_few_names_and_escape_control_characters` / `cross_signed_two_path_chains` / `a_self_issued_certificate_is_not_a_root` / `a_1024_bit_rsa_intermediate` | v0.4.24：送るチェーンの並べ直し。名前の順で正しいものはそのまま（同じ名前の別の鍵の中間 CA・ルートつきも）、順不同は鍵の証明書（なければ CA でないもの）から発行者をたどる、重複は 1 つ・関係のないものは外す、同じ名前の別の版は経路の後に送る、同じ鍵の証明書は今有効で期限の遅いもの（古いものは `superseded`）、発行者がなく関係のないものだけなら誤り、64 を超えたら誤り、警告は 8 つまで・制御文字のエスケープ、ISRG のようなクロス署名の 2 つの経路（順・順不同）、自己発行で自己署名でない証明書、署名を確かめられない 1024 ビットの RSA の中間 CA（`tests/fixtures/chain/`、順・順不同） |
 | `tls/mod.rs` | `the_provider_keeps_the_suite_names_and_puts_ml_kem_first` / `the_process_default_is_installed` / `key_exchange_lists_and_precedence` | 暗号スイートの名前が ring のときと同じ、鍵交換は X25519MLKEM768（TLS 1.3 だけ）→ X25519 → P-256 → P-384（#439）。rustls の既定のプロバイダが rproxy のもので、dtls の作り方の検証器が panic しない |
+| `tls/dtls13.rs` | `a_range_shares_the_pool_budget` / `acceptors_share_the_cookie_seed` | dtls13 の終端（#442）：断片に分かれた ClientHello を待つ記憶は 1 ポート 2 MiB、範囲のルールはポートで分け合い 1 ポート 128 KiB 以上（dtls13 の検証に通る）。受け付け役は 1 つのプロセスの cookie の種から作れる |
 | `tls/sni.rs` | `reads_server_name` / `needs_the_whole_record` / `handles_a_hello_split_across_records` / `rejects_plain_text` | rustls が作る ClientHello からサーバ名を読む。途中までのデータ、複数レコードに分かれた ClientHello、TLS でないデータ |
 | `l4/starttls.rs` | `smtp_ehlo_then_starttls` / `imap_capability_and_starttls` / `pop3_capa_and_stls` / `quit_closes` | 各プロトコルの STARTTLS 前のやり取り。TLS 前のメール送信・ログインは拒否する |
 | | `smtp_optional_tls_hands_over_plain_commands` | `starttls_required: false` では、平文のコマンドを転送先へ引き継ぐ |
@@ -204,6 +205,8 @@ SIEM・CrowdSec が読むログの行は、テストのプロセスの中で本�
 
 ## 結合テスト：DTLS（`tests/dtls.rs`）
 
+DTLS を終端する試験は、2 つの実装（`tls.dtls_engine`：既定の `webrtc` と `dtls13`、#442）の両方で同じことを確かめる（`ENGINES`。`dtls_sessions_start_with_a_client_hello_and_need_a_second` は `webrtc` だけ、`dtls13_` で始まるものは `dtls13` だけ）。クライアントは webrtc-rs の `dtls`（DTLS 1.2）と dimpl（DTLS 1.3 と 1.2、sans-I/O を UDP のソケットで動かす `Dimpl`）。`tests/chain.rs`・`integrity.rs`・`proxy_protocol_udp.rs`・`udp_source.rs`・`tls.rs`・`hostile.rs` の DTLS の終端の試験も両方の実装で動かす。
+
 | テスト | 確かめること |
 |---|---|
 | `dtls_is_terminated_and_forwarded_as_plain_udp` | DTLS を終端し、転送先には平文の UDP を送る。クライアントごとに別のセッションになる |
@@ -215,6 +218,13 @@ SIEM・CrowdSec が読むログの行は、テストのプロセスの中で本�
 | `dtls_with_a_p384_key_signs_with_ecdsa_secp384r1_sha384` | P-384 の鍵では `ecdsa_secp384r1_sha384` で署名する：それだけを示すクライアントは通り、`ecdsa_secp256r1_sha256` だけのクライアントは dtls クレートの誤りで断る。CA を信じないクライアントはチェーンで断る（#432） |
 | `dtls_sessions_start_with_a_client_hello_and_need_a_second` | 新しい送信元の ClientHello でないデータグラムはセッションを作らない、HelloVerifyRequest に答えない送信元（偽った送信元）は 5 秒であきらめる（#354） |
 | `a_closing_dtls_backend_ends_the_session` | 転送先への DTLS が閉じたらセッションを終える（#354。前は読み出しの誤りで回り続けた） |
+| `dtls_engine_is_a_switch_of_udp_terminate_rules` | `tls.dtls_engine` は udp の `terminate` だけ（tcp・`sni`・知らない値は 400）、書いたときだけ表示に出る、`features.dtls_engines`。`PATCH` で稼働中に `dtls13` に替えると DTLS 1.3 だけのクライアントが通り、`webrtc` に戻すと通らない |
+| `dtls13_negotiates_dtls_1_3_and_1_2` | `dtls13` は DTLS 1.3 だけ・両方・1.2 だけのクライアント（dimpl）と webrtc-rs（1.2）に、それぞれ 1.3・1.3・1.2・1.2 で答え、`conn.open` の `dtls_version`・`dtls_group` がそれを言う |
+| `dtls13_keeps_nothing_before_the_cookie` | #383：cookie のない ClientHello（1.2 と 1.3、200 の送信元）には HelloVerifyRequest / HelloRetryRequest（ClientHello の 3 倍まで）で答え、セッションも `limits.max_connections: 1` の枠も使わない。その直後に本物のクライアントが通る。セッションのないアドレスからの ClientHello でないデータグラムは捨てる |
+| `dtls13_a_new_association_replaces_the_session_only_with_a_cookie` | RFC 9147 §5.11：セッションのあるアドレスからの別の ClientHello は cookie を求められ、cookie のないものではセッションは消えない。同じソケットで再起動したクライアントは cookie を通ってセッションを入れ替える |
+| `dtls13_sessions_end_when_idle_and_many_clients_are_served` | `udp_idle_secs` で終わり（`reason: idle`）、クライアントに close_notify が届く。40 のクライアント（1.3 と 1.2）が同時にそれぞれのセッションを持つ |
+| `tests/dtls13_admission.rs` の `a_refused_client_costs_no_build` | dtls13 は受け入れの後に接続を組み立てる（#442、dtls13 #19）：枠 1 のルールに cookie つきの同じ ClientHello を 300 回送ると `stats.limited` は 300 増え、組み立て（鍵交換・署名）は 0 回、答えも返らない。枠が空けば同じ ClientHello で組み立てて最初の flight を返す（数えるのは `tls::dtls13::connections_built`。プロセスごとの数なので試験のバイナリを分けている） |
+| `dtls13_answers_the_client_while_the_backend_connects` | 転送先への DTLS が 6 秒かかる間も、rproxy の最初の flight 6（ChangeCipherSpec）を失った DTLS 1.2 のクライアントの flight 5 の送り直しに答えてハンドシェイクが終わり、その間に送ったデータはつながってから届く（間に落とす・遅らせる UDP の中継 `relay`） |
 
 ## 結合テスト：データの完全性（`tests/integrity.rs`、#134）
 
@@ -675,7 +685,8 @@ TLS を有効にした制御 API と、SIGHUP によるトークン・証明書�
 | スクリプト | 相手 | 確かめること |
 |---|---|---|
 | `scripts/interop/mail.sh` | Postfix / Dovecot | STARTTLS の終端 + PROXY v2 で、Submission・SMTP（STARTTLS 任意）・IMAP・IMAPS・POP3 が通る。STARTTLS 前の送信・ログインを拒否する。OpenSSL 3.5 以降の `s_client` で IMAPS に TLS 1.3：`-groups X25519MLKEM768` と OpenSSL の既定の並びで X25519MLKEM768、X25519・P-256 だけなら従来の鍵交換、`P-384:X25519MLKEM768` はクライアントの順で P-384（#439） |
-| `scripts/interop/media.sh` | coturn / MediaMTX | TURN の UDP・TCP の素通し、TLS の終端、DTLS の終端で、割り当てと中継ができる（中継アドレスは範囲ルール越し）。P-384 の鍵の DTLS の終端も coturn と OpenSSL（`s_client -dtls1_2`）で通り、署名は `ecdsa_secp384r1_sha384`、チェーンを確かめる（#432）。RTSP（TCP interleaved）と RTSPS の終端で映像を受け取れる。10000 ポートの UDP の範囲ルールを作って消す時間・ファイル数・メモリ |
+| `scripts/interop/media.sh` | coturn / MediaMTX | TURN の UDP・TCP の素通し、TLS の終端、DTLS の終端で、割り当てと中継ができる（中継アドレスは範囲ルール越し）。P-384 の鍵の DTLS の終端も coturn と OpenSSL（`s_client -dtls1_2`）で通り、署名は `ecdsa_secp384r1_sha384`、チェーンを確かめる（#432）。DTLS の終端は `dtls_engine: dtls13`（P-256・P-384）でも coturn で通る（#442）。RTSP（TCP interleaved）と RTSPS の終端で映像を受け取れる。10000 ポートの UDP の範囲ルールを作って消す時間・ファイル数・メモリ |
+| `scripts/interop/dtls.sh` | OpenSSL 4.1 の `s_client`（ジョブがリリースの tarball からビルドしてキャッシュ） | DTLS の終端の両方の実装（#442）。`dtls13`：DTLS 1.3 で X25519MLKEM768（ServerHello の key_share と rproxy のログ）、いつも HelloRetryRequest の cookie（ClientHello と ServerHello が 2 つずつ）、P-256・P-384（`ecdsa_secp384r1_sha384`）・Ed25519 の鍵、`-groups X25519` で X25519、クライアント証明書（なければ転送しない。CertificateRequest に `ca_file` の CA の名前）、20 のクライアントを同時に。DTLS 1.2 で HelloVerifyRequest の cookie・P-384・クライアント証明書。`webrtc`：DTLS 1.2 は今までどおり、DTLS 1.3 だけのクライアントは通らない。root は要らないので手元でも動く（`OPENSSL=…/openssl-4.1.1/apps/openssl scripts/interop/dtls.sh`。DTLS 1.3 のない OpenSSL では 1.3 を飛ばす） |
 | `scripts/interop/webrtc.sh` | ヘッドレスの Chromium / MediaMTX / coturn | ブラウザの WebRTC（WHIP で送り WHEP で受ける。映像は canvas）が、rproxy 越しに映像を受け取れる（#44）。直接：メディアの UDP が範囲ルール（passthrough）を通り、選ばれた候補の相手が rproxy のアドレス。TURN：`iceTransportPolicy: relay` で rproxy 越しの coturn だけでつながり、受け取った映像が rproxy の TURN のルールを通る。どちらも 30 フレーム以上をデコードする |
 | `scripts/interop/crowdsec.sh` | CrowdSec（LAPI・エージェント・AppSec） | rproxy のログから CrowdSec が検知して ban し、rproxy（L7 の `crowdsec`・L4 の `crowdsec: true`・AppSec）が止める。文書用アドレスのクライアント（IPv4・IPv6）は ban され、私用アドレスは whitelist で ban されない |
 

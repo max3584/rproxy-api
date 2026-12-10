@@ -477,48 +477,51 @@ async fn dtls_records_arrive_unchanged_once_and_in_order() {
 	let pki = Pki::new("integrity-dtls");
 	let cert: Issued = pki.server("front", &["media.test"]);
 	let h = harness().await;
-	let port = free_udp_port();
-	let mut r = rule("udp", port, udp_echo().await);
-	r["tls"] = json!({"mode": "terminate", "certificates": [{"cert_file": cert.cert_file, "key_file": cert.key_file}]});
-	let (status, v) = h.post(r).await;
-	assert_eq!(status, StatusCode::CREATED, "{v}");
+	// both DTLS engines (#442)
+	for engine in ["webrtc", "dtls13"] {
+		let port = free_udp_port();
+		let mut r = rule("udp", port, udp_echo().await);
+		r["tls"] = json!({"mode": "terminate", "dtls_engine": engine, "certificates": [{"cert_file": cert.cert_file, "key_file": cert.key_file}]});
+		let (status, v) = h.post(r).await;
+		assert_eq!(status, StatusCode::CREATED, "{v}");
 
-	let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-	sock.connect(("127.0.0.1", port)).await.unwrap();
-	let conn: Arc<dyn Conn + Send + Sync> = Arc::new(sock);
-	let config = Config {
-		roots_cas: pki.roots(),
-		server_name: "media.test".into(),
-		extended_master_secret: ExtendedMasterSecretType::Require,
-		..Default::default()
-	};
-	let c = Arc::new(DTLSConn::new(conn, config, true, None).await.unwrap());
-	let (c1, c2) = (c.clone(), c.clone());
-	let sizes = [1, 100, 1000, 1200, 4000, 8000];
-	numbered(
-		move |d| {
-			let c = c1.clone();
-			Box::pin(async move {
-				c.write(&d, None).await.unwrap();
-			})
-		},
-		move || {
-			let c = c2.clone();
-			Box::pin(async move {
-				let mut buf = vec![0u8; 16_384];
-				let n = c.read(&mut buf, None).await.unwrap();
-				buf.truncate(n);
-				buf
-			})
-		},
-		&sizes,
-		case_bytes() / 8,
-		32 * 1024,
-		8,
-	)
-	.await;
-	let (_, v) = h.get(&format!("/rules/udp/127.0.0.1/{port}")).await;
-	assert_eq!(v["stats"]["dropped"], 0, "{v}");
+		let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+		sock.connect(("127.0.0.1", port)).await.unwrap();
+		let conn: Arc<dyn Conn + Send + Sync> = Arc::new(sock);
+		let config = Config {
+			roots_cas: pki.roots(),
+			server_name: "media.test".into(),
+			extended_master_secret: ExtendedMasterSecretType::Require,
+			..Default::default()
+		};
+		let c = Arc::new(DTLSConn::new(conn, config, true, None).await.unwrap());
+		let (c1, c2) = (c.clone(), c.clone());
+		let sizes = [1, 100, 1000, 1200, 4000, 8000];
+		numbered(
+			move |d| {
+				let c = c1.clone();
+				Box::pin(async move {
+					c.write(&d, None).await.unwrap();
+				})
+			},
+			move || {
+				let c = c2.clone();
+				Box::pin(async move {
+					let mut buf = vec![0u8; 16_384];
+					let n = c.read(&mut buf, None).await.unwrap();
+					buf.truncate(n);
+					buf
+				})
+			},
+			&sizes,
+			case_bytes() / 8,
+			32 * 1024,
+			8,
+		)
+		.await;
+		let (_, v) = h.get(&format!("/rules/udp/127.0.0.1/{port}")).await;
+		assert_eq!(v["stats"]["dropped"], 0, "{engine}: {v}");
+	}
 }
 
 // ---- HTTP ---------------------------------------------------------------------
