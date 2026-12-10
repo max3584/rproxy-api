@@ -32,7 +32,7 @@ const MIN_POOL_BYTES: usize = 128 * 1024;
 static BUILT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// A connection is being built (`l4::udp::dtls13`).
-pub fn note_built() {
+pub(crate) fn note_built() {
 	BUILT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 

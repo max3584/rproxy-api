@@ -347,6 +347,10 @@ async fn session(
 	let listen = shard.listener.local_for(local);
 	let mut io = Io { link, listener: shard.listener.clone(), to: peer.from, local, out: vec![0; MAX_RECORD_LEN], held: vec![] };
 
+	// replaced by a newer association or evicted before it was built: nothing to build or send
+	if stop.is_cancelled() || from_client.is_closed() {
+		return;
+	}
 	// the connection, built here once the session was admitted: the key exchange, the signature,
 	// the first flight. What `accept` would have answered otherwise is answered the same way
 	crate::tls::dtls13::note_built();

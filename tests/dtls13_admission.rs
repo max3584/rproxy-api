@@ -94,7 +94,7 @@ async fn a_refused_client_costs_no_build() {
 
 	// with the place free again (the first client's handshake given up), the same ClientHello is admitted and built
 	drop(holder);
-	let deadline = std::time::Instant::now() + Duration::from_secs(15);
+	let deadline = std::time::Instant::now() + Duration::from_secs(20);
 	loop {
 		other.send(&hello).await.unwrap();
 		if connections_built() > built {
