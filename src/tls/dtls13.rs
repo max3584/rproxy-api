@@ -35,17 +35,23 @@ pub fn provider() -> Arc<dyn CryptoProvider> {
 
 /// The seed of the cookie keys, one for the process: every acceptor (each shard of each
 /// port) derives the same rotating keys from it, so a client whose datagrams move to another
-/// shard (`udp_shards` changing the kernel's choice) still has a valid cookie. Not kept
-/// across restarts or handed over: a client then gets one more HelloRetryRequest.
+/// shard (`udp_shards` changing the kernel's choice) still has a valid cookie. Not kept across
+/// restarts or handed over (#174): a cookie made before is then invalid. A DTLS 1.2 client that
+/// brings one back gets another HelloVerifyRequest, but a DTLS 1.3 client's ClientHello with an
+/// invalid cookie is answered with a fatal illegal_parameter alert (RFC 9147 §5.1, MUST): that
+/// handshake fails and the client has to start a new one.
 static COOKIE_SEED: LazyLock<Option<CookieSecret>> = LazyLock::new(|| CookieSecret::generate(&*provider()).ok());
 
 /// The dtls13 settings of a udp `terminate` rule: `certs` (unexpired, in the rule's order)
 /// chosen by server name, the client certificates of `tls.client_auth` checked in the
 /// handshake by `verifier` (the one the webrtc engine uses after its handshake, which the
 /// session also runs after this one: `TlsRuntime::verify_dtls_client_chain`).
+/// `client_cas` are the roots of `client_auth.ca_file`, whose subjects are sent as
+/// certificate_authorities (as rustls's verifier does for TCP).
 pub fn server_config(
 	auth: &ClientAuth,
 	verifier: Option<Arc<dyn rustls::server::danger::ClientCertVerifier>>,
+	client_cas: &[rustls::pki_types::CertificateDer<'static>],
 	certs: &[&KeyedCert],
 ) -> Result<Arc<ServerConfig>, ApiError> {
 	let provider = provider();
@@ -63,16 +69,25 @@ pub fn server_config(
 		.with_cert_resolver(Arc::new(ByServerName { keys }))
 		.with_handshake_timeout(HANDSHAKE_TIMEOUT);
 	if let (true, Some(inner)) = (auth.mode != ClientAuthMode::None, verifier) {
-		builder =
-			builder.with_client_cert_verifier(Arc::new(ClientCerts { inner, mandatory: auth.mode == ClientAuthMode::Required, provider }));
+		let hints = client_cas.iter().filter_map(|c| subject(c)).map(DistinguishedNameBuf::new).collect();
+		let mandatory = auth.mode == ClientAuthMode::Required;
+		builder = builder.with_client_cert_verifier(Arc::new(ClientCerts { inner, mandatory, hints, provider }));
 	}
 	builder.build().map(Arc::new).map_err(|e| ApiError::tls_config(format!("DTLS (dtls13): {e}")))
+}
+
+/// The subject (DER) of a certificate.
+fn subject(cert: &[u8]) -> Option<Vec<u8>> {
+	let (_, parsed) = x509_parser::parse_x509_certificate(cert).ok()?;
+	Some(parsed.tbs_certificate.subject.as_raw().to_vec())
 }
 
 /// A receive loop's acceptor (one per shard of a port, made at its first ClientHello):
 /// cookies always (`CookiePolicy::Always`, RFC 9147 §5.1), from the process's seed; the pool
 /// of fragmented ClientHellos gets `DEFAULT_POOL_BYTES` per port, shared by a range of `ports`
-/// ports (at least `MIN_POOL_BYTES` each), the rest of its settings derived from that.
+/// ports (at least `MIN_POOL_BYTES` each), the rest of its settings derived from that. Each
+/// shard of each port has its own: a rule holds up to shards × ports × that (docs/API.md, "The
+/// DTLS implementation"), before any cookie, so spoofed sources can fill it.
 pub fn acceptor(chooser: Arc<dyn ChooseConfig>, ports: u16) -> Result<Acceptor, String> {
 	let provider = provider();
 	let seed = COOKIE_SEED.as_ref().ok_or("no random seed for the DTLS cookies")?;
@@ -127,6 +142,8 @@ impl ResolvesServerCert for ByServerName {
 struct ClientCerts {
 	inner: Arc<dyn rustls::server::danger::ClientCertVerifier>,
 	mandatory: bool,
+	/// The subjects of `ca_file`'s roots, sent as certificate_authorities.
+	hints: Vec<DistinguishedNameBuf>,
 	provider: Arc<dyn CryptoProvider>,
 }
 
@@ -136,7 +153,7 @@ impl dtls13::cert::ClientCertVerifier for ClientCerts {
 	}
 
 	fn root_hint_subjects(&self) -> &[DistinguishedNameBuf] {
-		&[]
+		&self.hints
 	}
 
 	fn verify_client_cert(

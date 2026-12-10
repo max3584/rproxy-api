@@ -133,6 +133,8 @@ impl Front {
 			}
 		}
 		let Some((acceptor, out)) = self.acceptor.as_mut() else { return };
+		// the settings the session runs with: read once, before the acceptor picks its configuration
+		let tls = rt.tls();
 		let now = Instant::now();
 		// the cookie is bound to the client's address and port (with `proxy_protocol`, the client the header names)
 		let address = client.into();
@@ -166,7 +168,7 @@ impl Front {
 				// a session of the same peer this replaces ends when its queue closes
 				map.insert(peer, (id, tx, Some(link.clone())));
 				let registered = Registered { sessions: shard.sessions.clone(), peer, id };
-				let session = session(peer, rx, shard.clone(), rt.clone(), admitted, registered, link);
+				let session = session(peer, rx, shard.clone(), rt.clone(), tls, admitted, registered, link);
 				rt.tracker.spawn(proxy_in::with_peer(peer.via(), session));
 			}
 			_ => {}
@@ -282,17 +284,18 @@ async fn sleep_until_opt(t: Option<Instant>) {
 /// One client's dtls13 session: its handshake (a session not replied to until it is through,
 /// evicted first at the caps; dtls13 ends it after `tls::dtls13::HANDSHAKE_TIMEOUT`), the client
 /// certificate checked as the webrtc engine does, then the backend and the relay.
+#[allow(clippy::too_many_arguments)]
 async fn session(
 	peer: Peer,
 	mut from_client: mpsc::Receiver<Vec<u8>>,
 	shard: Arc<Shard>,
 	rt: Arc<Runtime>,
+	tls: Arc<TlsRuntime>,
 	admitted: Admitted,
 	registered: Registered,
 	link: Link,
 ) {
 	let _registered = registered;
-	let tls: Arc<TlsRuntime> = rt.tls();
 	let (client, local) = (peer.client(), peer.local);
 	let (offset, mark) = (shard.offset, &admitted.mark);
 	let stop = mark.stop().clone();
@@ -340,7 +343,27 @@ async fn session(
 	let client_cn = chain.first().and_then(|c| crate::tls::config::common_name(c));
 	let client_verify = source::TlsInfo::default().with_client(&chain, tls.client_verified(&chain)).client_verify();
 
-	let Some((addr, upstream, lease)) = dtls_backend(&rt, &tls, client, offset).await else {
+	// the backend (up to `HANDSHAKE_TIMEOUT` with DTLS towards it): meanwhile the client side goes
+	// on, so that the connection answers a retransmitted last flight (DTLS 1.2's flight 5, whose
+	// flight 6 got lost) and its timers run; data that comes meanwhile waits in `early`
+	let backend = dtls_backend(&rt, &tls, client, offset);
+	tokio::pin!(backend);
+	let backend = loop {
+		if let Step::Ended(_) = io.flush().await {
+			break None;
+		}
+		let timer = io.timeout();
+		tokio::select! {
+			b = &mut backend => break Some(b),
+			_ = stop.cancelled() => break None,
+			_ = sleep_until_opt(timer) => io.timer(),
+			d = from_client.recv() => match d {
+				None => break None,
+				Some(mut d) => early.extend(io.receive(&mut d).map(<[u8]>::to_vec)),
+			},
+		}
+	};
+	let Some(Some((addr, upstream, lease))) = backend else {
 		io.close().await;
 		return;
 	};

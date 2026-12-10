@@ -697,8 +697,9 @@ fn open(
 	front: &mut dtls13::Front,
 ) -> Option<mpsc::Sender<Vec<u8>>> {
 	let client = peer.client();
-	let terminate = rt.tls();
-	let terminate = (terminate.mode() == TlsMode::Terminate).then(|| terminate.dtls_engine());
+	// read once: the session runs with these settings (a PATCH meanwhile is for the next sessions)
+	let tls = rt.tls();
+	let terminate = (tls.mode() == TlsMode::Terminate).then(|| tls.dtls_engine());
 	if terminate == Some(DtlsEngine::Dtls13) {
 		front.accept(rt, shard, map, next_id, peer, data, limiter, false);
 		return None;
@@ -718,7 +719,7 @@ fn open(
 	let (tx, rx) = mpsc::channel(SESSION_QUEUE);
 	map.insert(peer, (id, tx.clone(), None));
 	let registered = Registered { sessions: shard.sessions.clone(), peer, id };
-	let session = run_session(peer, rx, shard.clone(), rt.clone(), admitted, registered);
+	let session = run_session(peer, rx, shard.clone(), rt.clone(), tls, admitted, registered);
 	rt.tracker.spawn(proxy_in::with_peer(peer.via(), session));
 	Some(tx)
 }
@@ -795,11 +796,11 @@ async fn run_session(
 	mut from_client: mpsc::Receiver<Vec<u8>>,
 	shard: Arc<Shard>,
 	rt: Arc<Runtime>,
+	tls: Arc<TlsRuntime>,
 	admitted: Admitted,
 	registered: Registered,
 ) {
 	let _registered = registered;
-	let tls = rt.tls();
 	if tls.mode() == TlsMode::Terminate {
 		return dtls_session(peer, from_client, &shard, rt, tls, admitted).await;
 	}

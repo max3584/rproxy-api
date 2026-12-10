@@ -1367,7 +1367,8 @@ impl TlsRuntime {
 				if spec.dtls_engine == Some(DtlsEngine::Dtls13) {
 					// the same keys as the webrtc engine takes (checked by `cert.dtls` above), unexpired
 					let live: Vec<&KeyedCert> = loaded.servers.iter().filter(|c| !c.expired(now)).map(|c| &**c).collect();
-					rt.dtls13_server = Some(crate::tls::dtls13::server_config(&spec.client_auth, rt.dtls_client_verifier.clone(), &live)?);
+					let cas = loaded.client_ca.as_ref().map(|b| b.certs.as_slice()).unwrap_or_default();
+					rt.dtls13_server = Some(crate::tls::dtls13::server_config(&spec.client_auth, rt.dtls_client_verifier.clone(), cas, &live)?);
 				} else {
 					rt.dtls_server = Some(dtls_server_config(&spec.client_auth, certificates));
 				}

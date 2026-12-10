@@ -824,3 +824,105 @@ async fn dtls13_sessions_end_when_idle_and_many_clients_are_served() {
 	assert_eq!(v["stats"]["total_connections"], 41, "{v}");
 	drop(clients);
 }
+
+/// A one-client UDP relay in front of `target`: datagrams both ways, each passed to `toward_target`
+/// / `toward_client` first, which may hold it back (`Some(delay)`) or drop it (`None`).
+async fn relay(
+	target: SocketAddr,
+	toward_target: impl Fn(&[u8]) -> Option<Duration> + Send + Sync + 'static,
+	toward_client: impl Fn(&[u8]) -> Option<Duration> + Send + Sync + 'static,
+) -> SocketAddr {
+	let front = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+	let back = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+	back.connect(target).await.unwrap();
+	let addr = front.local_addr().unwrap();
+	let client: Arc<std::sync::Mutex<Option<SocketAddr>>> = Arc::default();
+	let (f, b, c) = (front.clone(), back.clone(), client.clone());
+	tokio::spawn(async move {
+		let mut buf = vec![0u8; 65536];
+		while let Ok((n, from)) = f.recv_from(&mut buf).await {
+			*c.lock().unwrap() = Some(from);
+			let Some(delay) = toward_target(&buf[..n]) else { continue };
+			let (b, d) = (b.clone(), buf[..n].to_vec());
+			tokio::spawn(async move {
+				tokio::time::sleep(delay).await;
+				let _ = b.send(&d).await;
+			});
+		}
+	});
+	tokio::spawn(async move {
+		let mut buf = vec![0u8; 65536];
+		while let Ok(n) = back.recv(&mut buf).await {
+			let Some(to) = *client.lock().unwrap() else { continue };
+			let Some(delay) = toward_client(&buf[..n]) else { continue };
+			let (f, d) = (front.clone(), buf[..n].to_vec());
+			tokio::spawn(async move {
+				tokio::time::sleep(delay).await;
+				let _ = f.send_to(&d, to).await;
+			});
+		}
+	});
+	addr
+}
+
+/// #442: while a dtls13 session connects to its backend (DTLS towards it can take seconds), it
+/// still answers the client: a DTLS 1.2 client whose server's last flight (ChangeCipherSpec and
+/// Finished) was lost sends its own again, and the session sends that flight again then
+#[tokio::test]
+async fn dtls13_answers_the_client_while_the_backend_connects() {
+	let pki = Pki::new("dtls13-slow-backend");
+	let front = pki.server("front", &["front.test"]);
+	let back = pki.server("back", &["back.test"]);
+	let listener = dtls::listener::listen(
+		"127.0.0.1:0",
+		Config { certificates: vec![back.dtls()], extended_master_secret: ExtendedMasterSecretType::Require, ..Default::default() },
+	)
+	.await
+	.unwrap();
+	let backend = listener.addr().await.unwrap();
+	tokio::spawn(async move {
+		while let Ok((conn, _)) = listener.accept().await {
+			tokio::spawn(async move {
+				let mut buf = vec![0u8; 1500];
+				while let Ok(n) = conn.recv(&mut buf).await {
+					if conn.send(&[b"D:", &buf[..n]].concat()).await.is_err() {
+						break;
+					}
+				}
+			});
+		}
+	});
+	// the backend answers rproxy only 6 s after its first datagram: its DTLS handshake takes longer
+	// than the client waits for its own (5 s)
+	let first: Arc<std::sync::OnceLock<std::time::Instant>> = Arc::default();
+	let slow_backend = relay(backend, |_| Some(Duration::ZERO), move |_| {
+		let first = *first.get_or_init(std::time::Instant::now);
+		Some((first + Duration::from_secs(6)).saturating_duration_since(std::time::Instant::now()))
+	})
+	.await;
+	let h = harness().await;
+	let port = free_udp_port();
+	let tls = on(
+		"dtls13",
+		json!({
+			"mode": "terminate",
+			"certificates": [{"cert_file": front.cert_file, "key_file": front.key_file}],
+			"upstream": {"tls": true, "server_name": "back.test", "ca_file": pki.ca_file},
+		}),
+	);
+	let (status, v) = h.post(dtls_rule(port, slow_backend, tls)).await;
+	assert_eq!(status, StatusCode::CREATED, "{v}");
+	// the client's side: rproxy's first datagram with a ChangeCipherSpec record (flight 6) is lost
+	let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
+	let lossy = relay(SocketAddr::from(([127, 0, 0, 1], port)), |_| Some(Duration::ZERO), move |d| {
+		let ccs = d.first() == Some(&20);
+		(!ccs || lost.swap(true, std::sync::atomic::Ordering::Relaxed)).then_some(Duration::ZERO)
+	})
+	.await;
+	let c = dtls_client(&pki, lossy.port(), "front.test", None).await.expect("the handshake completes despite the lost flight");
+	// sent before the backend is up: it waits in the session and goes on once it is
+	c.write(b"x", None).await.unwrap();
+	let mut buf = vec![0u8; 1500];
+	let n = tokio::time::timeout(Duration::from_secs(15), c.read(&mut buf, None)).await.unwrap().unwrap();
+	assert_eq!(&buf[..n], b"D:x");
+}

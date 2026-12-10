@@ -126,6 +126,9 @@ if [ "$DTLS13" = 1 ]; then
 		-dtls1_3 > "$WORK/s_client-nocert-13.log" 2>&1 || true
 	if grep -q 'E:ping' "$WORK/s_client-nocert-13.log"; then fail "mtls: a client without a certificate was forwarded"; fi
 	client mtls-13 "$MTLS" -dtls1_3 -cert "$WORK/alice.pem" -key "$WORK/alice.key"
+	# the CA of ca_file is named to the client (certificate_authorities), as TLS over TCP does
+	expect mtls-13 'Acceptable client certificate CA names'
+	grep -A1 'Acceptable client certificate CA names' "$WORK/s_client-mtls-13.log" | grep -q 'CN *= *interop-ca' || fail "mtls-13: the CA is not named"
 	echo "dtls13 DTLS 1.3: X25519MLKEM768, HelloRetryRequest cookie, P-256 / P-384 / Ed25519, client certificates"
 
 	echo "== dtls13, 20 DTLS 1.3 clients at once"
@@ -146,6 +149,7 @@ expect p256-12 'HelloVerifyRequest'
 client p384-12 "$P384" -dtls1_2 -sigalgs ecdsa_secp384r1_sha384
 expect p384-12 'Peer signing digest: SHA384'
 client mtls-12 "$MTLS" -dtls1_2 -cert "$WORK/alice.pem" -key "$WORK/alice.key"
+grep -A1 'Acceptable client certificate CA names' "$WORK/s_client-mtls-12.log" | grep -q 'CN *= *interop-ca' || fail "mtls-12: the CA is not named"
 echo "dtls13 DTLS 1.2: HelloVerifyRequest cookie, P-384, client certificates"
 
 echo "== webrtc (the default), DTLS 1.2"
