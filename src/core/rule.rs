@@ -281,7 +281,7 @@ pub struct Features {
 	/// Values of `tls.dtls_engine` (a udp `terminate` rule's DTLS implementation): `webrtc`
 	/// and `dtls13` (DTLS 1.3 and 1.2, X25519MLKEM768, stateless cookies; #442)
 	pub dtls_engines: &'static [&'static str],
-	/// The `tls.dtls_engine` of a rule that leaves it out: `dtls13` (from v0.4.26; `webrtc`
+	/// The `tls.dtls_engine` of a rule that leaves it out: `dtls13` (from v0.5.0; `webrtc`
 	/// only when written)
 	pub dtls_engine_default: &'static str,
 }

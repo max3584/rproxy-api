@@ -38,7 +38,7 @@ rproxy-api・TCP-UDP-rproxy-ui・rproxy-gateway の 3 つがどうつながる�
 | 図 | 内容 |
 |---|---|
 | [system.svg](system.svg) | 3 つのリポジトリのつながり（v0.4.19。上の「まとめ」） |
-| [request-path.svg](request-path.svg) | 1 つの接続が rproxy の中で通る道（v0.4.19。上の「まとめ」）。udp の DTLS の終端の `dtls13`（cookie → 受け入れ → セッション、v0.4.26）と既定の `webrtc` |
+| [request-path.svg](request-path.svg) | 1 つの接続が rproxy の中で通る道（v0.4.19。上の「まとめ」）。udp の DTLS の終端の `dtls13`（既定。cookie → 受け入れ → セッション、v0.5.0）と `webrtc`（書いたとき） |
 | [overview.svg](overview.svg) | 全体（UI・DB（`forward_rules`・`rproxy_rules`）・rproxy・Kubernetes のコントローラ（rproxy-gateway）・リリースの取り先（自動更新）・設定ファイル・証明書・GeoIP のデータベース・転送先・CrowdSec・OIDC・ACME の CA と DNS） |
 | [internals.svg](internals.svg) | rproxy-api のモジュールの構成（起動・`global.performance`、制御プレーン（API の守り・ルールの組の API・引き継ぎと自動更新）、設定（再読み込み・`--check-config`・dry run の差分・DB の復元と保存）、Registry（ルールの組・状態・readiness）、受け付けの判定と宛先（allow_from・GeoIP・limits・bandwidth・balance・outlier）、L4 / L7 のデータプレーン、共通（証明書ストア・ACME・補助プロセス・ログ）） |
 | [connection.svg](connection.svg) | TCP の 1 つの接続の流れ（`proxy_protocol` の前段なら PROXY ヘッダ → allow_from → GeoIP → CrowdSec → limits → TLS → L4 / L7 → 転送先、接続の失敗で宛先を外す outlier_detection、帯域の上限つきの中継） |

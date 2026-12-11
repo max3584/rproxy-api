@@ -58,7 +58,7 @@
           <line x1="600" y1="124" x2="600" y2="176" stroke-width="2" marker-end="url(#b-data)" style="stroke:#1f6feb"/>
           <line x1="670" y1="222" x2="696" y2="222" stroke-width="2" marker-end="url(#b-data)" style="stroke:#1f6feb"/>
           <line x1="830" y1="222" x2="856" y2="222" stroke-width="2" marker-end="url(#b-data)" style="stroke:#1f6feb"/>
-          <text x="110" y="168" stroke="none" font-size="11" letter-spacing="1" style="fill:#5b6573">udp の DTLS の終端（tls.dtls_engine: dtls13、v0.4.26）</text>
+          <text x="110" y="168" stroke="none" font-size="11" letter-spacing="1" style="fill:#5b6573">udp の DTLS の終端（tls.dtls_engine。既定は dtls13、v0.5.0）</text>
           <rect x="20" y="180" width="140" height="84" rx="4" style="fill:#ffffff"/>
           <text x="90" y="204" text-anchor="middle" fill="currentColor" stroke="none" font-weight="500">cookie</text>
           <text x="90" y="224" text-anchor="middle" stroke="none" font-size="11" style="fill:#5b6573">なし：HRR / HVR で答え</text>
@@ -75,7 +75,7 @@
           <line x1="160" y1="222" x2="186" y2="222" stroke-width="2" marker-end="url(#b-data)" style="stroke:#1f6feb"/>
           <line x1="330" y1="222" x2="356" y2="222" stroke-width="2" marker-end="url(#b-data)" style="stroke:#1f6feb"/>
           <path d="M540 124 L540 148 L90 148 L90 176" stroke-dasharray="3 3" style="stroke:#5b6573"/>
-          <text x="20" y="320" stroke="none" font-size="11" style="fill:#5b6573">webrtc（既定）：最初の ClientHello でセッションを作り、ライブラリの cookie が 5 秒で戻らなければ終える</text>
+          <text x="20" y="320" stroke="none" font-size="11" style="fill:#5b6573">webrtc（書いたとき）：最初の ClientHello でセッションを作り、ライブラリの cookie が 5 秒で戻らなければ終える</text>
           <path d="M765 264 C 765 290, 700 290, 700 290" stroke-dasharray="3 3" style="stroke:#5b6573"/>
           <text x="694" y="294" text-anchor="end" stroke="none" font-size="11" style="fill:#5b6573">cache の HIT はここで答え、サービスへ行かない</text>
         </g>

@@ -205,7 +205,7 @@ SIEM・CrowdSec が読むログの行は、テストのプロセスの中で本�
 
 ## 結合テスト：DTLS（`tests/dtls.rs`）
 
-DTLS を終端する試験は、2 つの実装（`tls.dtls_engine`：既定の `dtls13`（v0.4.26 から）と `webrtc`、#442）の両方で同じことを確かめる（`ENGINES`。既定の道を通すため `dtls13` は省略し、`webrtc` は書く。`dtls_sessions_start_with_a_client_hello_and_need_a_second` は `webrtc` だけ（書く）、`dtls13_` で始まるものは `dtls13` だけ）。クライアントは webrtc-rs の `dtls`（DTLS 1.2）と dimpl（DTLS 1.3 と 1.2、sans-I/O を UDP のソケットで動かす `Dimpl`）。`tests/chain.rs`・`integrity.rs`・`proxy_protocol_udp.rs`・`udp_source.rs`・`tls.rs`・`hostile.rs` の DTLS の終端の試験も両方の実装で動かす。
+DTLS を終端する試験は、2 つの実装（`tls.dtls_engine`：既定の `dtls13`（v0.5.0 から）と `webrtc`、#442）の両方で同じことを確かめる（`ENGINES`。既定の道を通すため `dtls13` は省略し、`webrtc` は書く。`dtls_sessions_start_with_a_client_hello_and_need_a_second` は `webrtc` だけ（書く）、`dtls13_` で始まるものは `dtls13` だけ）。クライアントは webrtc-rs の `dtls`（DTLS 1.2）と dimpl（DTLS 1.3 と 1.2、sans-I/O を UDP のソケットで動かす `Dimpl`）。`tests/chain.rs`・`integrity.rs`・`proxy_protocol_udp.rs`・`udp_source.rs`・`tls.rs`・`hostile.rs` の DTLS の終端の試験も両方の実装で動かす。
 
 | テスト | 確かめること |
 |---|---|

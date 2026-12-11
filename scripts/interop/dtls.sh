@@ -2,7 +2,7 @@
 # DTLS termination against OpenSSL's s_client, for both engines (`tls.dtls_engine`, #442): dtls13 with DTLS 1.3
 # (OpenSSL 4.1 or later: the first with DTLS 1.3) and DTLS 1.2, X25519MLKEM768, the cookie exchange, client
 # certificates and ECDSA P-256 / P-384 / Ed25519 server keys, a lost ServerHello (openssl/openssl#34329); a rule
-# that leaves the engine out gets dtls13 (the default from v0.4.26); webrtc (written) with DTLS 1.2 as before.
+# that leaves the engine out gets dtls13 (the default from v0.5.0); webrtc (written) with DTLS 1.2 as before.
 # Needs no root: rproxy, a UDP echo backend and a relay that drops one datagram (python3, dtls-drop.py) on
 # loopback ports.
 #
@@ -100,7 +100,7 @@ rule() { # rule <port> <key> <engine or ""> [client_auth json]
 	[ "$code" = 201 ] || fail "rule $port: $code $(cat "$WORK/resp")"
 }
 P256=$BASE P384=$((BASE + 1)) ED25519=$((BASE + 2)) MTLS=$((BASE + 3)) WEBRTC=$((BASE + 4)) CHAIN=$((BASE + 5))
-# the engine left out: dtls13, the default (v0.4.26)
+# the engine left out: dtls13, the default (v0.5.0)
 rule "$P256" p256 ""
 rule "$P384" p384 dtls13
 rule "$ED25519" ed25519 dtls13

@@ -205,7 +205,7 @@ Checked with both one intermediate CA (3 tiers) and two intermediate CAs (4 tier
 
 ## Integration tests: DTLS (`tests/dtls.rs`)
 
-The DTLS termination tests check the same with both implementations (`tls.dtls_engine`: the default `dtls13` (from v0.4.26) and `webrtc`, #442; `ENGINES`. To run the default path `dtls13` is left out and `webrtc` written. `dtls_sessions_start_with_a_client_hello_and_need_a_second` is `webrtc` only (written), those starting with `dtls13_` are `dtls13` only). The clients are webrtc-rs `dtls` (DTLS 1.2) and dimpl (DTLS 1.3 and 1.2; `Dimpl` drives its sans-I/O state machine on a UDP socket). The DTLS termination tests of `tests/chain.rs`, `integrity.rs`, `proxy_protocol_udp.rs`, `udp_source.rs`, `tls.rs` and `hostile.rs` run with both implementations too.
+The DTLS termination tests check the same with both implementations (`tls.dtls_engine`: the default `dtls13` (from v0.5.0) and `webrtc`, #442; `ENGINES`. To run the default path `dtls13` is left out and `webrtc` written. `dtls_sessions_start_with_a_client_hello_and_need_a_second` is `webrtc` only (written), those starting with `dtls13_` are `dtls13` only). The clients are webrtc-rs `dtls` (DTLS 1.2) and dimpl (DTLS 1.3 and 1.2; `Dimpl` drives its sans-I/O state machine on a UDP socket). The DTLS termination tests of `tests/chain.rs`, `integrity.rs`, `proxy_protocol_udp.rs`, `udp_source.rs`, `tls.rs` and `hostile.rs` run with both implementations too.
 
 | Test | What it checks |
 |---|---|

@@ -224,7 +224,7 @@ pub struct TlsSpec {
 	pub misdirected: Option<Misdirected>,
 	/// The DTLS implementation that terminates a udp `terminate` rule (#442): `dtls13` (DTLS 1.3
 	/// and 1.2, X25519MLKEM768, stateless cookies, #383) or `webrtc` (the webrtc-rs `dtls` crate,
-	/// DTLS 1.2). Left out: `dtls13` (the default from v0.4.26; shown only when written, so a rule
+	/// DTLS 1.2). Left out: `dtls13` (the default from v0.5.0; shown only when written, so a rule
 	/// without it follows the default). `features.dtls_engines`, `features.dtls_engine_default`.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub dtls_engine: Option<DtlsEngine>,
@@ -236,13 +236,13 @@ pub struct TlsSpec {
 pub enum DtlsEngine {
 	/// The webrtc-rs `dtls` crate (vendor/dtls): DTLS 1.2. Chosen only when written.
 	Webrtc,
-	/// dtls13 (crates of max3584/dtls13): DTLS 1.3 and 1.2, sans-I/O. The default (v0.4.26).
+	/// dtls13 (crates of max3584/dtls13): DTLS 1.3 and 1.2, sans-I/O. The default (v0.5.0).
 	Dtls13,
 }
 
 impl DtlsEngine {
 	/// What a rule without `tls.dtls_engine` runs (`features.dtls_engine_default`): dtls13 from
-	/// v0.4.26 (webrtc before).
+	/// v0.5.0 (webrtc before).
 	pub const DEFAULT: DtlsEngine = DtlsEngine::Dtls13;
 
 	pub const fn as_str(self) -> &'static str {

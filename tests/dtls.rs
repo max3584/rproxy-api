@@ -1,5 +1,5 @@
 //! DTLS termination on UDP rules, with client certificates and re-encryption, for both
-//! engines (`tls.dtls_engine`: dtls13, the default from v0.4.26, and the webrtc-rs `dtls` crate, #442).
+//! engines (`tls.dtls_engine`: dtls13, the default from v0.5.0, and the webrtc-rs `dtls` crate, #442).
 //! The clients are webrtc-rs `dtls` (DTLS 1.2) and dimpl (DTLS 1.3 and 1.2).
 
 mod common;
@@ -605,7 +605,7 @@ async fn opened(client: SocketAddr) -> Value {
 
 /// #442: `tls.dtls_engine` is a switch of udp `terminate` rules, in the rule's view only when set,
 /// and `features.dtls_engines` lists the values. Left out it is dtls13 (`features.dtls_engine_default`,
-/// v0.4.26); `webrtc` only when written. A PATCH turns a running rule over to the other engine
+/// v0.5.0); `webrtc` only when written. A PATCH turns a running rule over to the other engine
 #[tokio::test]
 async fn dtls_engine_is_a_switch_of_udp_terminate_rules() {
 	logs::capture();

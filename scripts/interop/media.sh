@@ -83,7 +83,7 @@ rule '{"protocol":"udp","listen_addr":"127.0.0.1","listen_port":23478,"remote_ad
 rule '{"protocol":"tcp","listen_addr":"127.0.0.1","listen_port":23478,"remote_addr":"127.0.0.1","remote_port":13478}'
 rule "{\"protocol\":\"tcp\",\"listen_addr\":\"127.0.0.1\",\"listen_port\":25349,\"remote_addr\":\"127.0.0.1\",\"remote_port\":13478,\"tls\":$tls}"
 tls384="{\"mode\":\"terminate\",\"certificates\":[{\"cert_file\":\"$WORK/media384.pem\",\"key_file\":\"$WORK/media384.key\"}]}"
-# DTLS termination with the webrtc engine (#442, tls.dtls_engine written: dtls13 is the default from v0.4.26): the
+# DTLS termination with the webrtc engine (#442, tls.dtls_engine written: dtls13 is the default from v0.5.0): the
 # tls objects above with the engine added
 tls_webrtc="${tls%\}},\"dtls_engine\":\"webrtc\"}"
 tls384_webrtc="${tls384%\}},\"dtls_engine\":\"webrtc\"}"

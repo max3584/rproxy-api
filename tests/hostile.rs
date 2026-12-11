@@ -1635,7 +1635,7 @@ async fn udp_survives_hostile_traffic() {
 		{"server_name": "d.test", "remote_addr": "127.0.0.1", "remote_port": dtls.port()},
 	]});
 	rules[2]["tls"] = json!({"mode": "terminate", "dtls_engine": "webrtc", "certificates": [{"cert_file": front.cert_file, "key_file": front.key_file}]});
-	// the same with dtls13 (#442; left out: the default from v0.4.26)
+	// the same with dtls13 (#442; left out: the default from v0.5.0)
 	rules[3]["tls"] = json!({"mode": "terminate", "certificates": [{"cert_file": front.cert_file, "key_file": front.key_file}]});
 	let s = Server::start("udp", rules).await;
 
