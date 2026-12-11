@@ -467,6 +467,41 @@ async fn a_closing_dtls_backend_ends_the_session() {
 	}
 }
 
+/// A session whose DTLS backend does not answer (its handshake would wait up to 10 s) ends at once
+/// with close_notify when the rule stops, on both engines: the webrtc engine waited for the
+/// backend's handshake first (and on a handoff, logged `conn.open` and closed right after)
+#[tokio::test]
+async fn a_dtls_session_waiting_for_its_backend_ends_at_a_stop() {
+	let pki = Pki::new("dtls-backend-stop");
+	let front = pki.server("front", &["front.test"]);
+	// never answers
+	let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+	let backend = silent.local_addr().unwrap();
+	let h = harness().await;
+	for engine in ENGINES {
+		let port = free_udp_port();
+		let tls = on(
+			engine,
+			json!({
+				"mode": "terminate",
+				"certificates": [{"cert_file": front.cert_file, "key_file": front.key_file}],
+				"upstream": {"tls": true, "server_name": "back.test", "ca_file": pki.ca_file},
+			}),
+		);
+		let (status, v) = h.post(dtls_rule(port, backend, tls)).await;
+		assert_eq!(status, StatusCode::CREATED, "{engine}: {v}");
+		let c = dtls_client(&pki, port, "front.test", None).await.unwrap_or_else(|e| panic!("{engine}: {e}"));
+		// the session now waits for the backend's handshake
+		tokio::time::sleep(Duration::from_millis(300)).await;
+		let start = std::time::Instant::now();
+		assert_eq!(h.delete(&format!("udp/127.0.0.1/{port}")).await, StatusCode::NO_CONTENT, "{engine}");
+		assert!(start.elapsed() < Duration::from_secs(3), "{engine}: the delete waited for the backend: {:?}", start.elapsed());
+		let mut buf = vec![0u8; 1500];
+		let read = tokio::time::timeout(Duration::from_secs(3), c.read(&mut buf, None)).await;
+		assert!(matches!(read, Ok(Err(_))), "{engine}: closed with close_notify: {read:?}");
+	}
+}
+
 // ---------------------------------------------------------------- dtls13 (#442)
 
 /// The `conn.open` line of the session of `client` (the dtls13 engine adds its version and group).

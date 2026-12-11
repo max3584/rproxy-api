@@ -43,7 +43,8 @@ pub fn connections_built() -> u64 {
 }
 
 /// Fragmented ClientHellos the acceptors of this process hold, waiting for the rest
-/// (`l4::udp::dtls13::Front`). Only for tests that show they are given back.
+/// (`l4::udp::dtls13::Front`), as of each acceptor's last tick of its expiry timer (up to 1 s
+/// behind; never updated per datagram). Only for tests that show they are given back.
 static PENDING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// An acceptor's pending ClientHellos went from `before` to `now` (`l4::udp::dtls13`).
@@ -56,7 +57,7 @@ pub(crate) fn note_pending(before: usize, now: usize) {
 	}
 }
 
-/// The fragmented ClientHellos pending now in every acceptor (tests).
+/// The fragmented ClientHellos pending in every acceptor, as of their timers (tests).
 #[doc(hidden)]
 pub fn pending_hellos() -> usize {
 	PENDING.load(std::sync::atomic::Ordering::Relaxed)

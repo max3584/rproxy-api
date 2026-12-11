@@ -218,6 +218,7 @@ DTLS を終端する試験は、2 つの実装（`tls.dtls_engine`：既定の `
 | `dtls_with_a_p384_key_signs_with_ecdsa_secp384r1_sha384` | P-384 の鍵では `ecdsa_secp384r1_sha384` で署名する：それだけを示すクライアントは通り、`ecdsa_secp256r1_sha256` だけのクライアントは dtls クレートの誤りで断る。CA を信じないクライアントはチェーンで断る（#432） |
 | `dtls_sessions_start_with_a_client_hello_and_need_a_second` | 新しい送信元の ClientHello でないデータグラムはセッションを作らない、HelloVerifyRequest に答えない送信元（偽った送信元）は 5 秒であきらめる（#354） |
 | `a_closing_dtls_backend_ends_the_session` | 転送先への DTLS が閉じたらセッションを終える（#354。前は読み出しの誤りで回り続けた） |
+| `a_dtls_session_waiting_for_its_backend_ends_at_a_stop` | 答えない DTLS の転送先へのハンドシェイクを待つセッションは、ルールを止めたらすぐ close_notify で終わる（両方の実装。v0.5.1：webrtc は転送先のハンドシェイクを最大 10 秒待ってから終えていた） |
 | `dtls_engine_is_a_switch_of_udp_terminate_rules` | `tls.dtls_engine` は udp の `terminate` だけ（tcp・`sni`・知らない値は 400）、書いたときだけ表示に出る、`features.dtls_engines`・`features.dtls_engine_default`（`dtls13`）。省略したルールは dtls13（DTLS 1.3 だけのクライアントが通り、`conn.open` の `dtls_engine` が `dtls13`）。`PATCH` で稼働中に `webrtc` に替えると DTLS 1.3 だけのクライアントは通らず、`dtls13` と書いて戻すとまた通る |
 | `dtls13_negotiates_dtls_1_3_and_1_2` | `dtls13` は DTLS 1.3 だけ・両方・1.2 だけのクライアント（dimpl）と webrtc-rs（1.2）に、それぞれ 1.3・1.3・1.2・1.2 で答え、`conn.open` の `dtls_version`・`dtls_group` がそれを言う |
 | `dtls13_keeps_nothing_before_the_cookie` | #383：cookie のない ClientHello（1.2 と 1.3、200 の送信元）には HelloVerifyRequest / HelloRetryRequest（ClientHello の 3 倍まで）で答え、セッションも `limits.max_connections: 1` の枠も使わない。その直後に本物のクライアントが通る。セッションのないアドレスからの ClientHello でないデータグラムは捨てる |

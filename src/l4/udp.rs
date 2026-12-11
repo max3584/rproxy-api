@@ -1514,7 +1514,16 @@ async fn dtls_session(peer: Peer, from_client: mpsc::Receiver<Vec<u8>>, shard: &
 	let chain: Vec<rustls::pki_types::CertificateDer<'_>> = state.peer_certificates.iter().map(|c| rustls::pki_types::CertificateDer::from(c.as_slice())).collect();
 	let client_verify = source::TlsInfo::default().with_client(&chain, tls.client_verified(&chain)).client_verify();
 
-	let Some((addr, upstream, lease)) = dtls_backend(&rt, &tls, client, offset).await else {
+	// the backend (up to `HANDSHAKE_TIMEOUT` with DTLS towards it): a stop or a handoff meanwhile ends
+	// the session at once with close_notify, as with dtls13, not after the backend's handshake. A
+	// backend that is ready first (a plain one, at once) still wins
+	let backend = tokio::select! {
+		biased;
+		b = dtls_backend(&rt, &tls, client, offset) => b,
+		_ = stop.cancelled() => None,
+		_ = shard.handed_over.cancelled() => None,
+	};
+	let Some((addr, upstream, lease)) = backend else {
 		let _ = dtls.close().await;
 		return;
 	};
