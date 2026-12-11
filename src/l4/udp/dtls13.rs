@@ -31,7 +31,7 @@ use tracing::{debug, info};
 
 use super::{
 	admit, dtls_backend, proxy_header, target_refused, targets_full, with_header, Admitted, Peer, Registered, Shard, Table, Upstream,
-	SESSION_QUEUE,
+	SESSION_QUEUE, SESSION_QUEUE_BYTES,
 };
 use crate::core::bandwidth::{Dir, Gate};
 use crate::core::limits::Limiter;
@@ -317,6 +317,28 @@ impl Io {
 	}
 }
 
+/// Application data of the client that came before its backend was there (with the last flight
+/// of the handshake, or while the backend connects: up to `HANDSHAKE_TIMEOUT` with DTLS towards
+/// it), sent once it is. Kept up to `SESSION_QUEUE_BYTES`, what the session's queue would have
+/// held: the rest is dropped and counted (`stats.dropped`), as the queue drops what overflows it.
+#[derive(Default)]
+struct Early {
+	held: Vec<Vec<u8>>,
+	bytes: usize,
+}
+
+impl Early {
+	fn keep(&mut self, rt: &Runtime, client: SocketAddr, data: &[u8]) {
+		if self.bytes.saturating_add(data.len()) > SESSION_QUEUE_BYTES {
+			rt.stats.dropped();
+			debug!(event = "udp.drop", rule = %rt.key, client = %client, reason = "early data past the session's queue", dtls_engine = "dtls13");
+			return;
+		}
+		self.bytes += data.len();
+		self.held.push(data.to_vec());
+	}
+}
+
 async fn sleep_until_opt(t: Option<Instant>) {
 	match t {
 		Some(t) => sleep_until(tokio::time::Instant::from_std(t)).await,
@@ -372,7 +394,7 @@ async fn session(
 	}
 
 	// the handshake; application data that came with the client's last flight waits in `early`
-	let mut early: Vec<Vec<u8>> = vec![];
+	let mut early = Early::default();
 	loop {
 		match io.flush().await {
 			Step::Complete => break,
@@ -391,7 +413,11 @@ async fn session(
 			_ = sleep_until_opt(timer) => io.timer(),
 			d = from_client.recv() => match d {
 				None => return,
-				Some(mut d) => early.extend(io.receive(&mut d).map(<[u8]>::to_vec)),
+				Some(mut d) => {
+					for data in io.receive(&mut d) {
+						early.keep(&rt, client, data);
+					}
+				}
 			},
 		}
 	}
@@ -426,7 +452,11 @@ async fn session(
 			_ = sleep_until_opt(timer) => io.timer(),
 			d = from_client.recv() => match d {
 				None => break None,
-				Some(mut d) => early.extend(io.receive(&mut d).map(<[u8]>::to_vec)),
+				Some(mut d) => {
+					for data in io.receive(&mut d) {
+						early.keep(&rt, client, data);
+					}
+				}
 			},
 		}
 	};
@@ -458,7 +488,7 @@ async fn session(
 		*rx_bytes += data.len() as u64;
 		rt.stats.add_rx(data.len() as u64);
 	};
-	for d in &early {
+	for d in &early.held {
 		to_backend(d, &mut up, &mut rx_bytes).await;
 	}
 	drop(early);
