@@ -279,12 +279,18 @@ pub struct Features {
 	/// rproxy is the TLS client; X25519MLKEM768 by default (#439)
 	pub tls_key_exchange: bool,
 	/// Values of `tls.dtls_engine` (a udp `terminate` rule's DTLS implementation): `webrtc`
-	/// (the default) and `dtls13` (DTLS 1.3 and 1.2, X25519MLKEM768, stateless cookies; #442)
+	/// and `dtls13` (DTLS 1.3 and 1.2, X25519MLKEM768, stateless cookies; #442)
 	pub dtls_engines: &'static [&'static str],
+	/// The `tls.dtls_engine` of a rule that leaves it out: `dtls13` (from v0.4.26; `webrtc`
+	/// only when written)
+	pub dtls_engine_default: &'static str,
 }
 
 /// Every name of `Features::dtls_engines`.
 const DTLS_ENGINES: &[&str] = &["webrtc", "dtls13"];
+
+/// `Features::dtls_engine_default`: what a rule without `tls.dtls_engine` runs.
+const DTLS_ENGINE_DEFAULT: &str = crate::tls::config::DtlsEngine::DEFAULT.as_str();
 
 /// Every name of `Features::forward_auth`.
 const FORWARD_AUTH: &[&str] = &["service", "grpc", "client_request", "allow_status", "forward_body", "all_response_headers"];
@@ -367,6 +373,7 @@ impl Features {
 		acme_key_type: true,
 		tls_key_exchange: true,
 		dtls_engines: DTLS_ENGINES,
+		dtls_engine_default: DTLS_ENGINE_DEFAULT,
 	};
 
 	/// Everything the settings can describe; for registering a startup rule
@@ -432,6 +439,7 @@ impl Features {
 		acme_key_type: true,
 		tls_key_exchange: true,
 		dtls_engines: DTLS_ENGINES,
+		dtls_engine_default: DTLS_ENGINE_DEFAULT,
 	};
 
 	/// The first setting in `tls` / `http` that this build cannot run.

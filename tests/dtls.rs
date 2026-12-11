@@ -1,5 +1,5 @@
 //! DTLS termination on UDP rules, with client certificates and re-encryption, for both
-//! engines (`tls.dtls_engine`: the webrtc-rs `dtls` crate, the default, and dtls13, #442).
+//! engines (`tls.dtls_engine`: dtls13, the default from v0.4.26, and the webrtc-rs `dtls` crate, #442).
 //! The clients are webrtc-rs `dtls` (DTLS 1.2) and dimpl (DTLS 1.3 and 1.2).
 
 mod common;
@@ -50,12 +50,12 @@ fn dtls_rule(port: u16, target: SocketAddr, tls: Value) -> Value {
 	r
 }
 
-/// The DTLS engines every test of both runs against: the default (left out: webrtc) and dtls13.
+/// The DTLS engines every test of both runs against: webrtc (written) and dtls13 (left out: the default).
 const ENGINES: [&str; 2] = ["webrtc", "dtls13"];
 
-/// `tls` with the engine: left out for webrtc (the default), `dtls_engine` otherwise.
+/// `tls` with the engine: left out for dtls13 (the default), `dtls_engine` otherwise.
 fn on(engine: &str, mut tls: Value) -> Value {
-	if engine != "webrtc" {
+	if engine != "dtls13" {
 		tls["dtls_engine"] = json!(engine);
 	}
 	tls
@@ -376,15 +376,15 @@ async fn first_client_hello(pki: &Pki) -> Vec<u8> {
 }
 
 // #354: only a ClientHello starts a session, and a source that never answers the HelloVerifyRequest (a spoofed one)
-// is given up after 5 s instead of the handshake timeout. The webrtc engine only: dtls13 makes no session before the
-// cookie comes back (`dtls13_keeps_nothing_before_the_cookie`)
+// is given up after 5 s instead of the handshake timeout. The webrtc engine only (written: dtls13 is the default):
+// dtls13 makes no session before the cookie comes back (`dtls13_keeps_nothing_before_the_cookie`)
 #[tokio::test]
 async fn dtls_sessions_start_with_a_client_hello_and_need_a_second() {
 	let pki = Pki::new("dtls-hello");
 	let cert = pki.server("front", &["media.test"]);
 	let h = harness().await;
 	let port = free_udp_port();
-	let tls = json!({"mode": "terminate", "certificates": [{"cert_file": cert.cert_file, "key_file": cert.key_file}]});
+	let tls = terminate("webrtc", &cert);
 	let (status, v) = h.post(dtls_rule(port, udp_backend("P:").await, tls)).await;
 	assert_eq!(status, StatusCode::CREATED, "{v}");
 	let path = format!("/rules/udp/127.0.0.1/{port}");
@@ -604,19 +604,22 @@ async fn opened(client: SocketAddr) -> Value {
 }
 
 /// #442: `tls.dtls_engine` is a switch of udp `terminate` rules, in the rule's view only when set,
-/// and `features.dtls_engines` lists the values; a PATCH turns a running rule over to the other engine
+/// and `features.dtls_engines` lists the values. Left out it is dtls13 (`features.dtls_engine_default`,
+/// v0.4.26); `webrtc` only when written. A PATCH turns a running rule over to the other engine
 #[tokio::test]
 async fn dtls_engine_is_a_switch_of_udp_terminate_rules() {
+	logs::capture();
 	let pki = Pki::new("dtls-engine");
 	let cert = pki.server("front", &["media.test"]);
 	let h = harness().await;
 	let (_, caps) = h.get("/capabilities").await;
 	assert_eq!(caps["features"]["dtls_engines"], json!(["webrtc", "dtls13"]), "{caps}");
+	assert_eq!(caps["features"]["dtls_engine_default"], "dtls13", "{caps}");
 
 	// where it does not apply
 	let tcp = {
 		let mut r = rule("tcp", free_port(), tcp_backend("").await);
-		r["tls"] = terminate("dtls13", &cert);
+		r["tls"] = terminate("webrtc", &cert);
 		r
 	};
 	let (status, v) = h.post(tcp).await;
@@ -625,40 +628,41 @@ async fn dtls_engine_is_a_switch_of_udp_terminate_rules() {
 	let sni = dtls_rule(free_udp_port(), udp_backend("").await, json!({"mode": "sni", "dtls_engine": "dtls13"}));
 	let (status, v) = h.post(sni).await;
 	assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
-	let unknown = dtls_rule(free_udp_port(), udp_backend("").await, on("openssl", terminate("webrtc", &cert)));
+	let unknown = dtls_rule(free_udp_port(), udp_backend("").await, on("openssl", terminate("dtls13", &cert)));
 	let (status, v) = h.post(unknown).await;
 	assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
 
-	// in the view only when set: rules without it look as before
+	// left out: not in the view, and dtls13 runs (DTLS 1.3)
 	let port = free_udp_port();
 	let path = format!("udp/127.0.0.1/{port}");
 	let backend = udp_backend("E:").await;
 	// a PATCH gives the targets again
 	let patch = |tls: Value| json!({"remote_addr": "127.0.0.1", "remote_port": backend.port(), "tls": tls});
-	let (status, v) = h.post(dtls_rule(port, backend, terminate("webrtc", &cert))).await;
+	let (status, v) = h.post(dtls_rule(port, backend, terminate("dtls13", &cert))).await;
 	assert_eq!(status, StatusCode::CREATED, "{v}");
 	assert!(v["tls"].get("dtls_engine").is_none(), "{v}");
-	// webrtc speaks DTLS 1.2 only: a DTLS 1.3-only client does not get through
-	assert!(Dimpl::connect(port, Offer::Dtls13).await.is_err());
-
-	// turned over to dtls13 while running
-	let (status, v) = h.patch(&path, patch(terminate("dtls13", &cert))).await;
-	assert_eq!(status, StatusCode::OK, "{v}");
-	let (_, v) = h.get(&format!("/rules/{path}")).await;
-	assert_eq!(v["tls"]["dtls_engine"], "dtls13", "{v}");
 	let mut c = Dimpl::connect(port, Offer::Dtls13).await.unwrap();
 	assert_eq!(c.roundtrip("13").await, "E:13");
 	assert_eq!(c.peer_cert.as_deref(), Some(cert.der().as_ref()), "the rule's certificate");
+	assert_eq!(opened(c.local()).await["dtls_engine"], "dtls13");
 
-	// and back, with `webrtc` (the default) written out
-	let mut t = terminate("webrtc", &cert);
-	t["dtls_engine"] = json!("webrtc");
-	let (status, v) = h.patch(&path, patch(t)).await;
+	// turned over to webrtc (written) while running: in the view, DTLS 1.2 only
+	let (status, v) = h.patch(&path, patch(terminate("webrtc", &cert))).await;
 	assert_eq!(status, StatusCode::OK, "{v}");
+	let (_, v) = h.get(&format!("/rules/{path}")).await;
 	assert_eq!(v["tls"]["dtls_engine"], "webrtc", "{v}");
 	let w = dtls_client(&pki, port, "media.test", None).await.unwrap();
 	assert_eq!(dtls_roundtrip(&w, "12").await, "E:12");
-	assert!(Dimpl::connect(port, Offer::Dtls13).await.is_err());
+	assert!(Dimpl::connect(port, Offer::Dtls13).await.is_err(), "webrtc: a DTLS 1.3-only client does not get through");
+
+	// and back, with `dtls13` written out (the same as leaving it out)
+	let mut t = terminate("dtls13", &cert);
+	t["dtls_engine"] = json!("dtls13");
+	let (status, v) = h.patch(&path, patch(t)).await;
+	assert_eq!(status, StatusCode::OK, "{v}");
+	assert_eq!(v["tls"]["dtls_engine"], "dtls13", "{v}");
+	let mut c = Dimpl::connect(port, Offer::Dtls13).await.unwrap();
+	assert_eq!(c.roundtrip("13 again").await, "E:13 again");
 }
 
 /// #442: dtls13 speaks DTLS 1.3 and 1.2 and picks 1.3 when a client offers both; the session's

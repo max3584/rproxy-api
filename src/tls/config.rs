@@ -222,30 +222,40 @@ pub struct TlsSpec {
 	/// API's listeners on one port, HTTP/2 connection coalescing).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub misdirected: Option<Misdirected>,
-	/// The DTLS implementation that terminates a udp `terminate` rule (#442): `webrtc` (the
-	/// webrtc-rs `dtls` crate, DTLS 1.2) or `dtls13` (DTLS 1.3 and 1.2, X25519MLKEM768, stateless
-	/// cookies, #383). Left out: `webrtc`. `features.dtls_engines`.
+	/// The DTLS implementation that terminates a udp `terminate` rule (#442): `dtls13` (DTLS 1.3
+	/// and 1.2, X25519MLKEM768, stateless cookies, #383) or `webrtc` (the webrtc-rs `dtls` crate,
+	/// DTLS 1.2). Left out: `dtls13` (the default from v0.4.26; shown only when written, so a rule
+	/// without it follows the default). `features.dtls_engines`, `features.dtls_engine_default`.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub dtls_engine: Option<DtlsEngine>,
 }
 
 /// `tls.dtls_engine` (#442).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DtlsEngine {
-	/// The webrtc-rs `dtls` crate (vendor/dtls): DTLS 1.2.
-	#[default]
+	/// The webrtc-rs `dtls` crate (vendor/dtls): DTLS 1.2. Chosen only when written.
 	Webrtc,
-	/// dtls13 (crates of max3584/dtls13): DTLS 1.3 and 1.2, sans-I/O.
+	/// dtls13 (crates of max3584/dtls13): DTLS 1.3 and 1.2, sans-I/O. The default (v0.4.26).
 	Dtls13,
 }
 
 impl DtlsEngine {
-	pub fn as_str(self) -> &'static str {
+	/// What a rule without `tls.dtls_engine` runs (`features.dtls_engine_default`): dtls13 from
+	/// v0.4.26 (webrtc before).
+	pub const DEFAULT: DtlsEngine = DtlsEngine::Dtls13;
+
+	pub const fn as_str(self) -> &'static str {
 		match self {
 			DtlsEngine::Webrtc => "webrtc",
 			DtlsEngine::Dtls13 => "dtls13",
 		}
+	}
+}
+
+impl Default for DtlsEngine {
+	fn default() -> Self {
+		DtlsEngine::DEFAULT
 	}
 }
 
@@ -1364,7 +1374,7 @@ impl TlsRuntime {
 					return Err(all_expired(spec));
 				}
 				rt.dtls_client_verifier = client_verifier(&spec.client_auth, loaded)?;
-				if spec.dtls_engine == Some(DtlsEngine::Dtls13) {
+				if spec.dtls_engine.unwrap_or_default() == DtlsEngine::Dtls13 {
 					// the same keys as the webrtc engine takes (checked by `cert.dtls` above), unexpired
 					let live: Vec<&KeyedCert> = loaded.servers.iter().filter(|c| !c.expired(now)).map(|c| &**c).collect();
 					let cas = loaded.client_ca.as_ref().map(|b| b.certs.as_slice()).unwrap_or_default();
@@ -1397,7 +1407,7 @@ impl TlsRuntime {
 		self.spec.dtls_engine.unwrap_or_default()
 	}
 
-	/// The dtls13 server settings (`tls.dtls_engine: dtls13`; None otherwise).
+	/// The dtls13 server settings (`tls.dtls_engine: dtls13` or left out; None with `webrtc`).
 	pub fn dtls13_config(&self) -> Option<&Arc<dtls13::ServerConfig>> {
 		self.dtls13_server.as_ref()
 	}

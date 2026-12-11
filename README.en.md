@@ -261,7 +261,7 @@ For each rule you can choose how the content is handled (details in [docs/en/API
 |---|---|
 | `tls.mode: passthrough` (default) | Passes traffic through still encrypted |
 | `tls.mode: sni` | Routes to targets by the server name in the ClientHello (no decryption; TLS for tcp, DTLS and QUIC (HTTP/3, etc.) for udp; see "Routing UDP by server name" in docs/API.md) |
-| `tls.mode: terminate` | rproxy terminates TLS (tcp) / DTLS (udp). Supports certificate selection by SNI, mTLS (`client_auth`), ALPN, and re-encryption to the target (`upstream`). DTLS can be DTLS 1.3 with X25519MLKEM768 and stateless cookies with `tls.dtls_engine: dtls13` (v0.4.26, opt-in; docs/en/API.md, "The DTLS implementation (`dtls_engine`)"). Only names with `passthrough: true` in `tls.routes` can be passed through without termination (even on the same port as an L7 rule) |
+| `tls.mode: terminate` | rproxy terminates TLS (tcp) / DTLS (udp). Supports certificate selection by SNI, mTLS (`client_auth`), ALPN, and re-encryption to the target (`upstream`). From v0.4.26 DTLS runs on dtls13 by default (DTLS 1.3 and 1.2, X25519MLKEM768, stateless cookies); the webrtc-rs DTLS 1.2 of v0.4.25 and earlier only with `tls.dtls_engine: webrtc` (docs/en/API.md, "The DTLS implementation (`dtls_engine`)"). Only names with `passthrough: true` in `tls.routes` can be passed through without termination (even on the same port as an L7 rule) |
 | `starttls: smtp / imap / pop3` | rproxy answers the plaintext exchange before STARTTLS and terminates TLS |
 | `listen_port_end` | Forwards a whole port range (RTP, TURN relays, WebRTC media, FTP passive mode) |
 

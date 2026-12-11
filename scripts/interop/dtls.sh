@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # DTLS termination against OpenSSL's s_client, for both engines (`tls.dtls_engine`, #442): dtls13 with DTLS 1.3
 # (OpenSSL 4.1 or later: the first with DTLS 1.3) and DTLS 1.2, X25519MLKEM768, the cookie exchange, client
-# certificates and ECDSA P-256 / P-384 / Ed25519 server keys, a lost ServerHello (openssl/openssl#34329); webrtc
-# (the default) with DTLS 1.2 as before. Needs no root: rproxy, a UDP echo backend and a relay that drops one
-# datagram (python3, dtls-drop.py) on loopback ports.
+# certificates and ECDSA P-256 / P-384 / Ed25519 server keys, a lost ServerHello (openssl/openssl#34329); a rule
+# that leaves the engine out gets dtls13 (the default from v0.4.26); webrtc (written) with DTLS 1.2 as before.
+# Needs no root: rproxy, a UDP echo backend and a relay that drops one datagram (python3, dtls-drop.py) on
+# loopback ports.
 #
 #   cargo build && OPENSSL=/path/to/openssl-4.1/apps/openssl scripts/interop/dtls.sh
 #
@@ -99,11 +100,12 @@ rule() { # rule <port> <key> <engine or ""> [client_auth json]
 	[ "$code" = 201 ] || fail "rule $port: $code $(cat "$WORK/resp")"
 }
 P256=$BASE P384=$((BASE + 1)) ED25519=$((BASE + 2)) MTLS=$((BASE + 3)) WEBRTC=$((BASE + 4)) CHAIN=$((BASE + 5))
-rule "$P256" p256 dtls13
+# the engine left out: dtls13, the default (v0.4.26)
+rule "$P256" p256 ""
 rule "$P384" p384 dtls13
 rule "$ED25519" ed25519 dtls13
 rule "$MTLS" p256 dtls13 "{\"mode\":\"required\",\"ca_file\":\"$WORK/ca.pem\"}"
-rule "$WEBRTC" p256 ""
+rule "$WEBRTC" p256 webrtc
 rule "$CHAIN" chain-384 dtls13
 
 # client <name> <port> <s_client flags...>: one handshake, "ping-<name>" sent, the echo expected back (stdin is
@@ -127,7 +129,9 @@ if [ "$DTLS13" = 1 ]; then
 	# the default groups: X25519MLKEM768 first (OpenSSL 4.1 offers it with a key share). s_client does not name the
 	# group: the ServerHello's key_share (0x0033) holds an X25519MLKEM768 (0x11ec) share of 1120 bytes
 	expect p256-13 '00 33 04 64 11 ec'
-	grep -q '"dtls_version":"1.3","dtls_group":"X25519MLKEM768"' "$WORK/rproxy.log" || fail "p256-13: not X25519MLKEM768 in rproxy's log"
+	# the rule leaves the engine out: dtls13 (the default), DTLS 1.3 with X25519MLKEM768 in its conn.open
+	grep -q "\"rule\":\"udp/127.0.0.1:$P256\".*\"dtls_engine\":\"dtls13\",\"dtls_version\":\"1.3\",\"dtls_group\":\"X25519MLKEM768\"" \
+		"$WORK/rproxy.log" || fail "p256-13: the default engine did not take DTLS 1.3 with X25519MLKEM768 (rproxy's log)"
 	# the stateless cookie: always a HelloRetryRequest first (CookiePolicy::Always), so two ClientHellos and two
 	# ServerHellos (the first is the HelloRetryRequest)
 	[ "$(grep -c 'Handshake \[length [0-9a-f]*\], ClientHello$' "$WORK/s_client-p256-13.log")" = 2 ] || fail "p256-13: no cookie exchange"
@@ -196,7 +200,7 @@ client mtls-12 "$MTLS" -dtls1_2 -cert "$WORK/alice.pem" -key "$WORK/alice.key"
 grep -A1 'Acceptable client certificate CA names' "$WORK/s_client-mtls-12.log" | grep -q 'CN *= *interop-ca' || fail "mtls-12: the CA is not named"
 echo "dtls13 DTLS 1.2: HelloVerifyRequest cookie, P-384, client certificates"
 
-echo "== webrtc (the default), DTLS 1.2"
+echo "== webrtc (written; dtls13 is the default), DTLS 1.2"
 client webrtc-12 "$WEBRTC" -dtls1_2
 expect webrtc-12 'Protocol: DTLSv1\.2|New, DTLSv1\.2'
 if [ "$DTLS13" = 1 ]; then

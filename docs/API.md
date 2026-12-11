@@ -220,7 +220,7 @@ UDP のルールを `0.0.0.0` / `::` で待ち受けると、rproxy は受けた
 | `client_auth` | クライアント証明書の検証（mTLS）。`mode` は `none`（既定）/ `optional`（送られてきたら検証する）/ `required` / `optional_no_verify`（#238。下の「証明書を確かめない `optional_no_verify`」）。`optional` と `required` では `ca_file` が必須。`ca_file` はルート CA（信頼の起点）。`chain_file` はクライアント証明書の中間 CA で、中間 CA を送ってこないクライアントのために、検証の途中経路を補う（信頼の起点にはしない）。TLS と DTLS で同じ規則で検証する |
 | `alpn` | `terminate` でクライアントに提示する ALPN（tcp のみ） |
 | `upstream` | `terminate` の転送先側。`tls: true` で再暗号化する（tcp は TLS、udp は DTLS）。`server_name`（既定は転送先のホスト名）、`ca_file`（既定は Mozilla のルート証明書）、`insecure_skip_verify`（検証しない。テスト用）、`cert_file` / `chain_file` / `key_file`（転送先へのクライアント証明書と、その中間 CA）、`key_exchange`（v0.4.25、#439。転送先へ出す鍵交換：`post_quantum`（X25519MLKEM768 を先に）か `classic`（X25519・P-256・P-384 だけ。大きな ClientHello を扱えない古い転送先・ロードバランサ・TLS を検査する機器のため）。省略は `global.tls_client.key_exchange`。DTLS には効かない。下の「鍵交換」） |
-| `dtls_engine` | udp の `terminate`（DTLS の終端）の実装（v0.4.26、#442、`features.dtls_engines`）：`webrtc`（既定。webrtc-rs の `dtls` クレート、DTLS 1.2）か `dtls13`（DTLS 1.3 と 1.2、X25519MLKEM768、状態を持たない cookie）。省略すると `webrtc`（v0.4.25 までと同じ）。tcp のルール・`sni`・`passthrough` には書けない（`tls_config`）。下の「DTLS の実装（`dtls_engine`）」 |
+| `dtls_engine` | udp の `terminate`（DTLS の終端）の実装（v0.4.26、#442、`features.dtls_engines`）：`dtls13`（既定。DTLS 1.3 と 1.2、X25519MLKEM768、状態を持たない cookie）か `webrtc`（webrtc-rs の `dtls` クレート、DTLS 1.2。v0.4.25 までの動き）。省略すると `dtls13`（`features.dtls_engine_default`）。表示は書いたときだけで、書いていないルールは既定に従う。tcp のルール・`sni`・`passthrough` には書けない（`tls_config`）。下の「DTLS の実装（`dtls_engine`）」 |
 
 ### 証明書のチェーンの順（v0.4.24）
 
@@ -244,13 +244,19 @@ UDP のルールを `0.0.0.0` / `::` で待ち受けると、rproxy は受けた
 
 `tls.client_auth.mode: optional_no_verify` は、クライアント証明書を求めるが、送られなくても、検証に通らなくても接続を受ける（Gateway API の `AllowInsecureFallback`）。`tcp` の `terminate`（`http` のルールと HTTP/3 を含む）と `udp` の DTLS の終端で使える。`GET /capabilities` の `features.client_auth_modes` に `optional_no_verify` があれば使える。
 
-`udp` の DTLS の終端は、ClientHello を断片に分けずに 1 つのレコードで送るクライアントを受ける（v0.4.11 から）。断片に分かれた ClientHello と、拡張の欄が途中で切れた ClientHello は捨てる（`debug` の `udp.drop`）。rproxy が使う DTLS のライブラリ（`dtls` 0.17.2）は、拡張が途中で切れた ClientHello を読むとそのセッションの処理が panic で止まるため（#287）。DTLS 1.2 の ClientHello はふつう 1 つのデータグラムに収まる。名前で振り分ける `sni` は rproxy の自前の読み取りなので、断片に分かれていても扱える。v0.4.20 から、新しい送信元の最初のデータグラムが ClientHello でなければセッションを作らず、5 秒のうちに HelloVerifyRequest の cookie を持つ ClientHello が戻らなければ終える（「UDP の送信元の偽装への備え」、#354）。ここまでは既定の `dtls_engine: webrtc` の話で、`dtls13` は次のとおり。
+`udp` の DTLS の終端は、ClientHello を断片に分けずに 1 つのレコードで送るクライアントを受ける（v0.4.11 から）。断片に分かれた ClientHello と、拡張の欄が途中で切れた ClientHello は捨てる（`debug` の `udp.drop`）。rproxy が使う DTLS のライブラリ（`dtls` 0.17.2）は、拡張が途中で切れた ClientHello を読むとそのセッションの処理が panic で止まるため（#287）。DTLS 1.2 の ClientHello はふつう 1 つのデータグラムに収まる。名前で振り分ける `sni` は rproxy の自前の読み取りなので、断片に分かれていても扱える。v0.4.20 から、新しい送信元の最初のデータグラムが ClientHello でなければセッションを作らず、5 秒のうちに HelloVerifyRequest の cookie を持つ ClientHello が戻らなければ終える（「UDP の送信元の偽装への備え」、#354）。ここまでは `dtls_engine: webrtc`（v0.4.25 までの動き）の話で、既定の `dtls13` は次のとおり。
 
 ### DTLS の実装（`dtls_engine`）
 
-`tls.dtls_engine: dtls13`（v0.4.26、#442、オプトイン）で、DTLS の終端を [dtls13](https://github.com/max3584/dtls13)（DTLS 1.3（RFC 9147）と 1.2（RFC 6347）の sans-I/O の実装。MIT）に替える。省略・`webrtc` は今までどおり webrtc-rs の `dtls` クレート（DTLS 1.2）。CI で十分に確かめてから既定にする予定で、それまでは既定を変えない。`GET /capabilities` の `features.dtls_engines` に `dtls13` があれば使える。稼働中の `PATCH` で替えられ、新しいセッションから効く（動いているセッションは終わるまで前の実装のまま）。`dtls13` から `webrtc` に戻したときは、`dtls13` のセッションが残っているアドレス（とポート）からの新しい ClientHello は、そのセッションが `udp_idle_secs` で終わるまで捨てられる（`stats.dropped`）。ポートを変えないクライアント（CoAP・LwM2M など）で `udp_idle_secs` が長いと、その分つながらない。
+v0.4.26 から、udp の DTLS の終端は既定で [dtls13](https://github.com/max3584/dtls13)（DTLS 1.3（RFC 9147）と 1.2（RFC 6347）の sans-I/O の実装。MIT）で動く（`tls.dtls_engine` を省略、または `dtls13`）。v0.4.25 までの webrtc-rs の `dtls` クレート（DTLS 1.2）は `tls.dtls_engine: webrtc` と書いたときだけ使う。`GET /capabilities` の `features.dtls_engines` が選べる値、`features.dtls_engine_default` が省略したときの値（`dtls13`）。稼働中の `PATCH` で替えられ、新しいセッションから効く（動いているセッションは終わるまで前の実装のまま）。`dtls13` から `webrtc` に替えたときは、`dtls13` のセッションが残っているアドレス（とポート）からの新しい ClientHello は、そのセッションが `udp_idle_secs` で終わるまで捨てられる（`stats.dropped`）。ポートを変えないクライアント（CoAP・LwM2M など）で `udp_idle_secs` が長いと、その分つながらない。
 
-`dtls13` で変わること：
+**v0.4.25 以前から更新するとき**：`dtls_engine` を書いていない udp の `terminate` のルール（API で作って DB に保存したもの、設定ファイルの固定ルール、引き継ぎで渡したもの）は、更新の後 `dtls13` で動く。ルールの表示（`GET /rules`）は変わらない（書いていない項目は出さない）。今までの動き（DTLS 1.2 だけ）を続けるには：
+
+- 設定ファイルの固定ルール：`tls` に `dtls_engine: webrtc` を書く。v0.4.25 はこの項目を知らない（`tls_config` の誤りで読めない）ので、書くのはバイナリを v0.4.26 に替えるのと同じとき（止める → バイナリとファイルを替える → 起動）
+- API で作ったルール：更新の後に `PATCH /rules/udp/<addr>/<port>` で `tls.dtls_engine: "webrtc"`（`tls` はまとめて置き換えるので、今の `tls` に足して送る）。それまでに始まった `dtls13` のセッションのアドレスからは、上のとおり `udp_idle_secs` までつながらない
+- 前の版（v0.4.25 以前）に戻すときは、`dtls_engine` を書いたルールが読めない（DB からの復元・設定ファイル・引き継ぎで誤り）ので、戻す前に外す
+
+`webrtc` と比べて `dtls13` で変わること（更新した後に見えること）：
 
 - **DTLS 1.3 と 1.2**：クライアントが両方を出せば 1.3。鍵交換はハイブリッドの X25519MLKEM768（耐量子）を先に、X25519・P-256・P-384 も（クライアントが X25519MLKEM768 を出さなければ古典的な鍵交換）。暗号スイートは AES-128-GCM・AES-256-GCM・ChaCha20-Poly1305。これらの細かい設定は出さず、dtls13 の既定に従う
 - **状態を持たない cookie（#383）**：cookie のない ClientHello には、クライアントのアドレスとポートに結びつけた cookie の HelloRetryRequest（DTLS 1.3）か HelloVerifyRequest（DTLS 1.2）で答え、何も覚えない（セッション・ルールの上限の枠・ファイルの数を使わない。答えは ClientHello の 3 倍まで）。正しい cookie を持つ ClientHello が戻って初めて、ほかのセッションと同じ上限・`limits`・ファイルの数の枠（確立していないセッションとして上限で終える対象）を通し、通ったものだけセッションを作る。鍵交換・署名（公開鍵の処理）は通った後にセッションの中で行うので、断られたクライアントが cookie つきの ClientHello を何度送り直しても、その処理は走らない（数えるのは今までどおり `stats.limited`）。cookie はいつも求める。偽った送信元はセッションを作れないので、`webrtc` の 5 秒の待ちと「名前を読む」枠は使わない。cookie の鍵の種はプロセスごとで、再起動・引き継ぎ（`handoff`）をまたぐと前の cookie は通らない：DTLS 1.2 のクライアントにはもう一度 HelloVerifyRequest を送るが、DTLS 1.3 のクライアントの無効な cookie には致命的な `illegal_parameter` の alert で答え（RFC 9147 §5.1）、そのハンドシェイクは失敗する（クライアントが新しいハンドシェイクを始める）
@@ -259,7 +265,10 @@ UDP のルールを `0.0.0.0` / `::` で待ち受けると、rproxy は受けた
 - **鍵**：今までと同じ（PKCS#8 の ECDSA P-256・P-384・Ed25519。RSA・P-521 は `tls_config`）。SNI で証明書を選び（`tcp` と同じ。一致しなければすべてから、クライアントに合うもの）、`client_auth` は `webrtc` と同じ検証（`ca_file`・`chain_file`）をハンドシェイクの中と後で行う
 - **時間**：ハンドシェイクは 10 秒まで。ハンドシェイクの後は `udp_idle_secs`（データが両方向とも流れない時間）で終え、クライアントに close_notify を送る（`webrtc` と同じ）。転送先からのデータグラムは DTLS の 1 レコードに入る大きさ（クライアントの `record_size_limit`、なければ 16 KiB。DTLS 1.3 でクライアントが `record_size_limit` を送らないときは 16 KiB − 1）まで 1 つのデータグラムでクライアントへ送り（ハンドシェイクの MTU では切らない。経路が運べなければ IP が分ける）、それより大きいものは捨てる（`stats.dropped`）。送るための記憶はセッションごとに約 16 KiB
 - **ログ**：`conn.open` に `dtls_engine: "dtls13"`・`dtls_version`（`1.3` / `1.2`）・`dtls_group`（鍵交換。`X25519MLKEM768` など）、`conn.close`・`tls.error` に `dtls_engine`。cookie を求める答えはログに出さない（`debug` の `udp.drop` は捨てたものだけ）
-- 転送先への DTLS（`upstream.tls`）は今までどおり webrtc-rs の `dtls`（DTLS 1.2）
+- **ハンドシェイクの大きさと往復**：X25519MLKEM768 の鍵の共有はクライアントが約 1.2 KB（1216 バイト）、rproxy の ServerHello が 1120 バイトで、ClientHello は 1 つのデータグラムに収まらず断片になることがある。cookie はいつも求めるので、DTLS 1.3 でも HelloRetryRequest の往復が毎回 1 つ入る（DTLS 1.2 の HelloVerifyRequest と同じ数）。大きな UDP や IP の断片を落とす経路・ファイアウォールでは、X25519MLKEM768 を出すクライアントのハンドシェイクが通らないことがある（そのクライアントで古典的な鍵交換にすれば通る）
+- **クライアント証明書の CA の名前**：`client_auth` のあるルールは CertificateRequest に `ca_file` のルートの subject を入れる（`tcp` の TLS と同じ。`webrtc` は空）。クライアントが送る証明書を選ぶ手がかりになる。`ca_file` の CA が多いと CertificateRequest が大きくなる
+- **OpenSSL のクライアント（4.1 の `s_client -dtls1_3` など）で知られていること**：(1) 相手が `record_size_limit` を送らない DTLS 1.3 で 16 KiB ちょうどのレコードを OpenSSL が断る（openssl/openssl#34268、修正の PR は 2026-12 時点で未マージ）。rproxy は上のとおりそのときの上限を 16 KiB − 1 にしているので、転送先からの 16 KiB ちょうどのデータグラムは捨てる（`stats.dropped`）。(2) HelloRetryRequest の後の ServerHello のデータグラムが失われ、同じ flight の後ろが先に届くと、サーバが ACK の後に NewSessionTicket を送らない限り OpenSSL 4.1.1 のクライアントはハンドシェイクを終えない（openssl/openssl#34329）。dtls13 は既定で空の NewSessionTicket（有効期間 0、再開には使えない）を送り、rproxy はそのままにしているので通る（クライアントにはチケットが届くが、セッションの再開はしない）
+- 転送先への DTLS（`upstream.tls`）は今までどおり webrtc-rs の `dtls`（DTLS 1.2。dtls13 にはまだクライアントがない）
 
 ```json
 "client_auth": {"mode": "optional_no_verify", "ca_file": "/etc/rproxy/clients-root.pem"}

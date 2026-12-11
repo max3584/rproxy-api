@@ -1634,9 +1634,9 @@ async fn udp_survives_hostile_traffic() {
 		{"server_name": "q.test", "remote_addr": "127.0.0.1", "remote_port": quic.port()},
 		{"server_name": "d.test", "remote_addr": "127.0.0.1", "remote_port": dtls.port()},
 	]});
-	rules[2]["tls"] = json!({"mode": "terminate", "certificates": [{"cert_file": front.cert_file, "key_file": front.key_file}]});
-	// the same with dtls13 (#442)
-	rules[3]["tls"] = json!({"mode": "terminate", "dtls_engine": "dtls13", "certificates": [{"cert_file": front.cert_file, "key_file": front.key_file}]});
+	rules[2]["tls"] = json!({"mode": "terminate", "dtls_engine": "webrtc", "certificates": [{"cert_file": front.cert_file, "key_file": front.key_file}]});
+	// the same with dtls13 (#442; left out: the default from v0.4.26)
+	rules[3]["tls"] = json!({"mode": "terminate", "certificates": [{"cert_file": front.cert_file, "key_file": front.key_file}]});
 	let s = Server::start("udp", rules).await;
 
 	let legit = {
@@ -1659,7 +1659,7 @@ async fn udp_survives_hostile_traffic() {
 					}
 					4 => {
 						let got = dtls_echo(&pki, term, "t.test", &msg).await?;
-						(got == msg).then_some(()).ok_or_else(|| "DTLS (terminate) echo differs".to_string())
+						(got == msg).then_some(()).ok_or_else(|| "DTLS (terminate, webrtc) echo differs".to_string())
 					}
 					_ => {
 						let got = dtls_echo(&pki, term13, "t.test", &msg).await?;
