@@ -3018,7 +3018,7 @@ dependencies = [
 
 [[package]]
 name = "rproxy-api"
-version = "0.4.25"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "axum",

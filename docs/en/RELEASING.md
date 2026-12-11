@@ -32,6 +32,7 @@ After v0.4.0, **changes that only add shape (new settings, API endpoints, fields
 - **Live upgrades (`handoff`) within one minor are still guaranteed** ("Live upgrades and patches" below). The state handed over only grows (in a shape an older version can skip what it does not know), so rolling back to an older patch still hands over.
 - Once you use settings a newer patch added (token file fields or scopes, `RPROXY_*`), an older patch that does not know them may treat them as an error (for example, the token file rejects unknown fields). Remove those settings before rolling back. The "Added" section of the release notes says which version a setting needs.
 - The design is in docs/en/DESIGN-v0.4.x.md (from v0.4.1).
+- The same rules apply after v0.5.0 (additive shapes are patches, default switches go to the next minor). The design is in docs/en/DESIGN-v0.5.md.
 
 ### Before releasing v0.4.0
 

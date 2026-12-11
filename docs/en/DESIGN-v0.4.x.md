@@ -1,5 +1,7 @@
 日本語: [DESIGN-v0.4.x.md](../DESIGN-v0.4.x.md)
 
+Next design: [DESIGN-v0.5.md](DESIGN-v0.5.md) (v0.5.0: dtls13 becomes the default for DTLS termination; the details are in sections 28 and 28.1 of this document)
+
 # v0.4.x design: shutting down on SIGTERM, the certificate API, persisting rule sets
 
 > **Agreed design (2026-10-08, approved by the owner).** The rproxy-api part of the gaps found by the v0.4.0 acceptance tests (rproxy-gateway) and of #240 and #241. The rproxy-gateway and UI parts are in the designs of those repositories. Where the implementation departs from this is added to the last section, "6. Deviations in the implementation".
