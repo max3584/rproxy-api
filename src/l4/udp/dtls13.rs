@@ -145,7 +145,10 @@ impl Front {
 		self.count();
 	}
 
-	/// Brings `tls::dtls13::pending_hellos` up to date with this acceptor's.
+	/// Brings `tls::dtls13::pending_hellos` up to date with this acceptor's. Only on the timer
+	/// (`expire`, every `EXPIRE_EVERY` while the acceptor holds some, so once more after the last
+	/// is gone) and on drop: a datagram never touches the process-wide counter, which the shards
+	/// would contend for under a flood. The count lags by up to `EXPIRE_EVERY`.
 	fn count(&mut self) {
 		let now = self.acceptor.as_ref().map_or(0, |(a, _)| a.pending_hellos());
 		crate::tls::dtls13::note_pending(self.counted, now);
@@ -198,12 +201,6 @@ impl Front {
 		} else {
 			acceptor.validate(now, &address, data, out)
 		};
-		// a fragment of a ClientHello may have been kept, or old ones dropped: counted (tests)
-		let pending = acceptor.pending_hellos();
-		if pending != self.counted {
-			crate::tls::dtls13::note_pending(self.counted, pending);
-			self.counted = pending;
-		}
 		match accepted {
 			// a HelloRetryRequest / HelloVerifyRequest (or an alert, or an ACK of a fragmented
 			// hello): stateless. A full send buffer drops it: the client sends its hello again
