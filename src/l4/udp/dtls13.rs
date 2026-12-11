@@ -31,7 +31,7 @@ use tracing::{debug, info};
 
 use super::{
 	admit, dtls_backend, proxy_header, target_refused, targets_full, with_header, Admitted, Peer, Registered, Shard, Table, Upstream,
-	SESSION_QUEUE, SESSION_QUEUE_BYTES,
+	HANDED_OVER, SESSION_QUEUE, SESSION_QUEUE_BYTES,
 };
 use crate::core::bandwidth::{Dir, Gate};
 use crate::core::limits::Limiter;
@@ -112,7 +112,14 @@ impl ChooseConfig for RuleConfig {
 pub(super) struct Front {
 	ports: u16,
 	acceptor: Option<(Acceptor, Vec<u8>)>,
+	/// The acceptor's pending ClientHellos last counted in `tls::dtls13::pending_hellos`.
+	counted: usize,
 }
+
+/// How often the receive loop drops the pending fragmented ClientHellos past their time while
+/// it holds some (`Front::expire`). dtls13 does it on each ClientHello too, but after a flood
+/// none may come: without the timer the pool's memory (up to its budget) stayed taken.
+pub(super) const EXPIRE_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Room for a reply of the acceptor: a HelloRetryRequest or HelloVerifyRequest is at most three
 /// times the ClientHello's datagram (RFC 9147 §5.1), which is one datagram of the client.
@@ -120,7 +127,29 @@ const REPLY_LEN: usize = 4096;
 
 impl Front {
 	pub(super) fn new(ports: u16) -> Self {
-		Front { ports, acceptor: None }
+		Front { ports, acceptor: None, counted: 0 }
+	}
+
+	/// Whether the acceptor holds ClientHellos waiting for more fragments (the receive loop then
+	/// runs `expire` every `EXPIRE_EVERY`).
+	pub(super) fn pending(&self) -> bool {
+		self.acceptor.as_ref().is_some_and(|(a, _)| a.pending_hellos() > 0)
+	}
+
+	/// Drops the pending ClientHellos past their time (no new bytes for 5 s, or 20 s old), and
+	/// the pool's memory with them (`Acceptor::expire_pending`).
+	pub(super) fn expire(&mut self, now: Instant) {
+		if let Some((a, _)) = self.acceptor.as_mut() {
+			a.expire_pending(now);
+		}
+		self.count();
+	}
+
+	/// Brings `tls::dtls13::pending_hellos` up to date with this acceptor's.
+	fn count(&mut self) {
+		let now = self.acceptor.as_ref().map_or(0, |(a, _)| a.pending_hellos());
+		crate::tls::dtls13::note_pending(self.counted, now);
+		self.counted = now;
 	}
 
 	/// A datagram of `peer` for the acceptor: from an address without a session, or a new
@@ -169,6 +198,12 @@ impl Front {
 		} else {
 			acceptor.validate(now, &address, data, out)
 		};
+		// a fragment of a ClientHello may have been kept, or old ones dropped: counted (tests)
+		let pending = acceptor.pending_hellos();
+		if pending != self.counted {
+			crate::tls::dtls13::note_pending(self.counted, pending);
+			self.counted = pending;
+		}
 		match accepted {
 			// a HelloRetryRequest / HelloVerifyRequest (or an alert, or an ACK of a fragmented
 			// hello): stateless. A full send buffer drops it: the client sends its hello again
@@ -202,6 +237,12 @@ impl Front {
 			}
 			_ => {}
 		}
+	}
+}
+
+impl Drop for Front {
+	fn drop(&mut self) {
+		crate::tls::dtls13::note_pending(self.counted, 0);
 	}
 }
 
@@ -410,6 +451,8 @@ async fn session(
 		let timer = io.timeout();
 		tokio::select! {
 			_ = stop.cancelled() => return,
+			// the client's next flight reaches the new process (#174): this handshake cannot end
+			_ = shard.handed_over.cancelled() => return,
 			_ = sleep_until_opt(timer) => io.timer(),
 			d = from_client.recv() => match d {
 				None => return,
@@ -449,6 +492,7 @@ async fn session(
 		tokio::select! {
 			b = &mut backend => break Some(b),
 			_ = stop.cancelled() => break None,
+			_ = shard.handed_over.cancelled() => break None,
 			_ = sleep_until_opt(timer) => io.timer(),
 			d = from_client.recv() => match d {
 				None => break None,
@@ -502,6 +546,8 @@ async fn session(
 		let timer = io.timeout();
 		tokio::select! {
 			_ = stop.cancelled() => break mark.stopped(),
+			// handed over (#174): close_notify, and the client connects again to the new process
+			_ = shard.handed_over.cancelled() => break HANDED_OVER,
 			_ = sleep_until(deadline) => break "idle",
 			_ = sleep_until_opt(timer) => io.timer(),
 			d = from_client.recv() => match d {

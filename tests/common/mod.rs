@@ -1,6 +1,7 @@
 //! Shared test harness: a real control API on loopback plus echo backends.
 #![allow(dead_code)]
 
+pub mod dimpl_client;
 pub mod logs;
 pub mod mmdb;
 pub mod pki;

@@ -2,7 +2,8 @@
 //! running process hands its sockets to the binary on disk (SIGUSR2,
 //! `POST /admin/upgrade`). TCP connections the old process holds keep working
 //! until they end, new connections reach the new process, rules made through
-//! the API and the counters carry over, UDP goes on (a new session).
+//! the API and the counters carry over, UDP goes on (a new session), and the
+//! DTLS sessions the old process terminates end at once with close_notify.
 
 #![cfg(target_os = "linux")]
 
@@ -13,11 +14,14 @@ use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tokio::net::{TcpStream, UdpSocket};
 
+use common::dimpl_client::{Dimpl, Offer};
+use common::pki::Pki;
 use common::*;
 
 fn workdir(tag: &str) -> PathBuf {
@@ -436,6 +440,108 @@ async fn api_rules_and_http_counters_carry_over() {
 		assert!(Instant::now() < deadline, "{v}");
 		tokio::time::sleep(Duration::from_millis(50)).await;
 	}
+	drop(procs);
+	let _ = fs::remove_dir_all(dir);
+}
+
+/// A webrtc-rs DTLS 1.2 client of the server on `port`.
+async fn webrtc_client(pki: &Pki, port: u16) -> dtls::conn::DTLSConn {
+	let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+	sock.connect(("127.0.0.1", port)).await.unwrap();
+	let conn: Arc<dyn webrtc_util::conn::Conn + Send + Sync> = Arc::new(sock);
+	let config = dtls::config::Config {
+		roots_cas: pki.roots(),
+		server_name: "media.test".into(),
+		extended_master_secret: dtls::config::ExtendedMasterSecretType::Require,
+		..Default::default()
+	};
+	tokio::time::timeout(Duration::from_secs(5), dtls::conn::DTLSConn::new(conn, config, true, None)).await.unwrap().unwrap()
+}
+
+async fn webrtc_roundtrip(c: &dtls::conn::DTLSConn, msg: &str) -> String {
+	c.write(msg.as_bytes(), None).await.unwrap();
+	let mut buf = vec![0u8; 1500];
+	let n = tokio::time::timeout(Duration::from_secs(3), c.read(&mut buf, None)).await.unwrap().unwrap();
+	String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+
+/// The DTLS sessions the old process terminates (both engines) end with close_notify as soon as
+/// it has handed over: the clients' datagrams reach the new process, which has no session for
+/// them, and the old sessions would otherwise look alive to the clients until `udp_idle` (30 s).
+/// A client then connects again, from the same socket, to the new process; the old process,
+/// with nothing else open, ends long before its drain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dtls_sessions_end_with_close_notify_on_a_handoff() {
+	let dir = workdir("dtls");
+	let pki = Pki::new("handoff-dtls");
+	let cert = pki.server("front", &["media.test"]);
+	let backend = udp_backend("D:").await;
+	let (api, dtls13_port, webrtc_port) = (free_port(), free_udp_port(), free_udp_port());
+	let rule = |port: u16, engine: &str| {
+		format!(
+			"  - {{protocol: udp, listen_addr: 127.0.0.1, listen_port: {port}, remote_addr: 127.0.0.1, remote_port: {}, \
+			 tls: {{mode: terminate, {engine}certificates: [{{cert_file: '{}', key_file: '{}'}}]}}}}\n",
+			backend.port(),
+			cert.cert_file,
+			cert.key_file
+		)
+	};
+	// dtls13: the default
+	fs::write(dir.join("rproxy.yaml"), format!("version: 1\nrules:\n{}{}", rule(dtls13_port, ""), rule(webrtc_port, "dtls_engine: webrtc, "))).unwrap();
+	let mut procs = start(
+		&dir,
+		&[
+			("RPROXY_API_PORT", api.to_string()),
+			("RPROXY_HANDOFF_SOCKET", dir.join("handoff.sock").display().to_string()),
+			("RPROXY_HANDOFF_DRAIN", "60s".into()),
+			("RPROXY_CONFIG", dir.join("rproxy.yaml").display().to_string()),
+		],
+	);
+	let log = procs.log.clone();
+	let old = procs.pids[0];
+	let deadline = Instant::now() + Duration::from_secs(20);
+	while api_get(api, "/capabilities").await.is_none() {
+		assert!(Instant::now() < deadline, "API down:\n{}", fs::read_to_string(&log).unwrap_or_default());
+		tokio::time::sleep(Duration::from_millis(100)).await;
+	}
+	let mut c = Dimpl::connect(dtls13_port, Offer::Dtls13).await.unwrap();
+	assert_eq!(c.roundtrip("a").await, "D:a");
+	let w = webrtc_client(&pki, webrtc_port).await;
+	assert_eq!(webrtc_roundtrip(&w, "b").await, "D:b");
+
+	signal(old, libc::SIGUSR2);
+	let ready = wait_event(&log, "handoff.ready", 1).await;
+	procs.pids.push(ready["pid"].as_i64().unwrap() as i32);
+	wait_event(&log, "handoff.drain", 1).await;
+	let handed = Instant::now();
+
+	// close_notify to both clients, at once (not after udp_idle)
+	c.pump(Duration::from_secs(5), |c| c.closed).await.unwrap_or_else(|e| panic!("no close_notify: {e}\n{}", fs::read_to_string(&log).unwrap_or_default()));
+	let mut buf = vec![0u8; 1500];
+	let read = tokio::time::timeout(Duration::from_secs(5), w.read(&mut buf, None)).await;
+	assert!(matches!(read, Ok(Err(_))), "the webrtc session is closed: {read:?}");
+	assert!(handed.elapsed() < Duration::from_secs(5), "{:?}", handed.elapsed());
+	let closed = || lines(&log).into_iter().filter(|l| l["event"] == "conn.close" && l["reason"] == "handed over").count();
+	wait_until("the sessions' conn.close", &log, || closed() == 2).await;
+
+	// a new handshake from the same socket reaches the new process
+	let mut again = Dimpl::connect_on(c.sock, Offer::Dtls13).await.unwrap();
+	assert_eq!(again.roundtrip("c").await, "D:c");
+	let w2 = webrtc_client(&pki, webrtc_port).await;
+	assert_eq!(webrtc_roundtrip(&w2, "d").await, "D:d");
+
+	// the old process had nothing else open: it ends now, not after the 60 s drain
+	let deadline = Instant::now() + Duration::from_secs(15);
+	let status = loop {
+		if let Some(s) = procs.first.try_wait().unwrap() {
+			break s;
+		}
+		assert!(Instant::now() < deadline, "the old process did not end:\n{}", fs::read_to_string(&log).unwrap_or_default());
+		tokio::time::sleep(Duration::from_millis(100)).await;
+	};
+	assert!(status.success(), "{status:?}");
+	assert_eq!(closed(), 2, "the new process's sessions go on");
+	assert_eq!(again.roundtrip("e").await, "D:e");
 	drop(procs);
 	let _ = fs::remove_dir_all(dir);
 }

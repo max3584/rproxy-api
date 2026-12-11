@@ -41,6 +41,9 @@ const SESSION_QUEUE: usize = 1024;
 /// 1024 alone allowed 64 MiB), with no count of bytes kept on the way of each datagram.
 const SESSION_QUEUE_BYTES: usize = 2 << 20;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// `conn.close`'s reason of a DTLS session ended because its socket went to the process that
+/// took over (`Shard::handed_over`, #174).
+const HANDED_OVER: &str = "handed over";
 /// A session that has not seen a reply from its backend (DTLS terminate: has not finished
 /// its handshake) ends after this without datagrams (conntrack's unreplied, #354): a spoofed
 /// source sends one datagram and is never heard from again. `udp_idle` once replied.
@@ -145,6 +148,11 @@ struct Shard {
 	/// Ends the shard's sessions: the rule's `kill`, or its address taken off the rule
 	/// (`extra_listen_addrs`), which ends `serve` but not the rule.
 	ended: CancellationToken,
+	/// The socket went to the process that took over (a live upgrade, #174) and `serve` has
+	/// ended: the client's datagrams reach the new process, so the DTLS sessions this shard
+	/// terminates end now with close_notify and the clients connect again to the new process,
+	/// instead of waiting for `udp_idle`. Plain sessions go on as before.
+	handed_over: CancellationToken,
 }
 
 /// Takes a session out of its shard's table when it ends, however it ends (a panic too).
@@ -585,6 +593,7 @@ pub async fn serve(socket: UdpSocket, port: Arc<Port>, rt: Arc<Runtime>, offset:
 		sniffing: port.sniffing.clone(),
 		offset,
 		ended: rt.kill.child_token(),
+		handed_over: CancellationToken::new(),
 	});
 	let socket = shard.listener.clone();
 	let next_id = AtomicU64::new(0);
@@ -592,8 +601,17 @@ pub async fn serve(socket: UdpSocket, port: Arc<Port>, rt: Arc<Runtime>, offset:
 	let mut draining = false;
 	// `tls.dtls_engine: dtls13`: the shard's stateless acceptor, made at its first ClientHello
 	let mut front = dtls13::Front::new(port.ports);
+	// the acceptor's fragmented ClientHellos past their time are dropped on this timer, armed
+	// only while it holds some (one check of a flag per batch otherwise)
+	let expiry = tokio::time::sleep(Duration::ZERO);
+	tokio::pin!(expiry);
+	let mut expiring = false;
 
 	loop {
+		if !expiring && front.pending() {
+			expiry.as_mut().reset(tokio::time::Instant::now() + dtls13::EXPIRE_EVERY);
+			expiring = true;
+		}
 		tokio::select! {
 			biased;
 			_ = stop.cancelled(), if !draining => {
@@ -603,6 +621,10 @@ pub async fn serve(socket: UdpSocket, port: Arc<Port>, rt: Arc<Runtime>, offset:
 				draining = true;
 			}
 			_ = rt.kill.cancelled(), if draining => break,
+			_ = &mut expiry, if expiring => {
+				front.expire(Instant::now());
+				expiring = false;
+			}
 			received = socket.recv_batch(&mut batch) => match received {
 				Ok(_) => {
 					// `limits` (#165) and `proxy_protocol` (#312): None after one relaxed load when the rule has none
@@ -686,6 +708,9 @@ pub async fn serve(socket: UdpSocket, port: Arc<Port>, rt: Arc<Runtime>, offset:
 	// the address was taken off the rule (the rule itself goes on): its sessions end with it
 	if !rt.stop.is_cancelled() {
 		shard.ended.cancel();
+	} else if rt.handed_over.load(Ordering::Acquire) {
+		// handed over: no datagram of the clients comes here any more (#174)
+		shard.handed_over.cancel();
 	}
 }
 
@@ -1451,6 +1476,7 @@ async fn dtls_session(peer: Peer, from_client: mpsc::Receiver<Vec<u8>>, shard: &
 	};
 	let handshake = tokio::select! {
 		_ = stop.cancelled() => return,
+		_ = shard.handed_over.cancelled() => return,
 		_ = slot.state.given_up.cancelled() => {
 			rt.stats.dropped();
 			debug!(event = "udp.drop", rule = %rt.key, client = %client, reason = "given up for a newer DTLS handshake of its network");
@@ -1506,6 +1532,7 @@ async fn dtls_session(peer: Peer, from_client: mpsc::Receiver<Vec<u8>>, shard: &
 	let reason = loop {
 		tokio::select! {
 			_ = stop.cancelled() => break mark.stopped(),
+			_ = shard.handed_over.cancelled() => break HANDED_OVER,
 			_ = sleep_until(deadline) => break "idle",
 			read = dtls.read(&mut buf, None) => match read {
 				Ok(n) if !up.admit(&rt.bandwidth, n) => {
