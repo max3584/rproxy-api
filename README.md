@@ -48,6 +48,7 @@ sudo apt update && sudo apt install rproxy-api
 
 インストールしただけでは起動しない。`/etc/rproxy/rproxy.env` を書き換えてから `sudo systemctl enable --now rproxy-api` で起動する。
 API のトークンはインストール時に `/etc/rproxy/tokens` に生成される（UI の `RPROXY_API_TOKEN` に設定する）。
+apt リポジトリには新しい 5 つの版だけを置く。それより古い版は各版の [GitHub Release](https://github.com/max3584/rproxy-api/releases) の `.deb` を使う。
 パッケージの中身と、リポジトリの公開の仕組みは [docs/APT.md](docs/APT.md)。
 
 バックアップと復旧（何を取るか、DB と設定ファイルの取り方、戻す順番と確かめ方、新しいホストへの移し方、DB なしで動かす方法）は [docs/BACKUP.md](docs/BACKUP.md)。

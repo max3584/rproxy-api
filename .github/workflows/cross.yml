@@ -12,6 +12,7 @@ on:
       - Cargo.lock
       - scripts/build-release.sh
       - scripts/apt-repo.sh
+      - scripts/test-apt-repo.sh
       - .github/workflows/cross.yml
       - .github/workflows/release.yml
   workflow_dispatch:
@@ -107,3 +108,6 @@ jobs:
             grep -q "^Architecture: $arch" "pages/dists/stable/main/binary-$arch/Packages"
           done
           gpg --verify pages/dists/stable/InRelease
+      # the retention (the newest 5 versions per package and architecture) and apt_reindex
+      - name: scripts/test-apt-repo.sh
+        run: scripts/test-apt-repo.sh

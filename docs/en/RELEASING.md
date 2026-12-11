@@ -60,7 +60,7 @@ Done only in the repository being released (the other one's version is not bumpe
    - UI: create the tag and release with `gh release create vX.Y.Z --target <full ID of the merge commit>`. On publishing, `release.yml` builds and attaches `rproxy-ui_X.Y.Z-1_all.deb`. Once it is attached, run rproxy-api's `release.yml` by hand to publish it to apt (`gh workflow run release.yml -R max3584/rproxy-api -f ui_tag=vX.Y.Z`; rproxy-api is not built)
 3. **Release notes**: write "Main changes" in Japanese from the PRs merged in that milestone. The UI's release notes state the minimum rproxy-api version it needs (e.g. "rproxy-api v0.3.18 or later")
 4. **Close the milestone** and create the milestone for the next patch
-5. Confirm that it has been published via apt (the new version is visible with `apt-cache policy rproxy-api` / `apt-cache policy rproxy-ui`)
+5. Confirm that it has been published via apt (the new version is visible with `apt-cache policy rproxy-api` / `apt-cache policy rproxy-ui`). Also check that the GitHub Pages build did not fail (`gh api repos/max3584/rproxy-api/pages/builds?per_page=1` is `built`). apt keeps only the newest 5 versions of each package and architecture, and older ones come from the GitHub Releases (docs/en/APT.md, "Retained versions"; to redo just the removal of old versions, `gh workflow run release.yml -R max3584/rproxy-api -f apt_reindex=true`)
 
 ## Live upgrades and patches (#174, from v0.4)
 

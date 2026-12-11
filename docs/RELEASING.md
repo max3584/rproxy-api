@@ -60,7 +60,7 @@ v0.4.0 の後は、**形を足すだけの変更（新しい設定・API のエ�
    - UI: `gh release create vX.Y.Z --target <マージコミットの完全な ID>` でタグとリリースを作る。公開すると `release.yml` が `rproxy-ui_X.Y.Z-1_all.deb` を作って添付する。添付されたら、rproxy-api の `release.yml` を手動で実行して apt に載せる（`gh workflow run release.yml -R max3584/rproxy-api -f ui_tag=vX.Y.Z`。rproxy-api はビルドしない）
 3. **リリースノート**: そのマイルストーンでマージした PR から、日本語で「主な変更」を書く。UI のリリースノートには、必要な rproxy-api の最小の版（例「rproxy-api v0.3.18 以上」）を書く
 4. **マイルストーンを閉じ**、次のパッチのマイルストーンを作る
-5. apt で公開されたこと（`apt-cache policy rproxy-api` / `apt-cache policy rproxy-ui` で新しいバージョンが見える）を確かめる
+5. apt で公開されたこと（`apt-cache policy rproxy-api` / `apt-cache policy rproxy-ui` で新しいバージョンが見える）を確かめる。GitHub Pages の公開が失敗していないか（`gh api repos/max3584/rproxy-api/pages/builds?per_page=1` が `built`）も見る。apt にはパッケージとアーキテクチャごとに新しい 5 つの版だけを残し、古い版は GitHub Release から取る（docs/APT.md の「残す版」。古い版の削除だけをやり直すのは `gh workflow run release.yml -R max3584/rproxy-api -f apt_reindex=true`）
 
 ## 再起動なしの更新とパッチ（#174、v0.4 から）
 

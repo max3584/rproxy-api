@@ -35,7 +35,7 @@ Pushing a `v*` tag makes `.github/workflows/release.yml` do the following.
 GitHub Pages serves `https://max3584.github.io/rproxy-api/`. The management UI `rproxy-ui` (Architecture: all) is published in the same repository. rproxy-ui advances its version independently of rproxy-api (docs/RELEASING.md), so a tag push does not publish it. Once a UI release has `rproxy-ui_X.Y.Z-1_all.deb` attached, running `release.yml` by hand (`gh workflow run release.yml -R max3584/rproxy-api -f ui_tag=vX.Y.Z`) fetches it from the [TCP-UDP-rproxy-ui release](https://github.com/max3584/TCP-UDP-rproxy-ui/releases) and publishes just rproxy-ui. The layout is as follows.
 
 ```
-pool/main/r/<package>/<package>_<version>_<arch>.deb   rproxy-api and rproxy-ui. Past versions are kept too
+pool/main/r/<package>/<package>_<version>_<arch>.deb   rproxy-api and rproxy-ui. Only the newest 5 versions (below)
 dists/stable/main/binary-{amd64,arm64,armhf}/Packages{,.gz}
 dists/stable/{Release,InRelease,Release.gpg}
 rproxy-archive-keyring.gpg                                public key used for signed-by=
@@ -46,6 +46,15 @@ config/                                                   the config generator (
 `config/` is the config generator (https://max3584.github.io/rproxy-api/config/, #406). When `site/` changes on master, `.github/workflows/pages.yml` (`scripts/publish-config-page.sh`) rewrites `config/` only and never touches the apt repository (`dists/`, `pool/`, the key, `index.html`). The apt job of release.yml adds to a checkout of `gh-pages`, so `config/` stays, and when pages.yml pushed in between, it puts its commit on top (neither uses `--force`). Changes to `docs/apt-index.html` go up the next time the apt job runs.
 
 A package with the same version cannot be republished with different contents (`apt-repo.sh` stops it). To fix something, bump the version.
+
+### Retained versions (the newest 5)
+
+The apt repository keeps **only the newest 5 versions** of each package and architecture (the owner's decision). Get the `.deb` of an older version from its [GitHub Release](https://github.com/max3584/rproxy-api/releases) (for rproxy-ui, the [TCP-UDP-rproxy-ui releases](https://github.com/max3584/TCP-UDP-rproxy-ui/releases)) (`sudo apt install ./rproxy-api_X.Y.Z-1_amd64.deb`). GitHub Pages does not publish a site over 1 GB (keeping every version went over 1.1 GB, and v0.5.0 and rproxy-ui v0.4.17 were not published).
+
+- After adding the `.deb` files, `apt-repo.sh` removes the older versions from `pool/` and then rebuilds the index. Newer means Debian's version order (`dpkg --compare-versions`: `0.4.10` is newer than `0.4.9`, and `0.5.0~rc1` is older than `0.5.0`). The number to keep is the environment variable `APT_KEEP` (default 5).
+- When an added `.deb` is older than the versions kept (an old UI tag given as `ui_tag`, for example), it is not published and a warning is shown.
+- To remove old versions and re-sign the index without adding a `.deb`, run `gh workflow run release.yml -R max3584/rproxy-api -f apt_reindex=true` (running it again gives the same result).
+- `scripts/test-apt-repo.sh` checks the version order, the number kept, a run without `.deb` files, and the signatures (CI's `apt repository (dry run)`).
 
 
 ## Initial setup (once, by the repository administrator)

@@ -43,7 +43,7 @@ rproxy-api は、動いたまま新しいバイナリに入れ替えられる（
 
 ### パッケージ（.deb）
 
-`postinst` は動いているサービスを更新するとき、前の版と major.minor が同じなら SIGUSR2 で引き継ぎ、主プロセスが変わったのを確かめる（変わらなければ restart）。major.minor が違えば restart。引き継げない例外のパッチは `/usr/share/rproxy-api/restart-required` を入れて出す（docs/RELEASING.md）。apt で入れた VM では自動更新（下）は off のまま（apt と二重にしない）。
+`postinst` は動いているサービスを更新するとき、前の版と major.minor が同じなら SIGUSR2 で引き継ぎ、主プロセスが変わったのを確かめる（変わらなければ restart）。major.minor が違えば restart。引き継げない例外のパッチは `/usr/share/rproxy-api/restart-required` を入れて出す（docs/RELEASING.md）。apt で入れた VM では自動更新（下）は off のまま（apt と二重にしない）。apt（`apt install rproxy-api=X.Y.Z-1`）で入れられる・戻せるのは apt リポジトリにある新しい 5 つの版だけで、それより古い版は GitHub Release の `.deb` を使う（docs/APT.md の「残す版」）。
 
 ## 自動更新（コンテナ）
 

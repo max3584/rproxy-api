@@ -12,6 +12,8 @@ on:
   #   進めるので、UI のリリースの後に実行する
   # - sign_tag：rproxy-api のリリース済みのタグに、署名と自動更新のファイルを付け直す
   #   （タグの push の sign が失敗したとき）
+  # - apt_reindex：.deb を足さずに、apt リポジトリの古い版を消して（新しい 5 つを残す）索引を
+  #   署名し直す（docs/APT.md）
   workflow_dispatch:
     inputs:
       ui_tag:
@@ -20,6 +22,11 @@ on:
       sign_tag:
         description: "署名を付け直す rproxy-api のタグ（例 v0.4.0）"
         required: false
+      apt_reindex:
+        description: "apt リポジトリの古い版を消して索引を署名し直す（.deb は足さない）"
+        type: boolean
+        required: false
+        default: false
 
 jobs:
   # Alpine（musl）のコンテナで 6 つのターゲットをビルドする（#191）。musl の x86_64 はそのまま、ほかは
@@ -186,6 +193,9 @@ jobs:
   # (https://max3584.github.io/rproxy-api/). Needs the repository secrets
   # APT_GPG_PRIVATE_KEY (ASCII-armored secret key without a passphrase) and
   # APT_GPG_KEY_ID; skipped when they are not set. See docs/APT.md.
+  # The pool keeps the newest 5 versions of each package and architecture (apt-repo.sh's
+  # APT_KEEP; GitHub Pages refuses a site over 1 GB); older ones stay on the GitHub Releases.
+  # A manual run with apt_reindex only prunes and re-signs.
   # apt-ftparchive（apt-utils）は Debian の道具なので、ここだけ debian:13-slim のコンテナで動かす（#191。
   # 同じ手順を cross.yml の apt (dry run) が使い捨ての鍵で確かめる）
   apt:
@@ -193,7 +203,7 @@ jobs:
     if: >-
       always() &&
       ((github.event_name == 'push' && github.ref_type == 'tag' && needs.build.result == 'success') ||
-       (github.event_name == 'workflow_dispatch' && inputs.ui_tag != ''))
+       (github.event_name == 'workflow_dispatch' && (inputs.ui_tag != '' || inputs.apt_reindex)))
     runs-on: ubuntu-latest
     container: debian:13-slim
     concurrency:
@@ -247,7 +257,7 @@ jobs:
       # the UI has its own version numbers (docs/RELEASING.md): a tag push
       # publishes rproxy-api only, and the UI .deb comes by hand with ui_tag
       - name: Download rproxy-ui
-        if: steps.key.outputs.ok && github.event_name == 'workflow_dispatch'
+        if: steps.key.outputs.ok && github.event_name == 'workflow_dispatch' && inputs.ui_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -257,11 +267,16 @@ jobs:
           fi
           ls debs
 
+      # adds the .deb files (none with apt_reindex alone), keeps the newest 5 versions and re-signs
       - name: Update the repository
         if: steps.key.outputs.ok
+        shell: bash
         run: |
+          set -euo pipefail
           echo "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
-          scripts/apt-repo.sh pages debs/*.deb
+          shopt -s nullglob
+          debs=(debs/*.deb)
+          scripts/apt-repo.sh pages "${debs[@]}"
           cp docs/apt-index.html pages/index.html
 
       # gh-pages also has the config page (config/, .github/workflows/pages.yml, #406): the checkout above
@@ -276,8 +291,10 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
+          if [ "${{ github.event_name }}" = workflow_dispatch ] && [ -n "$UI_TAG" ]; then
             git commit -m "apt: rproxy-ui $UI_TAG"
+          elif [ "${{ github.event_name }}" = workflow_dispatch ]; then
+            git commit -m "apt: reindex (keep the newest 5 versions)"
           else
             git commit -m "apt: ${{ github.ref_name }}"
           fi
