@@ -869,6 +869,65 @@ async fn relay(
 	addr
 }
 
+/// #442: what a dtls13 client sends while its session connects to the backend waits in the session,
+/// but only as much as the session's queue would hold (`SESSION_QUEUE_BYTES`, 2 MiB): the rest is
+/// dropped and counted. Before, it was kept whole, and a client that kept sending while a DTLS
+/// backend did not answer (up to 10 s) grew rproxy's memory without a bound (4 clients: about 1 GB).
+#[tokio::test]
+async fn dtls13_bounds_what_waits_for_the_backend() {
+	let pki = Pki::new("dtls13-early-bound");
+	let front = pki.server("front", &["front.test"]);
+	let back = pki.server("back", &["back.test"]);
+	let listener = dtls::listener::listen(
+		"127.0.0.1:0",
+		Config { certificates: vec![back.dtls()], extended_master_secret: ExtendedMasterSecretType::Require, ..Default::default() },
+	)
+	.await
+	.unwrap();
+	let backend = listener.addr().await.unwrap();
+	tokio::spawn(async move {
+		while let Ok((conn, _)) = listener.accept().await {
+			tokio::spawn(async move {
+				let mut buf = vec![0u8; 1500];
+				while conn.recv(&mut buf).await.is_ok() {}
+			});
+		}
+	});
+	// the backend answers rproxy only 4 s after its first datagram
+	let first: Arc<std::sync::OnceLock<std::time::Instant>> = Arc::default();
+	let slow_backend = relay(backend, |_| Some(Duration::ZERO), move |_| {
+		let first = *first.get_or_init(std::time::Instant::now);
+		Some((first + Duration::from_secs(4)).saturating_duration_since(std::time::Instant::now()))
+	})
+	.await;
+	let h = harness().await;
+	let port = free_udp_port();
+	let tls = json!({
+		"mode": "terminate",
+		"certificates": [{"cert_file": front.cert_file, "key_file": front.key_file}],
+		"upstream": {"tls": true, "server_name": "back.test", "ca_file": pki.ca_file},
+	});
+	let (status, v) = h.post(dtls_rule(port, slow_backend, tls)).await;
+	assert_eq!(status, StatusCode::CREATED, "{v}");
+	let mut c = Dimpl::connect(port, Offer::Dtls13).await.unwrap();
+	// 3 MiB while the backend connects, paced so that the session's queue never overflows
+	let chunk = vec![0x55u8; 1024];
+	for i in 0..3 * 1024 {
+		c.dtls.send_application_data(&chunk).unwrap();
+		c.flush().await.unwrap();
+		if i % 64 == 63 {
+			tokio::time::sleep(Duration::from_millis(5)).await;
+		}
+	}
+	tokio::time::sleep(Duration::from_secs(5)).await;
+	let path = format!("/rules/udp/127.0.0.1/{port}");
+	let v = wait_for(&h, &path, |v| v["stats"]["total_connections"] == 1 && v["stats"]["rx_bytes"].as_u64() > Some(0)).await;
+	let (rx, dropped) = (v["stats"]["rx_bytes"].as_u64().unwrap(), v["stats"]["dropped"].as_u64().unwrap());
+	assert!(rx <= 2 << 20, "at most the queue's 2 MiB went on: {v}");
+	assert!(rx >= 1 << 20, "what was kept went on: {v}");
+	assert!(dropped >= 512, "the rest was dropped and counted: {v}");
+}
+
 /// #442: while a dtls13 session connects to its backend (DTLS towards it can take seconds), it
 /// still answers the client: a DTLS 1.2 client whose server's last flight (ChangeCipherSpec and
 /// Finished) was lost sends its own again, and the session sends that flight again then
