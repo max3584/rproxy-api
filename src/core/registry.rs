@@ -1399,6 +1399,7 @@ impl Registry {
 			bandwidth: Default::default(),
 			stop: kill.child_token(),
 			kill,
+			handed_over: Default::default(),
 			tracker: TaskTracker::new(),
 		});
 
@@ -2324,6 +2325,8 @@ impl Registry {
 		let mut trackers = vec![];
 		for (_, entry) in &entries {
 			if let Entry::Running(r) = entry {
+				// before `stop`: a UDP receive loop that ends on it ends its DTLS sessions too
+				r.rt.handed_over.store(true, std::sync::atomic::Ordering::Release);
 				r.rt.stop.cancel();
 				r.rt.tracker.close();
 				trackers.push(r.rt.tracker.clone());

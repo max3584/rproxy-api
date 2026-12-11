@@ -205,6 +205,10 @@ pub struct Runtime {
 	pub stop: CancellationToken,
 	/// Closes established connections. `stop` is its child, so this stops everything.
 	pub kill: CancellationToken,
+	/// The rule's sockets went to the process that took over (a live upgrade, #174), set before
+	/// `stop`: the shards' receive loops end, and the DTLS sessions they terminate end with
+	/// close_notify (the client's datagrams reach the new process now, `l4::udp::serve`).
+	pub handed_over: std::sync::atomic::AtomicBool,
 	pub tracker: TaskTracker,
 }
 

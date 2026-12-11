@@ -28,3 +28,11 @@ The rule of "After v0.4.0" in docs/en/RELEASING.md: changes that only add shape 
 ## 4. How v0.5.x goes on
 
 After v0.5.0 the rules of "After v0.4.0" (docs/en/RELEASING.md) stay: changes that only add shape are patches (v0.5.1, v0.5.2, ...), default switches and breaking changes go to the next minor. Live upgrades within one minor are still guaranteed. Designs added in v0.5.x are appended to this document.
+
+## 5. v0.5.1
+
+No change of shape; fixes found after dtls13 became the default (details in DESIGN-v0.4.x.md 28.):
+
+- A bound on the client's data while its backend connects (`SESSION_QUEUE_BYTES`, #455).
+- On a live upgrade (handoff within the minor), the DTLS sessions the old process terminates (both engines) end at once with a close_notify, so the clients reconnect to the new process right away (up to v0.5.0 they looked dead until `udp_idle`; docs/en/UPGRADE.md).
+- The memory of fragmented ClientHellos is given back once they are past their time, without waiting for the next ClientHello (a timer of the receive loop).

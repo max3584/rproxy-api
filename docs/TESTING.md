@@ -225,6 +225,7 @@ DTLS を終端する試験は、2 つの実装（`tls.dtls_engine`：既定の `
 | `dtls13_sessions_end_when_idle_and_many_clients_are_served` | `udp_idle_secs` で終わり（`reason: idle`）、クライアントに close_notify が届く。40 のクライアント（1.3 と 1.2）が同時にそれぞれのセッションを持つ |
 | `tests/dtls13_admission.rs` の `a_refused_client_costs_no_build` | dtls13 は受け入れの後に接続を組み立てる（#442、dtls13 #19）：枠 1 のルールに cookie つきの同じ ClientHello を 300 回送ると `stats.limited` は 300 増え、組み立て（鍵交換・署名）は 0 回、答えも返らない。枠が空けば同じ ClientHello で組み立てて最初の flight を返す（数えるのは `tls::dtls13::connections_built`。プロセスごとの数なので試験のバイナリを分けている） |
 | `dtls13_answers_the_client_while_the_backend_connects` | 転送先への DTLS が 6 秒かかる間も、rproxy の最初の flight 6（ChangeCipherSpec）を失った DTLS 1.2 のクライアントの flight 5 の送り直しに答えてハンドシェイクが終わり、その間に送ったデータはつながってから届く（間に落とす・遅らせる UDP の中継 `relay`） |
+| `dtls13_gives_back_pending_client_hellos_without_another_hello` | 断片の ClientHello の最初の断片（8 つの送信元）は受け付け役が持ち、ClientHello がもう来なくても、時間（新しい断片がないまま 5 秒）を過ぎたら受信のループのタイマーが捨てる（v0.5.1。前は次の ClientHello まで記憶が残った。数は試験のための `tls::dtls13::pending_hellos`） |
 
 ## 結合テスト：データの完全性（`tests/integrity.rs`、#134）
 
@@ -344,6 +345,7 @@ v0.4 の設定（docs/DESIGN-v0.4.md）の形をまとめて確かめる。v0.4.
 | `tcp_connections_survive_and_new_ones_go_to_the_new_process` | 引き継ぎの前に開いた TCP の接続（固定ルールと API のルール）は古いプロセスが最後まで運ぶ。引き継ぎの後の新しい接続は新しいプロセスのもの（`/proc` でサーバ側のソケットの持ち主を確かめる）。UDP は新しいセッションで続く。API のルール（`targets`・`allow_from`）がそのまま移る。制御 API の TCP と Unix ソケットも移る。`rproxy_process_start_time_seconds` は変わらない。古いプロセスは接続が終わると正常に終わり、統計の数は減らず、古いプロセスが待っている間に数えた分も足される（接続数とバイト数がぴったり）。2 回目の引き継ぎを Unix ソケットの `POST /admin/upgrade` で。最後に普通に止めるとソケットのファイルを消す |
 | `api_rules_and_http_counters_carry_over` | `persist: true` のトークンのルールが DB を読み直さずに `origin: "api"`・`created_by`・`created_at`・`persisted` のまま戻る。`stats.http` のルートごとの数が引き継がれて、その後も増える |
 | `a_failed_handoff_keeps_the_old_process` | 新しいプロセスにつなげない（引き継ぎ用のソケットのディレクトリがない）と `handoff.failed` で、古いプロセスが動き続ける。`rproxy_handoffs_total{outcome="failed"}`・`rproxy_build_info`。TCP からの `POST /admin/upgrade` は既定で 403 |
+| `dtls_sessions_end_with_close_notify_on_a_handoff` | 古いプロセスが終端している DTLS のセッション（`dtls13`・`webrtc`）は、引き継いだらすぐ close_notify で終わる（`reason: handed over`。前は `udp_idle` まで止まったセッションに見えた）。クライアントは同じソケットから新しいプロセスにつなぎ直せ、古いプロセスは drain の 60 秒を待たずに終わる（v0.5.1） |
 
 ## 結合テスト：引き継ぎの写しと変更（`tests/handoff_freeze.rs`、#305、v0.4.15）
 

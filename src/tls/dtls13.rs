@@ -42,6 +42,26 @@ pub fn connections_built() -> u64 {
 	BUILT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Fragmented ClientHellos the acceptors of this process hold, waiting for the rest
+/// (`l4::udp::dtls13::Front`). Only for tests that show they are given back.
+static PENDING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// An acceptor's pending ClientHellos went from `before` to `now` (`l4::udp::dtls13`).
+pub(crate) fn note_pending(before: usize, now: usize) {
+	use std::sync::atomic::Ordering::Relaxed;
+	if now > before {
+		PENDING.fetch_add(now - before, Relaxed);
+	} else if before > now {
+		PENDING.fetch_sub(before - now, Relaxed);
+	}
+}
+
+/// The fragmented ClientHellos pending now in every acceptor (tests).
+#[doc(hidden)]
+pub fn pending_hellos() -> usize {
+	PENDING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The crypto provider of every dtls13 object (aws-lc-rs, as rustls in rproxy, #439).
 pub fn provider() -> Arc<dyn CryptoProvider> {
 	static PROVIDER: LazyLock<Arc<dyn CryptoProvider>> = LazyLock::new(dtls13::crypto::aws_lc_rs::provider);
