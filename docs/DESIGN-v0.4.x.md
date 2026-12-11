@@ -1,5 +1,7 @@
 English: [DESIGN-v0.4.x.md](en/DESIGN-v0.4.x.md)
 
+次の版の設計：[DESIGN-v0.5.md](DESIGN-v0.5.md)（v0.5.0：DTLS の終端の既定を dtls13 に。詳細はこの文書の 28.・28.1）
+
 # v0.4.x の設計: SIGTERM での終わり方、証明書の API、組の保存
 
 > **決めた設計（2026-10-08、オーナーの了承）**。v0.4.0 の受け入れテスト（rproxy-gateway）で分かった穴と、#240・#241 のうち rproxy-api の分。rproxy-gateway・UI の分は、それぞれのリポジトリの設計に書く。実装で変えたところは最後の「6. 実装での設計との違い」に足していく。
