@@ -261,7 +261,7 @@ curl --unix-socket /run/rproxy/api.sock -H "Authorization: Bearer $ADMIN_TOKEN" 
 |---|---|
 | `tls.mode: passthrough`（既定） | 暗号化されたまま流す |
 | `tls.mode: sni` | ClientHello のサーバ名で転送先を振り分ける（復号しない。tcp は TLS、udp は DTLS と QUIC（HTTP/3 など）。docs/API.md の「UDP のサーバ名での振り分け」） |
-| `tls.mode: terminate` | rproxy で TLS（tcp）/ DTLS（udp）を終端する。SNI での証明書の選択、mTLS（`client_auth`）、ALPN、転送先への再暗号化（`upstream`）に対応。DTLS は `tls.dtls_engine: dtls13`（v0.4.26、オプトイン）で DTLS 1.3・X25519MLKEM768・状態を持たない cookie にできる（docs/API.md の「DTLS の実装（`dtls_engine`）」）。`tls.routes` の `passthrough: true` の名前だけは終端せずにそのまま流せる（L7 のルールと同じポートでも） |
+| `tls.mode: terminate` | rproxy で TLS（tcp）/ DTLS（udp）を終端する。SNI での証明書の選択、mTLS（`client_auth`）、ALPN、転送先への再暗号化（`upstream`）に対応。DTLS は v0.5.0 から既定で dtls13（DTLS 1.3 と 1.2・X25519MLKEM768・状態を持たない cookie）。v0.4 までの webrtc-rs の DTLS 1.2 は `tls.dtls_engine: webrtc` と書いたときだけ（docs/API.md の「DTLS の実装（`dtls_engine`）」）。`tls.routes` の `passthrough: true` の名前だけは終端せずにそのまま流せる（L7 のルールと同じポートでも） |
 | `starttls: smtp / imap / pop3` | STARTTLS の手前の平文のやり取りに rproxy が答え、TLS を終端する |
 | `listen_port_end` | ポート範囲をまとめて転送する（RTP、TURN のリレー、WebRTC のメディア、FTP のパッシブモード） |
 
