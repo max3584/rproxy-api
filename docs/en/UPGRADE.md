@@ -43,7 +43,7 @@ The unit is `Type=notify` with `NotifyAccess=all` (`READY=1` once started; in a 
 
 ### Package (.deb)
 
-When a running service is upgraded, `postinst` hands it over with SIGUSR2 if the previous version has the same major.minor, and checks that the main process changed (otherwise it restarts). Another major.minor restarts. An exception patch that cannot be handed over ships `/usr/share/rproxy-api/restart-required` (docs/en/RELEASING.md). On VMs installed with apt the self-update (below) stays off (not twice with apt).
+When a running service is upgraded, `postinst` hands it over with SIGUSR2 if the previous version has the same major.minor, and checks that the main process changed (otherwise it restarts). Another major.minor restarts. An exception patch that cannot be handed over ships `/usr/share/rproxy-api/restart-required` (docs/en/RELEASING.md). On VMs installed with apt the self-update (below) stays off (not twice with apt). apt (`apt install rproxy-api=X.Y.Z-1`) can install or go back only to the newest 5 versions in the apt repository; for older ones, use the `.deb` on the GitHub Release (docs/en/APT.md, "Retained versions").
 
 ## Self-update (containers)
 

@@ -35,7 +35,7 @@ CI の `Debian package` ジョブ（`scripts/test-deb.sh`）が、実際にイ�
 `https://max3584.github.io/rproxy-api/` を GitHub Pages が配る。管理 UI の `rproxy-ui`（Architecture: all）も同じリポジトリに載せる。rproxy-ui は rproxy-api とは別に版を進めるので（docs/RELEASING.md）、タグの push では載せない。UI のリリースに `rproxy-ui_X.Y.Z-1_all.deb` が添付されたら、`release.yml` を手動で実行する（`gh workflow run release.yml -R max3584/rproxy-api -f ui_tag=vX.Y.Z`）と、[TCP-UDP-rproxy-ui のリリース](https://github.com/max3584/TCP-UDP-rproxy-ui/releases) から取ってきて rproxy-ui だけを載せる。構成は次のとおり。
 
 ```
-pool/main/r/<パッケージ>/<パッケージ>_<version>_<arch>.deb   rproxy-api と rproxy-ui。過去のバージョンも残す
+pool/main/r/<パッケージ>/<パッケージ>_<version>_<arch>.deb   rproxy-api と rproxy-ui。新しい 5 つの版だけ（下）
 dists/stable/main/binary-{amd64,arm64,armhf}/Packages{,.gz}
 dists/stable/{Release,InRelease,Release.gpg}
 rproxy-archive-keyring.gpg                                signed-by= に使う公開鍵
@@ -46,6 +46,15 @@ config/                                                   設定ジェネレー�
 `config/` は設定ジェネレータ（https://max3584.github.io/rproxy-api/config/ 、#406）で、master の `site/` が変わると `.github/workflows/pages.yml`（`scripts/publish-config-page.sh`）が `config/` だけを書き換える。apt の置き場（`dists/`・`pool/`・鍵・`index.html`）には触らない。release.yml の apt ジョブは `gh-pages` を取ってきて足すので `config/` はそのまま残り、間に pages.yml が push していたら自分のコミットをその上に載せ直す（どちらも `--force` しない）。`docs/apt-index.html` の変更は、次に apt ジョブが動いたときに載る。
 
 同じバージョンのパッケージを中身を変えて出し直すことはできない（`apt-repo.sh` が止める）。直すときはバージョンを上げる。
+
+### 残す版（新しい 5 つ）
+
+apt リポジトリには、パッケージとアーキテクチャごとに**新しい 5 つの版だけ**を置く（オーナーの決定）。それより古い版の `.deb` は、各版の [GitHub Release](https://github.com/max3584/rproxy-api/releases)（rproxy-ui は [TCP-UDP-rproxy-ui のリリース](https://github.com/max3584/TCP-UDP-rproxy-ui/releases)）から取る（`sudo apt install ./rproxy-api_X.Y.Z-1_amd64.deb`）。GitHub Pages は 1 GB を超えるサイトを公開しないため（すべての版を残していたら 1.1 GB を超え、v0.5.0 と rproxy-ui v0.4.17 が公開されなかった）。
+
+- `apt-repo.sh` が `.deb` を足した後に、`pool/` の古い版を消してから索引を作り直す。新しさは Debian の版の順（`dpkg --compare-versions`。`0.4.10` は `0.4.9` より新しく、`0.5.0~rc1` は `0.5.0` より古い）。残す数は環境変数 `APT_KEEP`（既定 5）。
+- 足した `.deb` が残す版より古いとき（古い UI のタグを `ui_tag` で載せたときなど）は、載せずに警告を出す。
+- `.deb` を足さずに古い版の削除と索引の署名だけをやり直すには、`gh workflow run release.yml -R max3584/rproxy-api -f apt_reindex=true`（何度実行しても同じ結果）。
+- `scripts/test-apt-repo.sh` が、版の順・残す数・`.deb` なしの実行・署名を確かめる（CI の `apt repository (dry run)`）。
 
 
 ## 初回の準備（リポジトリの管理者が 1 回だけ）
