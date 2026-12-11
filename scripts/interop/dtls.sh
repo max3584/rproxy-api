@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # DTLS termination against OpenSSL's s_client, for both engines (`tls.dtls_engine`, #442): dtls13 with DTLS 1.3
 # (OpenSSL 4.1 or later: the first with DTLS 1.3) and DTLS 1.2, X25519MLKEM768, the cookie exchange, client
-# certificates and ECDSA P-256 / P-384 / Ed25519 server keys; webrtc (the default) with DTLS 1.2 as before.
-# Needs no root: rproxy and a UDP echo backend (python3) on loopback ports.
+# certificates and ECDSA P-256 / P-384 / Ed25519 server keys, a lost ServerHello (openssl/openssl#34329); webrtc
+# (the default) with DTLS 1.2 as before. Needs no root: rproxy, a UDP echo backend and a relay that drops one
+# datagram (python3, dtls-drop.py) on loopback ports.
 #
 #   cargo build && OPENSSL=/path/to/openssl-4.1/apps/openssl scripts/interop/dtls.sh
 #
@@ -20,6 +21,7 @@ API_PORT=${API_PORT:-18410}
 API=http://127.0.0.1:$API_PORT
 BACKEND=${BACKEND_PORT:-16100}
 BASE=${BASE_PORT:-26100}
+DROP=${DROP_PORT:-16101}
 PIDS=()
 
 fail() { echo "FAIL: $*" >&2; tail -n 30 "$WORK"/*.log >&2 || true; exit 1; }
@@ -56,6 +58,20 @@ issue p256 media.test server.ext ec -pkeyopt ec_paramgen_curve:P-256
 issue p384 media.test server.ext ec -pkeyopt ec_paramgen_curve:P-384
 issue ed25519 media.test server.ext ed25519
 issue alice alice client.ext ec -pkeyopt ec_paramgen_curve:P-256
+# P-384 under two intermediate CAs, all three sent (chain-384.pem): a server flight longer than dtls13's MTU
+printf 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n' > "$WORK/inter.ext"
+under() { # under <issuer> <name> <subject> <ext>: a P-384 key and certificate issued by <issuer>
+	"$OPENSSL" req -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes -subj "/CN=$3" -keyout "$WORK/$2.key" \
+		-out "$WORK/$2.csr" 2>/dev/null
+	"$OPENSSL" x509 -req -in "$WORK/$2.csr" -CA "$WORK/$1.pem" -CAkey "$WORK/$1.key" -CAcreateserial -days 2 \
+		-extfile "$WORK/$4" -out "$WORK/$2.pem" 2>/dev/null
+	chmod 600 "$WORK/$2.key"
+}
+under ca inter1 interop-intermediate-1 inter.ext
+under inter1 inter2 interop-intermediate-2 inter.ext
+under inter2 leaf-384 media.test server.ext
+cat "$WORK/leaf-384.pem" "$WORK/inter2.pem" "$WORK/inter1.pem" > "$WORK/chain-384.pem"
+cp "$WORK/leaf-384.key" "$WORK/chain-384.key"
 
 echo "== backend (UDP echo, E: in front) and rproxy"
 python3 -c '
@@ -82,18 +98,20 @@ rule() { # rule <port> <key> <engine or ""> [client_auth json]
 		-d "{\"protocol\":\"udp\",\"listen_addr\":\"127.0.0.1\",\"listen_port\":$port,\"remote_addr\":\"127.0.0.1\",\"remote_port\":$BACKEND,\"tls\":$tls}")
 	[ "$code" = 201 ] || fail "rule $port: $code $(cat "$WORK/resp")"
 }
-P256=$BASE P384=$((BASE + 1)) ED25519=$((BASE + 2)) MTLS=$((BASE + 3)) WEBRTC=$((BASE + 4))
+P256=$BASE P384=$((BASE + 1)) ED25519=$((BASE + 2)) MTLS=$((BASE + 3)) WEBRTC=$((BASE + 4)) CHAIN=$((BASE + 5))
 rule "$P256" p256 dtls13
 rule "$P384" p384 dtls13
 rule "$ED25519" ed25519 dtls13
 rule "$MTLS" p256 dtls13 "{\"mode\":\"required\",\"ca_file\":\"$WORK/ca.pem\"}"
 rule "$WEBRTC" p256 ""
+rule "$CHAIN" chain-384 dtls13
 
-# client <name> <port> <s_client flags...>: one handshake, "ping-<name>" sent, the echo expected back
+# client <name> <port> <s_client flags...>: one handshake, "ping-<name>" sent, the echo expected back (stdin is
+# held open CLIENT_WAIT seconds, 1.5 by default)
 client() {
 	local name=$1 port=$2
 	shift 2
-	(printf 'ping-%s\n' "$name"; sleep 1.5) | timeout 10 "$OPENSSL" s_client -connect "127.0.0.1:$port" -servername media.test \
+	(printf 'ping-%s\n' "$name"; sleep "${CLIENT_WAIT:-1.5}") | timeout 10 "$OPENSSL" s_client -connect "127.0.0.1:$port" -servername media.test \
 		-CAfile "$WORK/ca.pem" -verify_return_error -msg "$@" > "$WORK/s_client-$name.log" 2>&1 || true
 	grep -q "E:ping-$name" "$WORK/s_client-$name.log" || { cat "$WORK/s_client-$name.log" >&2; fail "$name: no echo"; }
 	grep -q 'Verify return code: 0 (ok)' "$WORK/s_client-$name.log" || fail "$name: the chain was not verified"
@@ -139,6 +157,32 @@ if [ "$DTLS13" = 1 ]; then
 	done
 	for job in "${MANY[@]}"; do wait "$job" || fail "not every client got through"; done
 	echo "20 clients: each got its echo"
+
+	# openssl/openssl#34329: OpenSSL 4.1.1's client does not finish its handshake when the server's datagram with
+	# the ServerHello (after the HelloRetryRequest) is lost while a later datagram of the same flight (encrypted
+	# records up to the Finished) arrives, unless the server sends a NewSessionTicket after its ACK. dtls13 sends an
+	# empty one by default (ServerConfigBuilder::with_empty_session_ticket: ticket_lifetime 0, no resumption; dtls13
+	# docs/DESIGN.md "As implemented (M9)" and §9.5, issue 2), and rproxy keeps that default, so the client gets
+	# through. rproxy has no setting to turn the ticket off, so the case without it is not run here (dtls13's own
+	# interop harness shows the stall with DTLS13_TICKET=0). The flight has to span datagrams: rproxy has no MTU
+	# setting and dtls13 packs into 1200 bytes, which a P-256 certificate alone fits, so the rule serves P-384 under
+	# two intermediate CAs (chain-384.pem, about 1.6 KB of flight): the ServerHello and the start of the encrypted
+	# records in the first datagram, the rest up to the Finished after it. -groups X25519 keeps the ServerHello whole
+	# (an X25519MLKEM768 one alone is about 1.2 KB), as in the issue. dtls-drop.py picks the datagram by content (the
+	# first plaintext ServerHello after the HelloRetryRequest), not by position.
+	echo "== dtls13, DTLS 1.3, the ServerHello lost after the HelloRetryRequest (openssl#34329)"
+	python3 "$ROOT/scripts/interop/dtls-drop.py" "$DROP" "$CHAIN" > "$WORK/drop.log" 2>&1 &
+	PIDS+=($!)
+	sleep 0.3
+	CLIENT_WAIT=5 client lost-server-hello "$DROP" -dtls1_3 -groups X25519
+	cat "$WORK/drop.log"
+	grep -q 'ServerHello: dropped' "$WORK/drop.log" || fail "lost-server-hello: no ServerHello was dropped"
+	# the pattern of the issue: the rest of the flight arrived before the ServerHello came again
+	grep -q 'reproduced' "$WORK/drop.log" || fail "lost-server-hello: nothing of the flight arrived after the drop"
+	grep -q 'ServerHello again' "$WORK/drop.log" || fail "lost-server-hello: the ServerHello was not resent"
+	# the empty ticket that lets OpenSSL 4.1.1 finish
+	expect lost-server-hello 'NewSessionTicket'
+	echo "lost ServerHello: the client finished and its data went through (the empty NewSessionTicket)"
 fi
 
 echo "== dtls13, DTLS 1.2"
