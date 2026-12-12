@@ -1135,7 +1135,8 @@ async fn dtls13_towards_the_backend_presents_a_client_certificate() {
 }
 
 /// v0.5.2: a datagram larger than the handshake's MTU goes to and comes back from a dtls13 backend
-/// whole (one record each way, up to what the protocol allows; the webrtc engine reads 8 KiB at most)
+/// whole (one record each way, up to what the protocol allows: 2^14 − 1 bytes in DTLS 1.3 without the
+/// backend's record_size_limit; the webrtc engine reads 8 KiB at most); a larger one is dropped alone
 #[tokio::test]
 async fn dtls13_towards_the_backend_carries_large_datagrams() {
 	let pki = Pki::new("dtls13-up-large");
@@ -1146,8 +1147,18 @@ async fn dtls13_towards_the_backend_carries_large_datagrams() {
 	let (port, status, v) = front_rule(&h, &front, backend, dtls_upstream("dtls13", &pki)).await;
 	assert_eq!(status, StatusCode::CREATED, "{v}");
 	let mut c = Dimpl::connect(port, Offer::Dtls13).await.unwrap();
-	for len in [1, 1500, 9000, 12_000] {
+	// 16,381: the echo (2 bytes more) is the largest record rproxy's dtls13 termination sends back to
+	// rproxy's client, which announces no record_size_limit (2^14 − 1)
+	for len in [1, 1500, 9000, 12_000, 16_381] {
 		let msg: String = std::iter::repeat_n('x', len).collect();
 		assert_eq!(c.roundtrip(&msg).await.len(), len + 2, "{len}");
 	}
+	// one byte more than a DTLS 1.3 record towards a backend without record_size_limit carries: that
+	// datagram alone is dropped and counted, the session goes on
+	let path = format!("/rules/udp/127.0.0.1/{port}");
+	let dropped = h.get(&path).await.1["stats"]["dropped"].as_u64().unwrap();
+	c.dtls.send_application_data(&vec![b'y'; 16_384]).unwrap();
+	assert!(c.pump(Duration::from_secs(1), |c| !c.received.is_empty()).await.is_err(), "not forwarded");
+	wait_for(&h, &path, |v| v["stats"]["dropped"].as_u64() > Some(dropped)).await;
+	assert_eq!(c.roundtrip("after").await, "L:after");
 }

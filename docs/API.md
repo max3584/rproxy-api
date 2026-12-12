@@ -305,7 +305,7 @@ tls:
 - **クライアント証明書**：`cert_file`・`key_file`（・`chain_file`）を、転送先が求めたときに出す。鍵は終端と同じく PKCS#8 の ECDSA P-256・P-384・Ed25519（RSA は `tls_config`）。転送先の証明書の鍵も同じ種類だけ
 - **鍵交換**：`key_exchange`（省略は `global.tls_client.key_exchange`）に従う。`post_quantum` は X25519MLKEM768 を先に出し、X25519 の鍵も一緒に送る（ML-KEM のない転送先も往復が増えない）。`classic` は X25519・P-256・P-384 だけ。X25519MLKEM768 の鍵を持つ ClientHello は約 1.4 KB で、2 つのデータグラムに分かれる（ハンドシェイクの MTU は 1200 バイト）。ClientHello を 1 つのデータグラムでしか受けない転送先（OpenSSL の `DTLSv1_listen`、`s_server -listen` など）・大きな UDP を落とす経路には `classic` を使う。`webrtc` には `key_exchange` は効かない
 - **時間**：ハンドシェイクは 10 秒まで（`webrtc` と同じ）。その間もクライアントの側は動き、ルールの停止・引き継ぎではすぐ close_notify で終える。その後は `udp_idle_secs`。転送先が閉じたら（close_notify・失敗）セッションを終える
-- **大きさ**：クライアントのデータグラムは 1 つのレコードで転送先へ送る（転送先の `record_size_limit`、なければ 16 KiB − 1 まで。ハンドシェイクの MTU では切らない）。転送先からは 64 KiB まで読む（`webrtc` は 8 KiB まで）
+- **大きさ**：クライアントのデータグラムは 1 つのレコードで転送先へ送る（ハンドシェイクの MTU では切らない）。1 つのデータグラムで送れるのは、転送先が `record_size_limit` を送ればその値まで、送らなければ DTLS 1.3 で 16 KiB − 1（16,383 バイト）、DTLS 1.2 で 16 KiB（16,384 バイト）まで。超えたデータグラムはそのデータグラムだけ捨てて数え（`stats.dropped`、`debug` の `udp.send_error`）、セッションは続く。UDP の `source_ip: proxy_v2` は `upstream.tls` と組み合わせられない（`unsupported`）ので、PROXY のヘッダの分で減ることはない。ハンドシェイクの間もその後も、転送先からは 1 つのデータグラムを 64 KiB まで読む（`webrtc` は 8 KiB まで）
 - **ソケット**：セッションごとに 1 つ（`webrtc` と同じ。`source_ip: transparent` も同じ）
 - **ログ**：`conn.open` に `upstream_dtls_engine`（`webrtc` / `dtls13`、平文の転送先なら空）・`upstream_dtls_version`（`1.3` / `1.2`）・`upstream_dtls_group`（`dtls13` の鍵交換。`X25519MLKEM768` など、`webrtc` は空）。終端の側の `dtls_engine`・`dtls_version`・`dtls_group` とは別（v0.5.2 から、どちらの終端の実装の `conn.open` にも出る）
 

@@ -19,6 +19,7 @@ use dtls13::client::{ClientConfig, ClientConnection, Event, MAX_RECORD_LEN};
 use tokio::net::UdpSocket;
 
 use super::dtls13::sleep_until_opt;
+use crate::net::udpsock::RecvBuf;
 
 /// A DTLS connection to a backend, on its own UDP socket.
 pub(super) struct Backend {
@@ -30,8 +31,8 @@ struct State {
 	conn: ClientConnection,
 	/// One datagram out: room for the largest record.
 	out: Vec<u8>,
-	/// Datagrams the socket could not take at once (sent before anything else).
-	unsent: VecDeque<Vec<u8>>,
+	/// Datagrams the socket could not take at once, sent before anything else.
+	unsent: Outbox,
 	/// Application data decrypted but not yet given to the session (several records in one
 	/// datagram).
 	ready: VecDeque<Vec<u8>>,
@@ -44,25 +45,9 @@ impl State {
 	/// and reads the connection's events. True once the handshake completed (in this call).
 	fn flush(&mut self, socket: &UdpSocket) -> bool {
 		let now = Instant::now();
-		while let Some(d) = self.unsent.front() {
-			match socket.try_send(d) {
-				Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-				// DTLS sends a lost handshake datagram again on its timer
-				_ => {
-					self.unsent.pop_front();
-				}
-			}
-		}
+		self.unsent.flush(socket);
 		while let Some(n) = self.conn.poll_transmit(now, &mut self.out) {
-			if !self.unsent.is_empty() {
-				self.unsent.push_back(self.out[..n].to_vec());
-				continue;
-			}
-			if let Err(e) = socket.try_send(&self.out[..n]) {
-				if e.kind() == std::io::ErrorKind::WouldBlock {
-					self.unsent.push_back(self.out[..n].to_vec());
-				}
-			}
+			self.unsent.send_or_keep(socket, &self.out[..n]);
 		}
 		let mut complete = false;
 		while let Some(event) = self.conn.poll_event() {
@@ -98,6 +83,55 @@ impl State {
 	}
 }
 
+/// Datagrams for the backend that the socket could not take at once, kept in order: nothing goes out
+/// before them (a record of application data sent before the client's Finished, still here after
+/// a full socket, would reach the backend first and be dropped by it, RFC 9147 §5.8.1).
+#[derive(Default)]
+struct Outbox(VecDeque<Vec<u8>>);
+
+impl Outbox {
+	/// Sends what is kept, without waiting, as far as the socket takes it.
+	fn flush(&mut self, socket: &UdpSocket) {
+		while let Some(d) = self.0.front() {
+			match socket.try_send(d) {
+				Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+				// DTLS sends a lost handshake datagram again on its timer
+				_ => {
+					self.0.pop_front();
+				}
+			}
+		}
+	}
+
+	/// A handshake datagram (or an ACK, an alert): sent now when nothing is kept, else kept after
+	/// the rest.
+	fn send_or_keep(&mut self, socket: &UdpSocket, d: &[u8]) {
+		if self.0.is_empty() {
+			match socket.try_send(d) {
+				Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+				_ => return,
+			}
+		}
+		self.0.push_back(d.to_vec());
+	}
+
+	/// A record of application data: sent now when nothing is kept (Ok(empty)), else the kept
+	/// datagrams and then it, all taken out, for the caller to send in this order waiting for the
+	/// socket (DTLS does not send application data again, so it is not left for a timer).
+	fn record(&mut self, socket: &UdpSocket, d: &[u8]) -> std::io::Result<Vec<Vec<u8>>> {
+		self.flush(socket);
+		if self.0.is_empty() {
+			return match socket.try_send(d) {
+				Ok(_) => Ok(vec![]),
+				Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(vec![d.to_vec()]),
+				Err(e) => Err(e),
+			};
+		}
+		self.0.push_back(d.to_vec());
+		Ok(self.0.drain(..).collect())
+	}
+}
+
 /// What the handshake agreed on, for the session's `conn.open`.
 pub(super) struct Negotiated {
 	pub version: &'static str,
@@ -113,14 +147,16 @@ impl Backend {
 		let conn = ClientConnection::new(config, name, Instant::now()).map_err(|e| e.to_string())?;
 		let backend = Backend {
 			socket,
-			state: Mutex::new(State { conn, out: vec![0; MAX_RECORD_LEN], unsent: VecDeque::new(), ready: VecDeque::new(), ended: None }),
+			state: Mutex::new(State { conn, out: vec![0; MAX_RECORD_LEN], unsent: Outbox::default(), ready: VecDeque::new(), ended: None }),
 		};
-		let mut buf = vec![0u8; MAX_RECORD_LEN];
+		// a whole UDP datagram: a backend may pack several records of its flight into one datagram
+		// larger than the MTU (on loopback, for one)
+		let mut buf = RecvBuf::new();
 		loop {
-			let (complete, ended, timer) = {
+			let (complete, ended, timer, kept) = {
 				let mut s = backend.lock();
 				let complete = s.flush(&backend.socket);
-				(complete, s.ended.clone(), s.conn.poll_timeout())
+				(complete, s.ended.clone(), s.conn.poll_timeout(), !s.unsent.0.is_empty())
 			};
 			if complete {
 				return Ok(backend);
@@ -142,6 +178,9 @@ impl Backend {
 					Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => return Err(format!("backend DTLS: {e}")),
 					Err(_) => {}
 				},
+				// what the socket could not take goes as soon as it can (`flush` at the top), not on the
+				// next retransmission
+				_ = backend.socket.writable(), if kept => {}
 				_ = sleep_until_opt(timer) => backend.lock().conn.handle_timeout(Instant::now()),
 			}
 		}
@@ -166,15 +205,12 @@ impl Backend {
 			if let Some(e) = &s.ended {
 				return Err(e.clone());
 			}
-			let State { conn, out, .. } = &mut *s;
+			let State { conn, out, unsent, .. } = &mut *s;
 			let n = conn.send(Instant::now(), data, out).map_err(|e| e.to_string())?;
-			match self.socket.try_send(&out[..n]) {
-				Ok(_) => None,
-				Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Some(out[..n].to_vec()),
-				Err(e) => return Err(e.to_string()),
-			}
+			// after what is still kept (the final flight of the handshake, say), never before it
+			unsent.record(&self.socket, &out[..n]).map_err(|e| e.to_string())?
 		};
-		if let Some(d) = held {
+		for d in held {
 			self.socket.send(&d).await.map_err(|e| e.to_string())?;
 		}
 		Ok(())
@@ -185,7 +221,7 @@ impl Backend {
 	/// nothing listening any more): the session ends.
 	pub(super) async fn recv(&self, buf: &mut [u8]) -> Result<usize, String> {
 		loop {
-			let timer = {
+			let (timer, kept) = {
 				let mut s = self.lock();
 				if let Some(d) = s.ready.pop_front() {
 					let n = d.len().min(buf.len());
@@ -196,7 +232,7 @@ impl Backend {
 				if let Some(e) = &s.ended {
 					return Err(e.clone());
 				}
-				s.conn.poll_timeout()
+				(s.conn.poll_timeout(), !s.unsent.0.is_empty())
 			};
 			tokio::select! {
 				r = self.socket.recv(buf) => match r {
@@ -211,6 +247,7 @@ impl Backend {
 					Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => return Err(e.to_string()),
 					Err(_) => {}
 				},
+				_ = self.socket.writable(), if kept => {}
 				_ = sleep_until_opt(timer) => self.lock().conn.handle_timeout(Instant::now()),
 			}
 		}
@@ -221,5 +258,47 @@ impl Backend {
 		let mut s = self.lock();
 		s.conn.close(Instant::now());
 		s.flush(&self.socket);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	async fn pair() -> (UdpSocket, UdpSocket) {
+		let (a, b) = (UdpSocket::bind("127.0.0.1:0").await.unwrap(), UdpSocket::bind("127.0.0.1:0").await.unwrap());
+		a.connect(b.local_addr().unwrap()).await.unwrap();
+		b.connect(a.local_addr().unwrap()).await.unwrap();
+		(a, b)
+	}
+
+	async fn next(b: &UdpSocket) -> Vec<u8> {
+		let mut buf = [0u8; 64];
+		let n = tokio::time::timeout(std::time::Duration::from_secs(2), b.recv(&mut buf)).await.unwrap().unwrap();
+		buf[..n].to_vec()
+	}
+
+	// a record of application data never overtakes a datagram the socket could not take before
+	// (the client's Finished, say): the backend would drop data that comes before the Finished
+	#[tokio::test]
+	async fn application_data_goes_after_what_is_kept() {
+		let (a, b) = pair().await;
+		// tokio's try_send answers WouldBlock until the socket is known to be writable
+		a.writable().await.unwrap();
+		let mut out = Outbox::default();
+		// as if the socket had been full for the last datagram of the handshake
+		out.0.push_back(b"finished".to_vec());
+		// the socket takes it now: flushed first, then the record goes at once
+		assert!(out.record(&a, b"data").unwrap().is_empty());
+		assert_eq!((next(&b).await, next(&b).await), (b"finished".to_vec(), b"data".to_vec()));
+
+		// a handshake datagram while something is kept waits behind it
+		let mut out = Outbox::default();
+		out.0.push_back(b"one".to_vec());
+		out.send_or_keep(&a, b"two");
+		assert_eq!(out.0.len(), 2);
+		out.flush(&a);
+		assert!(out.0.is_empty());
+		assert_eq!((next(&b).await, next(&b).await), (b"one".to_vec(), b"two".to_vec()));
 	}
 }
