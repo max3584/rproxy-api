@@ -45,7 +45,7 @@ rproxy-api は、動いたまま新しいバイナリに入れ替えられる（
 
 `postinst` は動いているサービスを更新するとき、前の版と major.minor が同じなら SIGUSR2 で引き継ぎ、主プロセスが変わったのを確かめる（変わらなければ restart）。major.minor が違えば restart。引き継げない例外のパッチは `/usr/share/rproxy-api/restart-required` を入れて出す（docs/RELEASING.md）。apt で入れた VM では自動更新（下）は off のまま（apt と二重にしない）。apt（`apt install rproxy-api=X.Y.Z-1`）で入れられる・戻せるのは apt リポジトリにある新しい 5 つの版だけで、それより古い版は GitHub Release の `.deb` を使う（docs/APT.md の「残す版」）。
 
-更新・戻した後は、新しいバイナリで `rproxy-api --check`（v0.5.2 から。サービスの環境ファイルで動かす方法は README の「起動の設定をまとめて確かめる」）を通すと、その版が知らない・読めない環境変数やトークンファイルの項目が分かる（新しいパッチで足した設定を使ったまま古いパッチに戻すと、その設定が誤りになることがある。docs/RELEASING.md）。
+更新・戻した後は、新しいバイナリで `rproxy-api --check`（v0.5.1 から。サービスの環境ファイルで動かす方法は README の「起動の設定をまとめて確かめる」）を通すと、その版が知らない・読めない環境変数やトークンファイルの項目が分かる（新しいパッチで足した設定を使ったまま古いパッチに戻すと、その設定が誤りになることがある。docs/RELEASING.md）。
 
 ## 自動更新（コンテナ）
 

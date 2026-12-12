@@ -72,7 +72,7 @@ When running under systemd, you can pass the same content with `EnvironmentFile=
 
 | Environment variable | Argument | Default | Description |
 |---|---|---|---|
-| `RPROXY_API_ADDR` | `--api-addr` | `127.0.0.1` | Listen address of the control API. Multiple addresses can be given, comma-separated (spaces around the commas, as in `127.0.0.1, ::1`, are ignored; from v0.5.2) |
+| `RPROXY_API_ADDR` | `--api-addr` | `127.0.0.1` | Listen address of the control API. Multiple addresses can be given, comma-separated (spaces around the commas, as in `127.0.0.1, ::1`, are ignored; from v0.5.1) |
 | `RPROXY_API_PORT` | `--api-port` | `8080` | Port of the control API. `0` disables listening on TCP (`RPROXY_API_SOCKET` is then required) |
 | `RPROXY_API_SOCKET` | `--api-socket` | none | Unix socket for the control API (e.g. `/run/rproxy/api.sock`). Can be used together with TCP. A token is required just as with TCP. Startup fails if the parent directory does not exist. A socket left over from a previous run is replaced |
 | `RPROXY_API_SOCKET_MODE` | `--api-socket-mode` | `660` | Mode of the socket file (octal) |
@@ -95,7 +95,7 @@ When running under systemd, you can pass the same content with `EnvironmentFile=
 | `RPROXY_API_RELOAD_UNIX_ONLY` | `--api-reload-unix-only` | `true` | Accept `POST /config/reload` (reload the configuration file on the spot and return the result) and the strong ACME operations (`POST /acme/...`; docs/en/ACME.md) only from the Unix socket. `false` also accepts them on the TCP control API (an `admin` / `acme:write` token is required) |
 | — | `--check-kernel` | — | Test every kernel fast path (`global.performance.xdp`, #260) by pushing test data through it, print a table and exit (`--check-kernel-format json` for JSON). 0 when everything requested by `--config` / `RPROXY_CONFIG` works, else 1 |
 | — | `--check-config [PATH]` | — | Check the configuration file (PATH, or `RPROXY_CONFIG` if omitted) and exit. Exits 0 if there are no problems, 1 if there are errors. `--check-config-format json` for JSON (see "Checking the configuration" below) |
-| — | `--check[=db,kernel]` | — | Check the whole startup configuration and exit (v0.5.2): every `RPROXY_*` variable and flag, the token file, the control API's TLS files, the directories and the settings file (as `--check-config`). Opens no listener and no database (`=db` connects to the database, `=kernel` tests the requested kernel fast paths). 0 without errors, else 1. `--check-config-format json` for JSON (see "Checking the whole startup configuration" below) |
+| — | `--check[=db,kernel]` | — | Check the whole startup configuration and exit (v0.5.1): every `RPROXY_*` variable and flag, the token file, the control API's TLS files, the directories and the settings file (as `--check-config`). Opens no listener and no database (`=db` connects to the database, `=kernel` tests the requested kernel fast paths). 0 without errors, else 1. `--check-config-format json` for JSON (see "Checking the whole startup configuration" below) |
 | `RPROXY_STATIC_RULES` | `--static-rules` | none | The 0.2 name of `RPROXY_CONFIG` (a JSON array of rules can also be read). Both cannot be specified |
 | `RPROXY_DATABASE_URL` | `--database-url` | none | MariaDB/MySQL from which rules are restored at startup (`mysql://user:pass@host:port/db`) |
 | `RPROXY_MAX_RANGE_PORTS` | `--max-range-ports` | `20000` | Maximum size of the port range one rule can open |
@@ -243,7 +243,7 @@ The systemd unit of the package (and install.sh) runs this check first on `syste
 
 ### Checking the whole startup configuration (`--check`)
 
-`--check-config` checks the settings file only. To check everything the startup reads, the environment variables, flags and token file included, use `rproxy-api --check` (v0.5.2). It opens no listener and no database, writes no file, and does not touch a running rproxy.
+`--check-config` checks the settings file only. To check everything the startup reads, the environment variables, flags and token file included, use `rproxy-api --check` (v0.5.1). It opens no listener and no database, writes no file, and does not touch a running rproxy.
 
 ```bash
 rproxy-api --check                               # with the current environment (and .env) and flags

@@ -599,7 +599,7 @@ mmdb はテストが作る（`tests/common/mmdb.rs`：IPv6 の木（IPv4 は ::/
 
 | ファイル | 確かめること |
 |---|---|
-| `tests/check_all.rs` | `rproxy-api --check`（v0.5.2）：起動の設定のすべて（`RPROXY_*` と引数の値の形・組み合わせ・知らない名前、トークンファイルのすべての誤りを名前と行で、制御 API の TLS のファイル、ディレクトリ、設定ファイル（`--check-config` と同じ報告））を本物のバイナリで確かめる。何も開かず・書かず・`--check=db` でなければ DB につながない（使用中のポート・書き込みのないディレクトリ・接続のない待ち受けで確かめる）、終了コード・テキスト・JSON、`RPROXY_API_ADDR` のカンマの前後の空白 |
+| `tests/check_all.rs` | `rproxy-api --check`（v0.5.1）：起動の設定のすべて（`RPROXY_*` と引数の値の形・組み合わせ・知らない名前、トークンファイルのすべての誤りを名前と行で、制御 API の TLS のファイル、ディレクトリ、設定ファイル（`--check-config` と同じ報告））を本物のバイナリで確かめる。何も開かず・書かず・`--check=db` でなければ DB につながない（使用中のポート・書き込みのないディレクトリ・接続のない待ち受けで確かめる）、終了コード・テキスト・JSON、`RPROXY_API_ADDR` のカンマの前後の空白 |
 | `tests/check_config.rs` | `rproxy-api --check-config`（#140。ほかの人が読める鍵は誤り、`global.files.owner_check: off` なら通る）：起動・再読み込みと同じ道筋で設定ファイルを確かめ、何も開かず、終了コード・テキスト・JSON で答える。API なら断るファイル（#319）は警告（`files_the_api_may_not_name_are_warnings`）。`key_exchange`（#439）：`global.tls_client`・`tls.upstream` は `post_quantum`・`classic` だけ |
 | `tests/startup.rs` | 本物のバイナリの起動：設定の誤りは止まり、環境の問題（権限・使用中のポート）は制限つきで動き続けて、直れば戻る。制御 API の TLS と SIGHUP の読み直し、`GET /readyz`。`the_process_key_exchange_for_tls_clients_comes_from_the_file_or_the_environment`（#439）：`RPROXY_TLS_CLIENT_KEY_EXCHANGE=classic` で `key_exchange` のない転送先への ClientHello から X25519MLKEM768 が消え、転送先の `post_quantum` が勝つ、`global.tls_client` が環境変数に勝つ、`GET /config/global` の `tls_client`（`restart`・`env`）、誤った値は起動を止める |
 | `tests/targets.rs` | 複数の宛先（#98）：`targets`・`balance`（round_robin / least_conn / failover）・`backup`・`health_check`（L4 と `http` のサービス）。`outlier_detection` がないときの既定の動き。`connect_timeout`（v0.4.3。SYN を捨てる宛先） |
