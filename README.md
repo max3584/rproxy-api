@@ -72,7 +72,7 @@ systemd で動かす場合は `EnvironmentFile=/etc/rproxy/rproxy.env` で同じ
 
 | 環境変数 | 引数 | 既定 | 説明 |
 |---|---|---|---|
-| `RPROXY_API_ADDR` | `--api-addr` | `127.0.0.1` | 制御 API の待ち受けアドレス。カンマ区切りで複数指定できる（`127.0.0.1, ::1` のようにカンマの前後の空白は無視する。v0.5.2 から） |
+| `RPROXY_API_ADDR` | `--api-addr` | `127.0.0.1` | 制御 API の待ち受けアドレス。カンマ区切りで複数指定できる（`127.0.0.1, ::1` のようにカンマの前後の空白は無視する。v0.5.1 から） |
 | `RPROXY_API_PORT` | `--api-port` | `8080` | 制御 API のポート。`0` で TCP では待ち受けない（`RPROXY_API_SOCKET` が必須） |
 | `RPROXY_API_SOCKET` | `--api-socket` | なし | 制御 API の Unix ソケット（例 `/run/rproxy/api.sock`）。TCP と併用できる。トークンは TCP と同じく要る。親ディレクトリがないと起動しない。前回の残りのソケットは置き換える |
 | `RPROXY_API_SOCKET_MODE` | `--api-socket-mode` | `660` | ソケットファイルのモード（8 進数） |
@@ -95,7 +95,7 @@ systemd で動かす場合は `EnvironmentFile=/etc/rproxy/rproxy.env` で同じ
 | `RPROXY_API_RELOAD_UNIX_ONLY` | `--api-reload-unix-only` | `true` | `POST /config/reload`（設定ファイルをその場で読み直して結果を返す）と ACME の強い操作（`POST /acme/...`。docs/ACME.md）を Unix ソケットからだけ受け付ける。`false` で TCP の制御 API でも受け付ける（`admin` / `acme:write` のトークンが要る） |
 | — | `--check-kernel` | — | カーネルでの転送（`global.performance.xdp`、#260）の速い道をすべて、テストデータを流して確かめ、表で出して終わる（`--check-kernel-format json` で JSON）。`--config` / `RPROXY_CONFIG` で求めたものがすべて使えれば 0、そうでなければ 1 |
 | — | `--check-config [PATH]` | — | 設定ファイル（PATH、なければ `RPROXY_CONFIG`）を確かめて終わる。問題がなければ 0、誤りがあれば 1。`--check-config-format json` で JSON（下の「設定を確かめる」） |
-| — | `--check[=db,kernel]` | — | 起動の設定をまとめて確かめて終わる（v0.5.2）：すべての `RPROXY_*` と引数、トークンファイル、制御 API の TLS のファイル、ディレクトリ、設定ファイル（`--check-config` と同じ）。待ち受けも DB も開かない（`=db` で DB につなぐ、`=kernel` で求めたカーネルの速い道を試す）。誤りがなければ 0、あれば 1。`--check-config-format json` で JSON（下の「起動の設定をまとめて確かめる」） |
+| — | `--check[=db,kernel]` | — | 起動の設定をまとめて確かめて終わる（v0.5.1）：すべての `RPROXY_*` と引数、トークンファイル、制御 API の TLS のファイル、ディレクトリ、設定ファイル（`--check-config` と同じ）。待ち受けも DB も開かない（`=db` で DB につなぐ、`=kernel` で求めたカーネルの速い道を試す）。誤りがなければ 0、あれば 1。`--check-config-format json` で JSON（下の「起動の設定をまとめて確かめる」） |
 | `RPROXY_STATIC_RULES` | `--static-rules` | なし | `RPROXY_CONFIG` の 0.2 の名前（ルールの配列の JSON も読める）。両方は指定できない |
 | `RPROXY_DATABASE_URL` | `--database-url` | なし | 起動時にルールを復元する MariaDB/MySQL（`mysql://user:pass@host:port/db`） |
 | `RPROXY_MAX_RANGE_PORTS` | `--max-range-ports` | `20000` | 1 ルールで開けるポート範囲の上限 |
@@ -243,7 +243,7 @@ rproxy-api --check-config /etc/rproxy/rproxy.yaml --diff --diff-token-file /etc/
 
 ### 起動の設定をまとめて確かめる（`--check`）
 
-`--check-config` が確かめるのは設定ファイルだけです。環境変数・引数・トークンファイルも含めて、起動するときに読むものをまとめて確かめるには `rproxy-api --check` を使います（v0.5.2）。待ち受けも DB も開かず、ファイルも書かず、動いている rproxy にも触りません。
+`--check-config` が確かめるのは設定ファイルだけです。環境変数・引数・トークンファイルも含めて、起動するときに読むものをまとめて確かめるには `rproxy-api --check` を使います（v0.5.1）。待ち受けも DB も開かず、ファイルも書かず、動いている rproxy にも触りません。
 
 ```bash
 rproxy-api --check                               # 今の環境変数（と .env）・引数で
