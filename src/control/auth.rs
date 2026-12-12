@@ -375,8 +375,10 @@ fn read_tokens(path: &PathBuf) -> io::Result<Vec<Token>> {
 pub struct FileCheck {
 	/// `lines` (one token per line) or `yaml`; empty when the file could not be read.
 	pub format: &'static str,
-	/// The tokens the file has (those without mistakes).
+	/// The tokens the file has (entries without mistakes).
 	pub tokens: usize,
+	/// Entries with mistakes (not in `tokens`).
+	pub invalid: usize,
 	/// (where: `name (line n)`, `line n` or empty for the whole file, what).
 	pub errors: Vec<(String, String)>,
 	pub warnings: Vec<(String, String)>,
@@ -528,6 +530,8 @@ fn check_yaml(text: &str, client_auth: ClientAuth, warn_days: u64, today: time::
 	};
 	let mut entries: Vec<TokenEntry> = vec![];
 	let mut labels: Vec<String> = vec![];
+	// per entry of `entries`: no mistake so far
+	let mut valid: Vec<bool> = vec![];
 	let mut named: Vec<String> = vec![];
 	for (i, item) in items.iter().enumerate() {
 		let name = item.get("name").and_then(|n| n.as_str()).unwrap_or_default().to_string();
@@ -545,9 +549,7 @@ fn check_yaml(text: &str, client_auth: ClientAuth, warn_days: u64, today: time::
 				let prefix = format!("{}: ", e.name);
 				let empty_scopes = format!("{}scopes must not be empty", prefix);
 				problems.extend(entry_problems(&e, &entries).into_iter().filter(|p| !(dropped_scopes && *p == empty_scopes)));
-				if problems.is_empty() {
-					c.tokens += 1;
-				}
+				valid.push(problems.is_empty());
 				for p in problems {
 					c.errors.push((label.clone(), p.strip_prefix(&prefix).map(str::to_string).unwrap_or(p)));
 				}
@@ -563,6 +565,7 @@ fn check_yaml(text: &str, client_auth: ClientAuth, warn_days: u64, today: time::
 	for (i, e) in entries.iter().enumerate() {
 		let at = &labels[i];
 		if e.client_cert.is_some() && client_auth == ClientAuth::None {
+			valid[i] = false;
 			c.errors.push((
 				at.clone(),
 				"client_cert needs --tls-client-auth optional or required (RPROXY_TLS_CLIENT_AUTH) and --tls-client-ca".into(),
@@ -592,6 +595,8 @@ fn check_yaml(text: &str, client_auth: ClientAuth, warn_days: u64, today: time::
 			c.warnings.push((at.clone(), "persist: true, but RPROXY_DATABASE_URL is not set: the rules it makes are not stored".into()));
 		}
 	}
+	c.tokens = valid.iter().filter(|v| **v).count();
+	c.invalid = items.len() - c.tokens;
 }
 
 /// What the token file looks like on disk (#253): size, modification and
@@ -842,7 +847,7 @@ mod tests {
 			warnings,
 			["b (line 5): scope admin is listed twice", "b (line 5): expires on 2026-12-20 (8 day(s) left; --token-warn-days 14)"]
 		);
-		assert_eq!((c.format, c.tokens), ("yaml", 1));
+		assert_eq!((c.format, c.tokens, c.invalid), ("yaml", 1, 1));
 		let e = Tokens::from_file(file).err().unwrap();
 		assert!(e.to_string().ends_with("a: sha256 must be 64 hex digits (sha256sum of the token)"), "{e}");
 

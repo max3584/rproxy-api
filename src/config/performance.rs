@@ -475,36 +475,73 @@ impl EnvKnobs {
 	}
 }
 
-/// Environment variables the startup reads leniently: a value it cannot use is
-/// replaced by the default without a word. `rproxy-api --check` reports them:
-/// (variable, what is wrong and what is used instead).
-pub fn lenient_env_problems() -> Vec<(&'static str, String)> {
-	lenient_env_problems_with(|k| std::env::var(k).ok())
+/// What `lenient_env_problems` says about one variable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Lenient {
+	/// The value can never work as written; the startup uses a default instead.
+	Error(String),
+	/// The startup reads it, but maybe not as meant (`RPROXY_SPLICE=yes` is on).
+	Warning(String),
+	/// The settings file sets the same key, so the variable is not used.
+	Unused(String),
 }
 
-fn lenient_env_problems_with(get: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
+/// Environment variables the startup reads leniently: a value it cannot use is
+/// replaced by a default without a word. `rproxy-api --check` reports them. `file`:
+/// the settings file's `global.performance`, whose keys win over the variables.
+pub fn lenient_env_problems(file: Option<&PerformanceSpec>) -> Vec<(&'static str, Lenient)> {
+	lenient_env_problems_with(file, |k| std::env::var(k).ok())
+}
+
+fn lenient_env_problems_with(file: Option<&PerformanceSpec>, get: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, Lenient)> {
+	let splice = file.and_then(|f| f.splice.as_ref());
+	let in_file = |key: &str| match key {
+		"RPROXY_UDP_SHARDS" => file.is_some_and(|f| f.udp_shards.is_some()),
+		"RPROXY_SPLICE" => splice.is_some_and(|s| s.enabled.is_some()),
+		"RPROXY_SPLICE_AFTER" => splice.is_some_and(|s| s.after.is_some()),
+		"RPROXY_SPLICE_FULL_READS" => splice.is_some_and(|s| s.full_reads.is_some()),
+		"RPROXY_SPLICE_PIPE_SIZE" => splice.is_some_and(|s| s.pipe_size.is_some()),
+		_ => false,
+	};
 	let mut out = vec![];
-	let mut number = |key: &'static str, max: u64, default: &str| {
-		if let Some(v) = get(key).filter(|v| !v.trim().is_empty()) {
+	let seen = |key: &'static str, out: &mut Vec<(&'static str, Lenient)>| -> Option<String> {
+		let v = get(key).filter(|v| !v.trim().is_empty())?;
+		if in_file(key) {
+			out.push((key, Lenient::Unused("the settings file's global.performance sets the same key, so this variable is not used".into())));
+			return None;
+		}
+		Some(v)
+	};
+	for (key, max, default) in [
+		("RPROXY_SPLICE_AFTER", u64::MAX, "the default"),
+		("RPROXY_SPLICE_FULL_READS", u64::from(u32::MAX), "the default"),
+		("RPROXY_SPLICE_PIPE_SIZE", usize::MAX as u64, "the system's pipe size"),
+		("RPROXY_UDP_RCVBUF", usize::MAX as u64, "the default"),
+		("RPROXY_OFFLOAD_VERIFY_STALL_SECS", u64::MAX, "5"),
+	] {
+		if let Some(v) = seen(key, &mut out) {
 			if !v.trim().parse::<u64>().is_ok_and(|n| n <= max) {
-				out.push((key, format!("{v:?} is not a number (0-{max}); {default} is used instead")));
+				out.push((key, Lenient::Error(format!("{v:?} is not a number (0-{max}); {default} is used instead"))));
 			}
 		}
-	};
-	number("RPROXY_SPLICE_AFTER", u64::MAX, "the default");
-	number("RPROXY_SPLICE_FULL_READS", u64::from(u32::MAX), "the default");
-	number("RPROXY_SPLICE_PIPE_SIZE", usize::MAX as u64, "the system's pipe size");
-	number("RPROXY_UDP_RCVBUF", usize::MAX as u64, "the default");
-	number("RPROXY_OFFLOAD_VERIFY_STALL_SECS", u64::MAX, "5");
-	if let Some(v) = get("RPROXY_SPLICE").filter(|v| !v.trim().is_empty()) {
+	}
+	if let Some(v) = seen("RPROXY_SPLICE", &mut out) {
+		// the startup reads everything but 0, false and off as on (`l4::splice::Settings::from_env`)
 		if !matches!(v.trim(), "0" | "1" | "true" | "false" | "on" | "off") {
-			out.push(("RPROXY_SPLICE", format!("{v:?} is not true/false (1/0, on/off); it is read as on")));
+			out.push(("RPROXY_SPLICE", Lenient::Warning(format!("{v:?} is not true/false (1/0, on/off); it is read as on"))));
 		}
 	}
-	if let Some(v) = get("RPROXY_UDP_SHARDS").filter(|v| !v.trim().is_empty()) {
+	if let Some(v) = seen("RPROXY_UDP_SHARDS", &mut out) {
 		let v = v.trim();
-		if v != "auto" && !v.parse::<u32>().is_ok_and(|n| (1..=MAX_UDP_SHARDS).contains(&n)) {
-			out.push(("RPROXY_UDP_SHARDS", format!("{v:?} must be 1-{MAX_UDP_SHARDS} or auto; 1 is used instead")));
+		// what `resolve` makes of it: not a number → 1, then clamped to 1-MAX_UDP_SHARDS
+		let used = match v.parse::<u64>() {
+			_ if v == "auto" => None,
+			Ok(n) if (1..=u64::from(MAX_UDP_SHARDS)).contains(&n) => None,
+			Ok(n) if n > u64::from(MAX_UDP_SHARDS) => Some(MAX_UDP_SHARDS),
+			_ => Some(1),
+		};
+		if let Some(used) = used {
+			out.push(("RPROXY_UDP_SHARDS", Lenient::Error(format!("{v:?} must be 1-{MAX_UDP_SHARDS} or auto; {used} is used instead"))));
 		}
 	}
 	out
@@ -835,13 +872,27 @@ mod tests {
 
 	#[test]
 	fn values_the_startup_reads_leniently_are_reported() {
-		let env = |pairs: &'static [(&'static str, &'static str)]| {
-			lenient_env_problems_with(move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()))
+		let env = |file: Option<&PerformanceSpec>, pairs: &'static [(&'static str, &'static str)]| {
+			lenient_env_problems_with(file, move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()))
 		};
-		assert!(env(&[("RPROXY_UDP_SHARDS", "auto"), ("RPROXY_SPLICE", "off"), ("RPROXY_SPLICE_AFTER", "65536"), ("RPROXY_UDP_RCVBUF", " ")]).is_empty());
-		let bad = env(&[("RPROXY_UDP_SHARDS", "65"), ("RPROXY_SPLICE", "maybe"), ("RPROXY_SPLICE_AFTER", "64KiB"), ("RPROXY_OFFLOAD_VERIFY_STALL_SECS", "-1")]);
+		const FINE: &[(&str, &str)] =
+			&[("RPROXY_UDP_SHARDS", "auto"), ("RPROXY_SPLICE", "off"), ("RPROXY_SPLICE_AFTER", "65536"), ("RPROXY_UDP_RCVBUF", " ")];
+		assert!(env(None, FINE).is_empty());
+		let bad = env(
+			None,
+			&[("RPROXY_UDP_SHARDS", "65"), ("RPROXY_SPLICE", "yes"), ("RPROXY_SPLICE_AFTER", "64KiB"), ("RPROXY_OFFLOAD_VERIFY_STALL_SECS", "-1")],
+		);
 		let keys: Vec<&str> = bad.iter().map(|(k, _)| *k).collect();
 		assert_eq!(keys, ["RPROXY_SPLICE_AFTER", "RPROXY_OFFLOAD_VERIFY_STALL_SECS", "RPROXY_SPLICE", "RPROXY_UDP_SHARDS"]);
-		assert!(bad[3].1.contains("1-64 or auto"), "{bad:?}");
+		// what the startup uses: 65 is clamped to 64, a word is 1; yes is on (a warning)
+		assert_eq!(bad[3].1, Lenient::Error("\"65\" must be 1-64 or auto; 64 is used instead".into()));
+		assert!(matches!(&bad[2].1, Lenient::Warning(m) if m.contains("read as on")), "{bad:?}");
+		assert_eq!(env(None, &[("RPROXY_UDP_SHARDS", "many")])[0].1, Lenient::Error("\"many\" must be 1-64 or auto; 1 is used instead".into()));
+		// the settings file's key wins: the variable is not used
+		let file = parse("{udp_shards: 4, splice: {after: 1MiB}}");
+		let unused = env(Some(&file), &[("RPROXY_UDP_SHARDS", "many"), ("RPROXY_SPLICE_AFTER", "x"), ("RPROXY_SPLICE_FULL_READS", "x")]);
+		let kinds: Vec<(&str, bool)> = unused.iter().map(|(k, l)| (*k, matches!(l, Lenient::Unused(_)))).collect();
+		assert_eq!(kinds, [("RPROXY_SPLICE_AFTER", true), ("RPROXY_SPLICE_FULL_READS", false), ("RPROXY_UDP_SHARDS", true)]);
 	}
+
 }

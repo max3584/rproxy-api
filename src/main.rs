@@ -25,11 +25,12 @@ use rproxy_api::core::supervise;
 use rproxy_api::tls::config::CertRole;
 use rproxy_api::{config::db, core::resolve, logging, net::source};
 
+// `rproxy-api --check` (its own `//!` says what it is)
+mod startup_check;
+
 /// mimalloc instead of the libc's malloc (`alloc-mimalloc`, off by default. #185): musl's malloc takes a
 /// global lock, and the data plane (hyper, h2, rustls, tokio) allocates small objects from every worker thread.
 /// It is faster for L7 but uses more memory, so the default stays the libc's malloc.
-mod startup_check;
-
 #[cfg(feature = "alloc-mimalloc")]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;

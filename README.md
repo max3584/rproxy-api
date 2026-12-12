@@ -254,7 +254,7 @@ rproxy-api --check=db,kernel                     # 求めたカーネルの速�
 
 確かめるもの：
 
-- **すべての `RPROXY_*` と引数**：値の形（読めない値は変数ごとに誤りにし、最初の 1 つで止めずに残りも確かめる）。起動が黙って既定に置き換える値（`RPROXY_UDP_SHARDS`・`RPROXY_SPLICE*`・`RPROXY_UDP_RCVBUF` など）も誤り。rproxy-api が読まない `RPROXY_*`（名前の打ち間違い）は、近い名前を添えて警告
+- **すべての `RPROXY_*` と引数**：値の形（読めない値は変数ごとに誤りにし、最初の 1 つで止めずに残りも確かめる）。起動が黙って既定に置き換える値（`RPROXY_UDP_SHARDS`・`RPROXY_SPLICE_AFTER`・`RPROXY_UDP_RCVBUF` など）も、使われる値を添えて誤り（設定ファイルの `global.performance` が同じ項目を書いていれば、その変数は使われないので note）。起動が受け付ける値（`RPROXY_SPLICE=yes` は on と読む、`RPROXY_API_*_DIR` の相対パスは起動の作業ディレクトリから）は警告。読めない変数は既定に置き換えて残りを確かめ、その変数に関わる結果には「既定で確かめた」と添える（`RPROXY_API_ADDR="0.0.0.0, bad"` なら、読めた `0.0.0.0` についても確かめる）。rproxy-api が読まない `RPROXY_*`（名前の打ち間違い）は、近い名前を添えて警告。管理 UI の変数（`RPROXY_API_URL`・`RPROXY_API_TOKEN`・`RPROXY_UI_*` など）は「UI の設定（rproxy-api は読まない）」の note
 - **組み合わせ**：loopback 以外の `RPROXY_API_ADDR` にはトークンファイルと TLS、`RPROXY_API_PORT=0` なら `RPROXY_API_SOCKET`、`RPROXY_TLS_CERT` と `RPROXY_TLS_KEY` は一緒に。`--tls-client-auth`・ロックアウト・引き継ぎ・自動更新・`RPROXY_WORKERS` などは起動と同じ検証
 - **制御 API**：ソケットのディレクトリ・モード・グループ、TLS の証明書と鍵（読めるか・組が合うか・期限が近いか）
 - **トークンファイル**：起動・読み直しと同じ読み方で、最初の誤りで止めずにすべてを、トークンの名前と行で出す（知らない項目・スコープ、`sha256` の形、名前の重なり、`client_cert` と `--tls-client-auth`、`allow_listen_ports`・`allow_rulesets`・`allow_certs`・`expires` の形）。警告：期限切れ・期限が近い（`RPROXY_TOKEN_WARN_DAYS`）、同じ `sha256` の 2 つのトークン、重なったスコープ、DB なしの `persist: true`、1 行 1 トークンの形の短いトークン・同じトークン・YAML のつもりの行（`tokens:` がない）、ほかのユーザーが書ける・平文のトークンをほかのユーザーが読めるファイル、サービスのユーザーが読めないかもしれないファイル
@@ -272,12 +272,12 @@ error: RPROXY_TOKEN_FILE: ui (line 2): scopes: unknown variant `rules:wirte`, ex
 error: RPROXY_TOKEN_FILE: ui (line 2): sha256 must be 64 hex digits (sha256sum of the token)
 warning: RPROXY_TOKNE_WARN_DAYS: not a setting of rproxy-api; ignored (did you mean RPROXY_TOKEN_WARN_DAYS?)
 note: file limit 65536 (of this shell; the service gets LimitNOFILE= or the container's): 32256 listening socket(s), 32256 connection(s) and session(s) together
-token file /etc/rproxy/tokens.yaml (yaml): 0 token(s)
+token file /etc/rproxy/tokens.yaml (yaml): 0 token(s), 1 with mistakes
 settings file: none (RPROXY_CONFIG is not set)
 startup options: 2 error(s), 1 warning(s); settings file: none — NG
 ```
 
-JSON：`{"ok": false, "errors": [{"option": "RPROXY_TOKEN_FILE", "entry": "ui (line 2)", "message": "..."}], "warnings": [...], "notes": [...], "tokens": {"file": "...", "format": "yaml", "tokens": 0}, "config": null}`（`config` は `--check-config` の JSON と同じ形、設定ファイルがなければ `null`。`--check=kernel` では `kernel` に `--check-kernel` の JSON）。
+JSON：`{"ok": false, "checked": true, "errors": [{"option": "RPROXY_TOKEN_FILE", "entry": "ui (line 2)", "message": "..."}], "warnings": [{"option": "RPROXY_TOKNE_WARN_DAYS", "entry": null, "message": "..."}], "notes": [...], "tokens": {"file": "...", "format": "yaml", "tokens": 0, "invalid": 1}, "config": null, "kernel": null}`（キーはいつもすべてある。`entry` はトークンなどの場所、なければ `null`。`tokens` はトークンファイルがなければ `null`（`tokens` は誤りのないトークンの数、`invalid` は誤りのある項目の数）。`config` は `--check-config` の JSON と同じ形、設定ファイルがなければ `null`。`kernel` は `--check=kernel` のときの `--check-kernel` の JSON、ほかは `null`。引数の誤りで止まったときは `checked: false` で、`tokens`・`config`・`kernel` は確かめていないので `null`、テキストは `settings file: not checked`）。
 
 **サービスと同じ環境で動かす**：環境変数はサービスのもの（ユニットの `EnvironmentFile=`、パッケージと install.sh では `/etc/rproxy/rproxy.env`。`systemctl cat rproxy-api` で見られる）を使います。このファイルは systemd が読むので、同じく systemd に読ませるのが確実です：
 

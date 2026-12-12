@@ -312,7 +312,8 @@ fn every_mistake_of_the_token_file_is_reported_where_it_is() {
 	assert!(has(&warnings, "gw (line 12)", "scope rules:write is listed twice"), "{warnings}");
 	assert!(has(&warnings, "gw (line 12)", "expired on 2001-01-01"), "{warnings}");
 	assert!(has(&warnings, "gw (line 12)", "RPROXY_DATABASE_URL is not set"), "{warnings}");
-	assert_eq!(v["tokens"]["tokens"], 1, "only gw has no mistake of its own: {v}");
+	// every entry has a mistake (gw: client_cert without --tls-client-auth)
+	assert_eq!((v["tokens"]["tokens"].as_u64(), v["tokens"]["invalid"].as_u64()), (Some(0), Some(5)), "{v}");
 
 	// the startup stops at the first of the same mistakes
 	let out = Command::new(env!("CARGO_BIN_EXE_rproxy-api"))
@@ -441,5 +442,114 @@ fn directories_the_options_name() {
 	let (code, text) = check(&dir, &["--check"], &[("RPROXY_LOG_FILE", dir.join("no/such/rproxy.log").to_str().unwrap())]);
 	assert!(code == 1 && text.contains("error: RPROXY_LOG_FILE: log directory"), "{text}");
 	assert!(!dir.join("secrets/certs").exists());
+	fs::remove_dir_all(dir).unwrap();
+}
+
+/// A variable that cannot be read is left out and the rest is checked with its default:
+/// the findings that depend on it say so, and what could be read of it is still checked.
+#[test]
+fn findings_after_a_variable_that_cannot_be_read() {
+	let dir = workdir("defaulted");
+	let tokens = dir.join("tokens.yaml");
+	fs::write(&tokens, "tokens:\n  - {name: gw, client_cert: gw.test, scopes: [admin]}\n").unwrap();
+	let (code, v) =
+		check_json(&dir, &["--check"], &[("RPROXY_TLS_CLIENT_AUTH", "requried"), ("RPROXY_TOKEN_FILE", tokens.to_str().unwrap())]);
+	assert_eq!(code, 1, "{v}");
+	let errors = findings(&v, "errors");
+	assert!(errors.contains("RPROXY_TLS_CLIENT_AUTH |  | invalid value 'requried'"), "{errors}");
+	assert!(
+		errors.contains("client_cert needs --tls-client-auth")
+			&& errors.contains("(checked with the default, as RPROXY_TLS_CLIENT_AUTH is wrong)"),
+		"{errors}"
+	);
+	assert!(v["notes"].to_string().contains("RPROXY_TLS_CLIENT_AUTH could not be read"), "{v}");
+
+	// "0.0.0.0, bad": the address that can be read still needs a token file and TLS
+	let (code, text) = check(&dir, &["--check"], &[("RPROXY_API_ADDR", "0.0.0.0, bad")]);
+	assert_eq!(code, 1, "{text}");
+	assert!(
+		text.contains("listening on 0.0.0.0 requires --token-file and --tls-cert/--tls-key (of the addresses in it that could be read)"),
+		"{text}"
+	);
+	fs::remove_dir_all(dir).unwrap();
+}
+
+/// Values the startup accepts are warnings, not errors; what it uses instead is said as
+/// it is; a variable the settings file overrides is a note.
+#[test]
+fn values_the_startup_accepts_and_what_it_uses() {
+	let dir = workdir("lenient");
+	let (code, text) = check(&dir, &["--check"], &[("RPROXY_SPLICE", "yes"), ("RPROXY_API_ACCESS_LOG_DIR", "logs")]);
+	assert_eq!(code, 0, "{text}");
+	assert!(text.contains("warning: RPROXY_SPLICE: \"yes\" is not true/false") && text.contains("read as on"), "{text}");
+	assert!(text.contains("warning: RPROXY_API_ACCESS_LOG_DIR: logs is a relative path"), "{text}");
+	let (code, text) = check(&dir, &["--check"], &[("RPROXY_UDP_SHARDS", "65")]);
+	assert!(code == 1 && text.contains("\"65\" must be 1-64 or auto; 64 is used instead"), "{text}");
+	// the settings file's udp_shards wins: the variable is not used
+	let file = dir.join("rproxy.yaml");
+	fs::write(&file, "version: 1\nglobal: {performance: {udp_shards: 2}}\nrules: []\n").unwrap();
+	let (code, text) = check(&dir, &["--check"], &[("RPROXY_UDP_SHARDS", "65"), ("RPROXY_CONFIG", file.to_str().unwrap())]);
+	assert!(code == 0 && text.contains("note: RPROXY_UDP_SHARDS: the settings file's global.performance sets the same key"), "{text}");
+	fs::remove_dir_all(dir).unwrap();
+}
+
+/// A mistake in a TLS file is reported under the variable of the file it names, whatever
+/// the file is called.
+#[test]
+fn tls_mistakes_go_to_the_file_they_name() {
+	let dir = workdir("tls-names");
+	let pki = Pki::new("check-all-tls-names");
+	let a = pki.server("a", &["a.test"]);
+	// a certificate file whose name says "client", and a client CA that is no certificate
+	let cert = dir.join("client-api.crt");
+	fs::copy(&a.cert_file, &cert).unwrap();
+	let ca = dir.join("ca.pem");
+	fs::write(&ca, "not a certificate\n").unwrap();
+	let env = [
+		("RPROXY_TLS_CERT", cert.to_str().unwrap()),
+		("RPROXY_TLS_KEY", a.key_file.as_str()),
+		("RPROXY_TLS_CLIENT_CA", ca.to_str().unwrap()),
+		("RPROXY_TLS_CLIENT_AUTH", "optional"),
+	];
+	let (code, text) = check(&dir, &["--check"], &env);
+	assert!(code == 1 && text.contains("error: RPROXY_TLS_CLIENT_CA:") && text.contains("ca.pem"), "{text}");
+	// the certificate file broken: under RPROXY_TLS_CERT though its name says client
+	fs::write(&cert, "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n").unwrap();
+	let (code, text) = check(&dir, &["--check"], &env[..2]);
+	assert!(code == 1 && text.contains("error: RPROXY_TLS_CERT:"), "{text}");
+	fs::remove_dir_all(dir).unwrap();
+}
+
+/// After a mistake on the command line nothing else is checked, and the report says so;
+/// the JSON has every key, null when there is nothing.
+#[test]
+fn what_was_not_checked_and_the_json_keys() {
+	let dir = workdir("keys");
+	let (code, text) = check(&dir, &["--check", "--api-port", "x"], &[("RPROXY_CONFIG", "/etc/rproxy/rproxy.yaml")]);
+	assert!(code == 1 && text.contains("settings file: not checked") && !text.contains("RPROXY_CONFIG is not set"), "{text}");
+	let (_, v) = check_json(&dir, &["--check", "--api-port", "x"], &[]);
+	assert_eq!((v["checked"].as_bool(), v["config"].is_null(), v["tokens"].is_null()), (Some(false), true, true), "{v}");
+	let (code, v) = check_json(&dir, &["--check"], &[]);
+	assert_eq!(code, 0, "{v}");
+	for key in ["ok", "checked", "errors", "warnings", "notes", "tokens", "config", "kernel"] {
+		assert!(v.get(key).is_some(), "{key} missing: {v}");
+	}
+	let (_, v) = check_json(&dir, &["--check"], &[("RPROXY_API_PORT", "0")]);
+	assert!(v["errors"][0].get("entry").is_some_and(|e| e.is_null()), "{v}");
+	fs::remove_dir_all(dir).unwrap();
+}
+
+/// The admin UI's variables in the same environment file are a note, not unknown names.
+#[test]
+fn the_ui_variables_are_named_as_such() {
+	let dir = workdir("ui");
+	let (code, text) =
+		check(&dir, &["--check"], &[("RPROXY_API_URL", "http://127.0.0.1:8080"), ("RPROXY_API_TOKEN", "x"), ("RPROXY_UI_NODES", "a")]);
+	assert_eq!(code, 0, "{text}");
+	assert!(
+		text.contains("note: RPROXY_API_TOKEN, RPROXY_API_URL, RPROXY_UI_NODES: settings of the admin UI (rproxy-api does not read them)"),
+		"{text}"
+	);
+	assert!(!text.contains("warning:"), "{text}");
 	fs::remove_dir_all(dir).unwrap();
 }

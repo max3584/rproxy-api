@@ -25,9 +25,8 @@ pub struct Finding {
 	/// The environment variable (or flag, when it was given as one) the problem is
 	/// about; `.env`, or empty.
 	pub option: String,
-	/// Where in the file the option names, e.g. a token (`ui (line 4)`).
-	#[serde(skip_serializing_if = "String::is_empty")]
-	pub entry: String,
+	/// Where in the file the option names, e.g. a token (`ui (line 4)`); null otherwise.
+	pub entry: Option<String>,
 	pub message: String,
 }
 
@@ -38,31 +37,39 @@ pub struct TokenSummary {
 	pub format: &'static str,
 	/// Tokens without mistakes.
 	pub tokens: usize,
+	/// Entries with mistakes (not counted in `tokens`).
+	pub invalid: usize,
 }
 
 #[derive(Debug, Default, Serialize)]
 pub struct Report {
 	pub ok: bool,
+	/// Whether the options could be read and checked: false after a mistake on the
+	/// command line (then `tokens`, `config` and `kernel` are null as not checked).
+	pub checked: bool,
 	pub errors: Vec<Finding>,
 	pub warnings: Vec<Finding>,
 	/// What was not checked, and how to (`--check=db`, ...), and the limits worked out.
 	pub notes: Vec<String>,
-	#[serde(skip_serializing_if = "Option::is_none")]
+	/// The token file; null without one.
 	pub tokens: Option<TokenSummary>,
 	/// The settings file, as `--check-config` reports it; null without one.
 	pub config: Option<rproxy_api::config::check::Report>,
-	/// `--check=kernel`: the kernel fast paths' test, as `--check-kernel --check-config-format json`.
-	#[serde(skip_serializing_if = "Option::is_none")]
+	/// `--check=kernel`: the kernel fast paths' test, as `--check-kernel --check-config-format json`;
+	/// null otherwise.
 	pub kernel: Option<serde_json::Value>,
+	/// Variables left out after a mistake (name, value): the other checks used their defaults.
+	#[serde(skip)]
+	defaulted: Vec<(String, String)>,
 }
 
 impl Report {
 	fn error(&mut self, option: impl Into<String>, message: impl Into<String>) {
-		self.errors.push(Finding { option: option.into(), entry: String::new(), message: message.into() });
+		self.errors.push(Finding { option: option.into(), entry: None, message: message.into() });
 	}
 
 	fn warning(&mut self, option: impl Into<String>, message: impl Into<String>) {
-		self.warnings.push(Finding { option: option.into(), entry: String::new(), message: message.into() });
+		self.warnings.push(Finding { option: option.into(), entry: None, message: message.into() });
 	}
 
 	fn note(&mut self, message: impl Into<String>) {
@@ -73,7 +80,7 @@ impl Report {
 	pub fn to_text(&self) -> String {
 		let line = |kind: &str, f: &Finding| {
 			let mut out = format!("{kind}: ");
-			for part in [&f.option, &f.entry] {
+			for part in [Some(&f.option), f.entry.as_ref()].into_iter().flatten() {
 				if !part.is_empty() {
 					out.push_str(part);
 					out.push_str(": ");
@@ -94,11 +101,12 @@ impl Report {
 		if let Some(t) = &self.tokens {
 			match t.format {
 				"" => out.push_str(&format!("token file {}: not read\n", t.file)),
-				format => out.push_str(&format!("token file {} ({format}): {} token(s)\n", t.file, t.tokens)),
+				format => out.push_str(&format!("token file {} ({format}): {} token(s), {} with mistakes\n", t.file, t.tokens, t.invalid)),
 			}
 		}
 		match &self.config {
 			Some(c) => out.push_str(&c.to_text()),
+			None if !self.checked => out.push_str("settings file: not checked (the command line has a mistake)\n"),
 			None => out.push_str("settings file: none (RPROXY_CONFIG is not set)\n"),
 		}
 		out.push_str(&format!(
@@ -107,6 +115,7 @@ impl Report {
 			self.warnings.len(),
 			match &self.config {
 				Some(c) => format!("{} error(s), {} warning(s)", c.errors.len(), c.warnings.len()),
+				None if !self.checked => "not checked".into(),
 				None => "none".into(),
 			},
 			if self.ok { "OK" } else { "NG" }
@@ -129,13 +138,17 @@ pub fn run(dotenv: Option<String>) -> ExitCode {
 	}
 	let args: Vec<OsString> = std::env::args_os().collect();
 	let opts = parse(&args, &mut report);
+	// the findings after these are those of the checks below
+	let parsed = report.errors.len();
 	let json = match &opts {
 		Some(o) => o.check_config_format == "json",
 		None => wants_json(&args),
 	};
 	if let Some(opts) = &opts {
+		report.checked = true;
 		super::set_process_paths(opts);
 		check(opts, &mut report);
+		report.mark_defaulted(parsed);
 	}
 	report.ok = report.errors.is_empty() && report.config.as_ref().is_none_or(|c| c.ok);
 	if json {
@@ -185,8 +198,11 @@ fn parse(args: &[OsString], report: &mut Report) -> Option<Options> {
 		let from_env = env.as_ref().filter(|e| !on_command_line && std::env::var_os(e).is_some());
 		let option = from_env.cloned().or(flag).unwrap_or_default();
 		report.error(option, clap_message(&err));
-		// read without it: its mistake is reported, the others are found next
-		std::env::remove_var(from_env?);
+		// read without it: its mistake is reported, the others are found next (with its default)
+		let var = from_env?;
+		let value = std::env::var_os(var).map(|v| v.to_string_lossy().into_owned()).unwrap_or_default();
+		std::env::remove_var(var);
+		report.defaulted.push((var.clone(), value));
 	}
 	None
 }
@@ -212,11 +228,54 @@ fn clap_message(err: &clap::Error) -> String {
 	message.strip_prefix("error: ").unwrap_or(&message).to_string()
 }
 
+impl Report {
+	/// The variables left out after a clap mistake were checked with their defaults: the
+	/// findings that name them (or their flags) say so, and a note lists them.
+	fn mark_defaulted(&mut self, first_others: usize) {
+		let defaulted = self.defaulted.clone();
+		for (var, _) in &defaulted {
+			let flag = flag_of(var);
+			let mentions = |f: &Finding| {
+				f.option == *var || f.message.contains(var.as_str()) || flag.as_deref().is_some_and(|fl| f.message.contains(fl))
+			};
+			let suffix = format!(" (checked with the default, as {var} is wrong)");
+			// the clap mistakes themselves come first; only the findings after them are marked
+			let errors = self.errors.iter_mut().skip(first_others);
+			// a check that already used what could be read of the variable says so itself
+			for f in errors.chain(self.warnings.iter_mut()).filter(|f| mentions(f) && !f.message.contains("that could be read")) {
+				if !f.message.ends_with(&suffix) {
+					f.message.push_str(&suffix);
+				}
+			}
+		}
+		if !defaulted.is_empty() {
+			let names: Vec<&str> = defaulted.iter().map(|(v, _)| v.as_str()).collect();
+			self.note(format!("{} could not be read; the other checks used the default instead", names.join(", ")));
+		}
+	}
+}
+
+/// The flag of an environment variable (`RPROXY_API_PORT` → `--api-port`).
+fn flag_of(var: &str) -> Option<String> {
+	Options::command().get_arguments().find(|a| a.get_env().is_some_and(|e| e == var))?.get_long().map(|l| format!("--{l}"))
+}
+
 /// Every check, in the order the startup meets them.
 fn check(opts: &Options, r: &mut Report) {
 	unknown_variables(r);
-	for (var, message) in rproxy_api::config::performance::lenient_env_problems() {
-		r.error(var, message);
+	let file_performance = opts
+		.config
+		.as_ref()
+		.or(opts.static_rules.as_ref())
+		.and_then(|p| rproxy_api::config::ConfigDoc::load(p).ok())
+		.and_then(|d| d.global.performance);
+	use rproxy_api::config::performance::Lenient;
+	for (var, problem) in rproxy_api::config::performance::lenient_env_problems(file_performance.as_ref()) {
+		match problem {
+			Lenient::Error(m) => r.error(var, m),
+			Lenient::Warning(m) => r.warning(var, m),
+			Lenient::Unused(m) => r.note(format!("{var}: {m}")),
+		}
 	}
 	control_api(opts, r);
 	tokens(opts, r);
@@ -298,12 +357,26 @@ fn known_variables() -> Vec<String> {
 	known
 }
 
+/// Variables of the admin UI (TCP-UDP-rproxy-ui), which may share an environment file
+/// with rproxy-api; besides these, every `RPROXY_UI_*`.
+const UI_VARIABLES: &[&str] =
+	&["RPROXY_API_URL", "RPROXY_API_TOKEN", "RPROXY_API_TOKEN_FILE", "RPROXY_API_TLS_CA", "RPROXY_API_TLS_CERT", "RPROXY_API_TLS_KEY"];
+
+fn is_ui_variable(name: &str) -> bool {
+	name.starts_with("RPROXY_UI_") || UI_VARIABLES.contains(&name)
+}
+
 /// `RPROXY_*` variables rproxy-api does not read: a typo leaves the setting at its default.
+/// The admin UI's are a note.
 fn unknown_variables(r: &mut Report) {
 	let known = known_variables();
 	let mut names: Vec<String> =
 		std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()).filter(|k| k.starts_with("RPROXY_") && !known.contains(k)).collect();
 	names.sort();
+	let (ui, names): (Vec<String>, Vec<String>) = names.into_iter().partition(|n| is_ui_variable(n));
+	if !ui.is_empty() {
+		r.note(format!("{}: settings of the admin UI (rproxy-api does not read them)", ui.join(", ")));
+	}
 	for name in names {
 		let message = match closest(&name, &known) {
 			Some(near) => format!("not a setting of rproxy-api; ignored (did you mean {near}?)"),
@@ -347,6 +420,16 @@ fn control_api(opts: &Options, r: &mut Report) {
 	}
 	if let Err(e) = super::check_exposure(opts, &addrs) {
 		r.error("RPROXY_API_ADDR", e);
+	}
+	// RPROXY_API_ADDR could not be read: the addresses in it that can be still need what
+	// the startup would ask of them (`0.0.0.0, bad` is no reason to skip the exposure)
+	if let Some((_, raw)) = r.defaulted.iter().find(|(v, _)| v == "RPROXY_API_ADDR").cloned() {
+		let readable: Vec<std::net::IpAddr> = raw.split(',').filter_map(|a| super::trimmed_ip(a).ok()).collect();
+		if opts.api_port != 0 {
+			if let Err(e) = super::check_exposure(opts, &readable) {
+				r.error("RPROXY_API_ADDR", format!("{e} (of the addresses in it that could be read)"));
+			}
+		}
 	}
 	#[cfg(unix)]
 	if let Some(path) = &opts.api_socket {
@@ -423,13 +506,18 @@ fn systemd_creates(dir: &Path) -> Option<&'static str> {
 	.map(|(_, how)| how)
 }
 
-/// Which of the TLS files a message of `ApiTlsFiles::load` is about.
+/// Which of the TLS files a message of `ApiTlsFiles::load` is about: the file it names
+/// (`<path>: ...`), else the part it names (`TLS: private key: ...`), else the certificate.
 fn tls_option(message: &str, opts: &Options) -> &'static str {
-	let names = |p: &Option<std::path::PathBuf>| p.as_ref().is_some_and(|p| message.contains(&*p.to_string_lossy()));
-	if names(&opts.tls_key) || message.contains("private key") {
+	let names = |p: &Option<std::path::PathBuf>| p.as_ref().is_some_and(|p| message.contains(&format!("{}:", p.display())));
+	if names(&opts.tls_key) {
 		"RPROXY_TLS_KEY"
-	} else if names(&opts.tls_client_ca) || message.contains("client") {
+	} else if names(&opts.tls_client_ca) {
 		"RPROXY_TLS_CLIENT_CA"
+	} else if names(&opts.tls_cert) {
+		"RPROXY_TLS_CERT"
+	} else if message.contains("private key") {
+		"RPROXY_TLS_KEY"
 	} else {
 		"RPROXY_TLS_CERT"
 	}
@@ -450,12 +538,13 @@ fn tokens(opts: &Options, r: &mut Report) {
 		today,
 		opts.database_url.is_some(),
 	);
-	for (entry, message) in c.errors {
-		r.errors.push(Finding { option: "RPROXY_TOKEN_FILE".into(), entry, message });
-	}
-	for (entry, message) in c.warnings {
-		r.warnings.push(Finding { option: "RPROXY_TOKEN_FILE".into(), entry, message });
-	}
+	let finding = |(entry, message): (String, String)| Finding {
+		option: "RPROXY_TOKEN_FILE".into(),
+		entry: (!entry.is_empty()).then_some(entry),
+		message,
+	};
+	r.errors.extend(c.errors.into_iter().map(finding));
+	r.warnings.extend(c.warnings.into_iter().map(finding));
 	#[cfg(unix)]
 	if let Ok(meta) = std::fs::metadata(path) {
 		use std::os::unix::fs::PermissionsExt;
@@ -476,7 +565,7 @@ fn tokens(opts: &Options, r: &mut Report) {
 	if opts.tokens_check_secs == 0 {
 		r.note("RPROXY_TOKENS_CHECK_SECS=0: a changed token file is read only on SIGHUP (systemctl reload)");
 	}
-	r.tokens = Some(TokenSummary { file: path.display().to_string(), format: c.format, tokens: c.tokens });
+	r.tokens = Some(TokenSummary { file: path.display().to_string(), format: c.format, tokens: c.tokens, invalid: c.invalid });
 }
 
 /// The log level and file (`logging::check`).
@@ -545,8 +634,12 @@ fn directories(opts: &Options, r: &mut Report) {
 	] {
 		let Some(dir) = dir else { continue };
 		if !dir.is_absolute() {
-			r.error(var, format!("{} is not an absolute path", dir.display()));
-		} else if !dir.is_dir() {
+			r.warning(
+				var,
+				format!("{} is a relative path: the startup takes it from its working directory; give an absolute path", dir.display()),
+			);
+		}
+		if !dir.is_dir() {
 			r.warning(var, format!("{} does not exist; {what} cannot be used until it does", dir.display()));
 		}
 	}
@@ -713,14 +806,16 @@ mod tests {
 		assert_eq!(distance("kitten", "sitting"), 3);
 	}
 
-	/// Every `RPROXY_*` name the sources read is known, so `--check` never calls a real
-	/// setting unknown (a variable read outside clap goes into OTHER_VARIABLES).
+	/// Every `RPROXY_*` name in the sources (code, strings and comments) is a variable
+	/// rproxy-api reads, so `--check` never calls a real setting unknown (a variable read
+	/// outside clap goes into OTHER_VARIABLES).
 	#[test]
 	fn every_variable_in_the_sources_is_known() {
 		let known = known_variables();
+		let name = regex::Regex::new("RPROXY_[A-Z0-9_]*").unwrap();
 		// names that are not variables rproxy-api reads at run time
-		let not_variables =
-			["RPROXY_", "RPROXY_XDP", "RPROXY_XDP_", "RPROXY_RELEASE_PUBKEY", "RPROXY_DPDK_TEST_EAL", "RPROXY_TRAEFIK_BLESS"];
+		// (RPROXY_XDP: the prefix `config::offload` names `RPROXY_XDP_*` with in its messages)
+		let not_variables = ["RPROXY_XDP", "RPROXY_RELEASE_PUBKEY", "RPROXY_DPDK_TEST_EAL", "RPROXY_TRAEFIK_BLESS"];
 		let mut missing = vec![];
 		let mut dirs = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
 		while let Some(dir) = dirs.pop() {
@@ -730,20 +825,23 @@ mod tests {
 					dirs.push(path);
 					continue;
 				}
-				// this file's tests name typos on purpose
+				// this file's tests name typos and the UI's variables on purpose
 				if path.extension().is_none_or(|x| x != "rs") || path.ends_with("startup_check.rs") {
 					continue;
 				}
 				let text = std::fs::read_to_string(&path).unwrap();
-				for part in text.split('"').skip(1).step_by(2) {
-					let is_name =
-						part.starts_with("RPROXY_") && part.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
-					if is_name && !not_variables.contains(&part) && !known.iter().any(|k| k == part) {
-						missing.push(format!("{}: {part}", path.display()));
+				for m in name.find_iter(&text) {
+					let n = m.as_str();
+					// a prefix (`RPROXY_XDP_*`, `RPROXY_API_*_DIR`)
+					if n.ends_with('_') || not_variables.contains(&n) || is_ui_variable(n) || known.iter().any(|k| k == n) {
+						continue;
 					}
+					missing.push(format!("{}: {n}", path.display()));
 				}
 			}
 		}
+		missing.sort();
+		missing.dedup();
 		assert!(missing.is_empty(), "add these to startup_check::OTHER_VARIABLES (or not_variables): {missing:?}");
 	}
 
