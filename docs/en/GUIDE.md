@@ -595,6 +595,27 @@ DTLS is TLS over UDP. In a `protocol: udp` rule, `mode: terminate` makes rproxy 
 
 DTLS keys must be PKCS#8 (the file starts with `-----BEGIN PRIVATE KEY-----`) ECDSA P-256, ECDSA P-384 (from v0.4.24) or Ed25519. DTLS cannot use RSA keys, and such a rule is refused when it is made (TLS over TCP takes them). WebRTC media (DTLS-SRTP) cannot be terminated, because its certificate is tied to the fingerprint in the SDP. Pass it through as is.
 
+When the target expects DTLS, `tls: true` in `upstream` sends it DTLS again (re-encryption). The implementation rproxy is the DTLS client with is webrtc-rs (DTLS 1.2) by default, as before. From v0.5.2, `dtls_engine: dtls13` makes it the dtls13 client, with DTLS 1.3 (1.2 with a target that has only that) and the post-quantum key exchange X25519MLKEM768. The target's certificate is checked with `ca_file` and `server_name` (see "The DTLS implementation towards the backend" in docs/en/API.md).
+
+```yaml
+  - protocol: udp
+    listen_addr: 0.0.0.0
+    listen_port: 5684
+    remote_addr: 10.0.0.61
+    remote_port: 5684
+    tls:
+      mode: terminate
+      certificates:
+        - {cert_file: /etc/rproxy/tls/coap.pem, key_file: /etc/rproxy/tls/coap.key}
+      upstream:
+        tls: true
+        dtls_engine: dtls13            # left out: webrtc (DTLS 1.2)
+        server_name: coap-back.internal
+        ca_file: /etc/rproxy/tls/back-ca.pem
+```
+
+When the target takes a ClientHello in one datagram only (OpenSSL's `-listen` and the like), `key_exchange: classic` keeps the ClientHello small.
+
 ### 4.5 STARTTLS (mail)
 
 SMTP, IMAP and POP3 start in plain text and switch to TLS with the `STARTTLS` command. With `starttls`, rproxy carries out this exchange with the client and terminates TLS.

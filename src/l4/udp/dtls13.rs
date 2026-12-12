@@ -30,7 +30,7 @@ use tokio::time::sleep_until;
 use tracing::{debug, info};
 
 use super::{
-	admit, dtls_backend, proxy_header, target_refused, targets_full, with_header, Admitted, Peer, Registered, Shard, Table, Upstream,
+	admit, dtls_backend, proxy_header, target_refused, targets_full, with_header, Admitted, Peer, Registered, Shard, Table,
 	HANDED_OVER, SESSION_QUEUE, SESSION_QUEUE_BYTES,
 };
 use crate::core::bandwidth::{Dir, Gate};
@@ -377,7 +377,7 @@ impl Early {
 	}
 }
 
-async fn sleep_until_opt(t: Option<Instant>) {
+pub(super) async fn sleep_until_opt(t: Option<Instant>) {
 	match t {
 		Some(t) => sleep_until(tokio::time::Instant::from_std(t)).await,
 		None => std::future::pending().await,
@@ -507,9 +507,11 @@ async fn session(
 	};
 	let header = proxy_header(rt.source_ip, client, listen);
 	rt.stats.opened();
+	let (upstream_dtls_engine, upstream_dtls_version, upstream_dtls_group) = upstream.dtls_fields();
 	info!(event = "conn.open", rule = %rt.key, listen = %listen, client = %client, target = %addr, dtls = true,
 		client_cn = client_cn.as_deref().unwrap_or(""), client_verify, upstream_dtls = tls.spec.upstream.tls, proxy_peer = peer_field(),
-		dtls_engine = "dtls13", dtls_version = crate::tls::dtls13::version_str(negotiated.version), dtls_group = negotiated.group.name().unwrap_or(""));
+		dtls_engine = "dtls13", dtls_version = crate::tls::dtls13::version_str(negotiated.version), dtls_group = negotiated.group.name().unwrap_or(""),
+		upstream_dtls_engine, upstream_dtls_version, upstream_dtls_group);
 
 	let mut idle_rx = rt.udp_idle.clone();
 	let mut idle = *idle_rx.borrow_and_update();
@@ -579,7 +581,7 @@ async fn session(
 				// (or failed) fails every read from now on: the session ends (#354)
 				Err((e, refused)) => {
 					debug!(event = "udp.recv_error", rule = %rt.key, client = %client, error = %e);
-					if matches!(upstream, Upstream::Dtls(_)) {
+					if upstream.is_dtls() {
 						break "backend closed";
 					}
 					if let Some(refused) = refused {
@@ -597,9 +599,7 @@ async fn session(
 		}
 	};
 	io.close().await;
-	if let Upstream::Dtls(up) = &upstream {
-		let _ = up.close().await;
-	}
+	upstream.close().await;
 	drop(lease);
 	rt.stats.closed();
 	info!(event = "conn.close", rule = %rt.key, client = %client, target = %addr, dtls = true,

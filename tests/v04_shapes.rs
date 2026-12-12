@@ -40,6 +40,8 @@ async fn capabilities_list_every_v0_4_feature_as_on() {
 	}
 	assert_eq!(f["dtls_engines"], json!(["webrtc", "dtls13"]), "{caps}");
 	assert_eq!(f["dtls_engine_default"], "dtls13", "{caps}");
+	assert_eq!(f["dtls_upstream_engines"], json!(["webrtc", "dtls13"]), "{caps}");
+	assert_eq!(f["dtls_upstream_engine_default"], "webrtc", "{caps}");
 	assert!(f["middlewares"].as_array().unwrap().contains(&json!("geoip")));
 	assert!(f["services"].as_array().unwrap().contains(&json!("outlier_detection")));
 }

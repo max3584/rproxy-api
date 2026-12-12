@@ -3,6 +3,9 @@
 # (OpenSSL 4.1 or later: the first with DTLS 1.3) and DTLS 1.2, X25519MLKEM768, the cookie exchange, client
 # certificates and ECDSA P-256 / P-384 / Ed25519 server keys, a lost ServerHello (openssl/openssl#34329); a rule
 # that leaves the engine out gets dtls13 (the default from v0.5.0); webrtc (written) with DTLS 1.2 as before.
+# And DTLS towards the backend with dtls13 (`tls.upstream.dtls_engine: dtls13`, v0.5.2) against OpenSSL's
+# s_server (-dtls1_3 and -dtls1_2): X25519MLKEM768 and `key_exchange: classic`, the backend's chain and name, the
+# P-256 / P-384 / Ed25519 keys of the backend, a client certificate towards it.
 # Needs no root: rproxy, a UDP echo backend and a relay that drops one datagram (python3, dtls-drop.py) on
 # loopback ports.
 #
@@ -210,6 +213,78 @@ if [ "$DTLS13" = 1 ]; then
 	if grep -q 'E:ping' "$WORK/s_client-webrtc-13.log"; then fail "webrtc: a DTLS 1.3 handshake"; fi
 fi
 echo "webrtc DTLS 1.2: as before"
+
+echo "== dtls13 towards the backend (tls.upstream.dtls_engine, v0.5.2): OpenSSL s_server as the backend"
+# upstream <name> <key> <s_server flags> -- <upstream json fields>: an OpenSSL DTLS server (one connection) as the
+# backend of a new rule that terminates DTLS (dtls13, P-256) and re-encrypts with dtls13 for media.test under the
+# test CA; an s_client of that rule sends "ping-<name>", the backend sends "pong-<name>" from its standard input
+# as soon as rproxy has connected, and each side has to see the other's line. Ports from BASE + 10 on.
+NEXT_UPSTREAM=$((BASE + 10))
+upstream() {
+	local name=$1 key=$2 flags=() fields front back tls code
+	shift 2
+	while [ "$1" != -- ]; do flags+=("$1"); shift; done
+	fields=$2
+	back=$NEXT_UPSTREAM front=$((NEXT_UPSTREAM + 1))
+	NEXT_UPSTREAM=$((NEXT_UPSTREAM + 2))
+	(printf 'pong-%s\n' "$name"; sleep 8) | timeout 10 "$OPENSSL" s_server -accept "127.0.0.1:$back" -cert "$WORK/$key.pem" \
+		-key "$WORK/$key.key" -naccept 1 -msg "${flags[@]}" > "$WORK/s_server-$name.log" 2>&1 &
+	PIDS+=($!)
+	tls="{\"mode\":\"terminate\",\"certificates\":[{\"cert_file\":\"$WORK/p256.pem\",\"key_file\":\"$WORK/p256.key\"}]"
+	case $fields in *server_name*) ;; *) fields=",\"server_name\":\"media.test\"$fields" ;; esac
+	tls="$tls,\"upstream\":{\"tls\":true,\"ca_file\":\"$WORK/ca.pem\",\"dtls_engine\":\"dtls13\"$fields}}"
+	code=$(curl -s -o "$WORK/resp" -w '%{http_code}' -X POST "$API/rules" \
+		-d "{\"protocol\":\"udp\",\"listen_addr\":\"127.0.0.1\",\"listen_port\":$front,\"remote_addr\":\"127.0.0.1\",\"remote_port\":$back,\"tls\":$tls}")
+	[ "$code" = 201 ] || fail "upstream rule $front: $code $(cat "$WORK/resp")"
+	sleep 0.3
+	(printf 'ping-%s\n' "$name"; sleep 3) | timeout 10 "$OPENSSL" s_client -connect "127.0.0.1:$front" -servername media.test \
+		-CAfile "$WORK/ca.pem" -dtls1_2 > "$WORK/s_client-up-$name.log" 2>&1 || true
+	UPSTREAM_RULE="udp/127.0.0.1:$front"
+}
+# both ways through: the backend saw the client's line and the client the backend's
+through() { # through <name>
+	grep -aq "ping-$1" "$WORK/s_server-$1.log" || { cat "$WORK/s_server-$1.log" >&2; fail "upstream $1: the backend got nothing"; }
+	grep -aq "pong-$1" "$WORK/s_client-up-$1.log" || { cat "$WORK/s_client-up-$1.log" >&2; fail "upstream $1: nothing came back"; }
+}
+# the backend refused rproxy (or rproxy the backend): nothing went either way
+refused() { # refused <name>
+	if grep -aq "pong-$1" "$WORK/s_client-up-$1.log"; then fail "upstream $1: a session was forwarded"; fi
+}
+opened_with() { # opened_with <name> <regex>: rproxy's conn.open of the rule just made
+	grep "\"rule\":\"$UPSTREAM_RULE\"" "$WORK/rproxy.log" | grep '"event":"conn.open"' | grep -Eq "$2" \
+		|| { grep "$UPSTREAM_RULE" "$WORK/rproxy.log" >&2; fail "upstream $1: no /$2/ in conn.open"; }
+}
+if [ "$DTLS13" = 1 ]; then
+	upstream up-13 p256 -dtls1_3 -- ""
+	through up-13
+	opened_with up-13 '"upstream_dtls_engine":"dtls13","upstream_dtls_version":"1.3","upstream_dtls_group":"X25519MLKEM768"'
+	upstream up-13-classic p256 -dtls1_3 -- ",\"key_exchange\":\"classic\""
+	through up-13-classic
+	opened_with up-13-classic '"upstream_dtls_version":"1.3","upstream_dtls_group":"x25519"'
+	upstream up-13-p384 p384 -dtls1_3 -- ""
+	through up-13-p384
+	upstream up-13-ed25519 ed25519 -dtls1_3 -- ""
+	through up-13-ed25519
+	upstream up-13-mtls p256 -dtls1_3 -Verify 1 -CAfile "$WORK/ca.pem" -- ",\"cert_file\":\"$WORK/alice.pem\",\"key_file\":\"$WORK/alice.key\""
+	through up-13-mtls
+	grep -q 'CN *= *alice' "$WORK/s_server-up-13-mtls.log" || fail "upstream up-13-mtls: the backend did not get rproxy's certificate"
+	upstream up-13-nocert p256 -dtls1_3 -Verify 1 -CAfile "$WORK/ca.pem" -- ""
+	refused up-13-nocert
+	echo "dtls13 towards OpenSSL DTLS 1.3: X25519MLKEM768 and classic, P-256 / P-384 / Ed25519, a client certificate"
+fi
+upstream up-12 p256 -dtls1_2 -- ""
+through up-12
+opened_with up-12 '"upstream_dtls_engine":"dtls13","upstream_dtls_version":"1.2"'
+upstream up-12-p384 p384 -dtls1_2 -- ""
+through up-12-p384
+upstream up-12-mtls p256 -dtls1_2 -Verify 1 -CAfile "$WORK/ca.pem" -- ",\"cert_file\":\"$WORK/alice.pem\",\"key_file\":\"$WORK/alice.key\""
+through up-12-mtls
+# the backend's certificate is checked for server_name (or skipped with insecure_skip_verify)
+upstream up-12-name p256 -dtls1_2 -- ",\"server_name\":\"elsewhere.test\""
+refused up-12-name
+upstream up-12-skip p256 -dtls1_2 -- ",\"server_name\":\"elsewhere.test\",\"insecure_skip_verify\":true"
+through up-12-skip
+echo "dtls13 towards OpenSSL DTLS 1.2: P-256 / P-384, a client certificate, the name checked (or skipped)"
 
 grep -q '"dtls_engine":"dtls13"' "$WORK/rproxy.log" || fail "no dtls13 session in the log"
 echo "OK"

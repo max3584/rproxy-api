@@ -81,6 +81,7 @@ impl ServiceTlsSpec {
 			chain_file: self.chain_file.clone(),
 			key_file: self.key_file.clone(),
 			key_exchange: self.key_exchange,
+			dtls_engine: None,
 		}
 	}
 

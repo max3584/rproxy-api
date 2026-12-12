@@ -190,10 +190,24 @@ pub struct Upstream {
 	pub chain_file: Option<String>,
 	pub key_file: Option<String>,
 	/// The key exchange offered to the backend (#439): `post_quantum` (X25519MLKEM768
-	/// first) or `classic`; left out, `global.tls_client.key_exchange`. TLS only: DTLS
-	/// has no post-quantum key exchange.
+	/// first) or `classic`; left out, `global.tls_client.key_exchange`. TLS, and DTLS
+	/// with `dtls_engine: dtls13` (the webrtc engine has no post-quantum key exchange).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub key_exchange: Option<crate::tls::KeyExchange>,
+	/// The DTLS implementation towards the backend of a udp `terminate` rule with `tls: true`
+	/// (v0.5.2): `webrtc` (the webrtc-rs `dtls` crate, DTLS 1.2; the default) or `dtls13`
+	/// (DTLS 1.3 and 1.2, X25519MLKEM768). Shown only when written.
+	/// `features.dtls_upstream_engines`, `features.dtls_upstream_engine_default`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub dtls_engine: Option<DtlsEngine>,
+}
+
+impl Upstream {
+	/// The DTLS implementation towards the backend: `dtls_engine`, else
+	/// [`DtlsEngine::UPSTREAM_DEFAULT`] (not the termination's default).
+	pub fn dtls_engine(&self) -> DtlsEngine {
+		self.dtls_engine.unwrap_or(DtlsEngine::UPSTREAM_DEFAULT)
+	}
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,6 +258,10 @@ impl DtlsEngine {
 	/// What a rule without `tls.dtls_engine` runs (`features.dtls_engine_default`): dtls13 from
 	/// v0.5.0 (webrtc before).
 	pub const DEFAULT: DtlsEngine = DtlsEngine::Dtls13;
+
+	/// What `tls.upstream` without `dtls_engine` runs towards the backend
+	/// (`features.dtls_upstream_engine_default`): webrtc, as up to v0.5.1.
+	pub const UPSTREAM_DEFAULT: DtlsEngine = DtlsEngine::Webrtc;
 
 	pub const fn as_str(self) -> &'static str {
 		match self {
@@ -474,6 +492,9 @@ pub fn validate_range(protocol: Protocol, tls: &TlsSpec, starttls: Option<StartT
 	if tls.dtls_engine.is_some() && (protocol != Protocol::Udp || tls.mode != TlsMode::Terminate) {
 		return Err(tls_error("dtls_engine is for udp rules with mode terminate (DTLS termination)"));
 	}
+	if tls.upstream.dtls_engine.is_some() && (protocol != Protocol::Udp || tls.mode != TlsMode::Terminate || !tls.upstream.tls) {
+		return Err(tls_error("upstream dtls_engine is for udp rules with mode terminate and upstream tls: true (DTLS towards the backend)"));
+	}
 	if tls.upstream.cert_file.is_some() != tls.upstream.key_file.is_some() {
 		return Err(tls_error("upstream cert_file and key_file must be given together"));
 	}
@@ -510,6 +531,9 @@ pub fn validate_range(protocol: Protocol, tls: &TlsSpec, starttls: Option<StartT
 			}
 			if up.chain_file.is_some() && up.cert_file.is_none() {
 				return Err(tls_error(format!("route {}: upstream chain_file needs cert_file", route.label())));
+			}
+			if up.dtls_engine.is_some() {
+				return Err(tls_error(format!("route {}: upstream dtls_engine is for DTLS (udp rules); routes are tcp", route.label())));
 			}
 		}
 		if route.targets.is_empty() {
@@ -1298,6 +1322,9 @@ pub struct TlsRuntime {
 	/// `tls.dtls_engine: dtls13` (#442): the dtls13 server settings, shared by the rule's acceptors
 	/// and connections (`l4::udp::dtls13`).
 	dtls13_server: Option<Arc<dtls13::ServerConfig>>,
+	/// `tls.upstream.dtls_engine: dtls13` (v0.5.2): the dtls13 client settings towards the
+	/// backends, shared by the rule's sessions (`l4::udp::dtls13_upstream`).
+	dtls13_upstream: Option<Arc<dtls13::client::ClientConfig>>,
 	/// `optional_no_verify`: judges presented client certificates (`client_verified`).
 	client_check: Option<Arc<dyn ClientCertVerifier>>,
 }
@@ -1334,6 +1361,7 @@ impl TlsRuntime {
 			dtls_upstream_roots: None,
 			dtls_upstream_cert: None,
 			dtls13_server: None,
+			dtls13_upstream: None,
 			client_check: None,
 		};
 		if spec.mode != TlsMode::Terminate {
@@ -1383,14 +1411,22 @@ impl TlsRuntime {
 					rt.dtls_server = Some(dtls_server_config(&spec.client_auth, certificates));
 				}
 				if spec.upstream.tls {
-					rt.dtls_upstream_roots = Some(match (&spec.upstream.ca_file, &loaded.upstream_ca) {
+					let roots = match (&spec.upstream.ca_file, &loaded.upstream_ca) {
 						(Some(ca), Some(bundle)) => bundle.roots(ca)?,
 						_ => RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() },
-					});
+					};
+					let mut client_cert = None;
 					if let (Some(cert), Some(keyed)) = (&spec.upstream.cert_file, &loaded.upstream_cert) {
-						rt.dtls_upstream_cert = Some(
-							keyed.dtls.clone().map_err(|e| ApiError::tls_config(format!("{cert}: {}", e.message)))?,
-						);
+						// the keys DTLS takes, for either engine (PKCS#8; ECDSA P-256 / P-384, Ed25519)
+						let dtls = keyed.dtls.clone().map_err(|e| ApiError::tls_config(format!("{cert}: {}", e.message)))?;
+						client_cert = Some((&**keyed, dtls));
+					}
+					if spec.upstream.dtls_engine() == DtlsEngine::Dtls13 {
+						let keyed = client_cert.map(|(k, _)| k);
+						rt.dtls13_upstream = Some(crate::tls::dtls13::client_config(&spec.upstream, roots, keyed)?);
+					} else {
+						rt.dtls_upstream_cert = client_cert.map(|(_, d)| d);
+						rt.dtls_upstream_roots = Some(roots);
 					}
 				}
 			}
@@ -1450,6 +1486,22 @@ impl TlsRuntime {
 			};
 		};
 		verifier.verify_client_cert(leaf, rest, UnixTime::now()).map(|_| ()).map_err(|e| e.to_string())
+	}
+
+	/// The DTLS implementation towards the backend (`tls.upstream.dtls_engine`, v0.5.2).
+	pub fn upstream_dtls_engine(&self) -> DtlsEngine {
+		self.spec.upstream.dtls_engine()
+	}
+
+	/// The dtls13 client settings towards the backend (`tls.upstream.dtls_engine: dtls13`).
+	pub fn dtls13_upstream_config(&self) -> Option<&Arc<dtls13::client::ClientConfig>> {
+		self.dtls13_upstream.as_ref()
+	}
+
+	/// The name the backend's certificate is checked for (and sent as SNI): `server_name`, else
+	/// the target's host.
+	pub fn upstream_dtls_name(&self, target_host: &str) -> String {
+		self.spec.upstream.server_name.clone().unwrap_or_else(|| target_host.to_string())
 	}
 
 	/// DTLS client settings towards the backend.

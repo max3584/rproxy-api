@@ -36,3 +36,9 @@ No change of shape; fixes found after dtls13 became the default (details in DESI
 - A bound on the client's data while its backend connects (`SESSION_QUEUE_BYTES`, #455).
 - On a live upgrade (handoff within the minor), the DTLS sessions the old process terminates (both engines) end at once with a close_notify, so the clients reconnect to the new process right away (up to v0.5.0 they looked dead until `udp_idle`; docs/en/UPGRADE.md).
 - The memory of fragmented ClientHellos is given back once they are past their time, without waiting for the next ClientHello (a timer of the receive loop).
+
+## 6. v0.5.2
+
+Shape added (left out, everything behaves as in v0.5.1):
+
+- `tls.upstream.dtls_engine` (`webrtc` / `dtls13`, left out `webrtc`) chooses the dtls13 client (DTLS 1.3 and 1.2, X25519MLKEM768) for DTLS towards the backend (`upstream.tls` of udp `terminate`), with `features.dtls_upstream_engines` and `features.dtls_upstream_engine_default` of `GET /capabilities`. Opt-in by the owner's decision (2026-12-12); making dtls13 the default and removing webrtc is for a later minor (v0.6.0), with no hurry. Details in DESIGN-v0.4.x.md 28.2.
