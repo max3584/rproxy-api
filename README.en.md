@@ -72,7 +72,7 @@ When running under systemd, you can pass the same content with `EnvironmentFile=
 
 | Environment variable | Argument | Default | Description |
 |---|---|---|---|
-| `RPROXY_API_ADDR` | `--api-addr` | `127.0.0.1` | Listen address of the control API. Multiple addresses can be given, comma-separated |
+| `RPROXY_API_ADDR` | `--api-addr` | `127.0.0.1` | Listen address of the control API. Multiple addresses can be given, comma-separated (spaces around the commas, as in `127.0.0.1, ::1`, are ignored; from v0.5.2) |
 | `RPROXY_API_PORT` | `--api-port` | `8080` | Port of the control API. `0` disables listening on TCP (`RPROXY_API_SOCKET` is then required) |
 | `RPROXY_API_SOCKET` | `--api-socket` | none | Unix socket for the control API (e.g. `/run/rproxy/api.sock`). Can be used together with TCP. A token is required just as with TCP. Startup fails if the parent directory does not exist. A socket left over from a previous run is replaced |
 | `RPROXY_API_SOCKET_MODE` | `--api-socket-mode` | `660` | Mode of the socket file (octal) |
@@ -95,6 +95,7 @@ When running under systemd, you can pass the same content with `EnvironmentFile=
 | `RPROXY_API_RELOAD_UNIX_ONLY` | `--api-reload-unix-only` | `true` | Accept `POST /config/reload` (reload the configuration file on the spot and return the result) and the strong ACME operations (`POST /acme/...`; docs/en/ACME.md) only from the Unix socket. `false` also accepts them on the TCP control API (an `admin` / `acme:write` token is required) |
 | — | `--check-kernel` | — | Test every kernel fast path (`global.performance.xdp`, #260) by pushing test data through it, print a table and exit (`--check-kernel-format json` for JSON). 0 when everything requested by `--config` / `RPROXY_CONFIG` works, else 1 |
 | — | `--check-config [PATH]` | — | Check the configuration file (PATH, or `RPROXY_CONFIG` if omitted) and exit. Exits 0 if there are no problems, 1 if there are errors. `--check-config-format json` for JSON (see "Checking the configuration" below) |
+| — | `--check[=db,kernel]` | — | Check the whole startup configuration and exit (v0.5.2): every `RPROXY_*` variable and flag, the token file, the control API's TLS files, the directories and the settings file (as `--check-config`). Opens no listener and no database (`=db` connects to the database, `=kernel` tests the requested kernel fast paths). 0 without errors, else 1. `--check-config-format json` for JSON (see "Checking the whole startup configuration" below) |
 | `RPROXY_STATIC_RULES` | `--static-rules` | none | The 0.2 name of `RPROXY_CONFIG` (a JSON array of rules can also be read). Both cannot be specified |
 | `RPROXY_DATABASE_URL` | `--database-url` | none | MariaDB/MySQL from which rules are restored at startup (`mysql://user:pass@host:port/db`) |
 | `RPROXY_MAX_RANGE_PORTS` | `--max-range-ports` | `20000` | Maximum size of the port range one rule can open |
@@ -239,6 +240,59 @@ rproxy-api --check-config /etc/rproxy/rproxy.yaml --diff --diff-token-file /etc/
 - `--diff`: once the check passes, it asks the running rproxy with `POST /config/plan` and prints, one per line, the rules applying it would create, change or remove (`+` / `~` / `-`; `global` changes that need a restart as `!`). It asks `RPROXY_API_SOCKET` by default, else the control API (`--diff-api` to choose). The token needs the `admin` scope (`--diff-token-file`). "Diff before change" in docs/en/API.md
 
 The systemd unit of the package (and install.sh) runs this check first on `systemctl reload rproxy-api`. If there are errors, the reload fails (the reason is in `journalctl -u rproxy-api`) and nothing is sent to rproxy. In that case tokens and certificates are not reloaded either, so fix the configuration file and then reload.
+
+### Checking the whole startup configuration (`--check`)
+
+`--check-config` checks the settings file only. To check everything the startup reads, the environment variables, flags and token file included, use `rproxy-api --check` (v0.5.2). It opens no listener and no database, writes no file, and does not touch a running rproxy.
+
+```bash
+rproxy-api --check                               # with the current environment (and .env) and flags
+rproxy-api --check --check-config-format json    # for scripts
+rproxy-api --check=db                            # also connect to RPROXY_DATABASE_URL
+rproxy-api --check=db,kernel                     # also test the requested kernel fast paths (global.performance.xdp) as the startup does
+```
+
+What it checks:
+
+- **Every `RPROXY_*` variable and flag**: the form of each value (a value that cannot be read is an error under its variable; it does not stop at the first one). Values the startup silently replaces by a default (`RPROXY_UDP_SHARDS`, `RPROXY_SPLICE*`, `RPROXY_UDP_RCVBUF`, ...) are errors too. An `RPROXY_*` variable rproxy-api does not read (a typo in the name) is a warning, with the nearest name
+- **Across options**: a non-loopback `RPROXY_API_ADDR` needs a token file and TLS, `RPROXY_API_PORT=0` needs `RPROXY_API_SOCKET`, `RPROXY_TLS_CERT` and `RPROXY_TLS_KEY` go together. `--tls-client-auth`, the lockout, live upgrades, the self-update, `RPROXY_WORKERS` and the like are checked as at startup
+- **The control API**: the socket's directory, mode and group; the TLS certificate and key (readable, a matching pair, close to expiry)
+- **The token file**: read as the startup and reloads read it, every mistake (not only the first) with the token's name and line (unknown fields and scopes, the form of `sha256`, names used twice, `client_cert` and `--tls-client-auth`, the form of `allow_listen_ports`, `allow_rulesets`, `allow_certs`, `expires`). Warnings: expired or close to expiry (`RPROXY_TOKEN_WARN_DAYS`), two tokens with the same `sha256`, a scope listed twice, `persist: true` without a database, in the one-token-per-line form short tokens, the same token twice and lines meant as YAML (no `tokens:`), a file others may change or, for plain tokens, read, a file the service user may not be able to read
+- **Files and directories**: the log (level, directory), `RPROXY_FILES_TRUSTED_DIRS`, the certificate store (not under a trusted directory, writable; not created), `RPROXY_API_*_DIR`, the self-update's key and CA
+- **`RPROXY_DATABASE_URL`**: its form only (connected to only with `--check=db`; the password never shows)
+- **The settings file**: the same check as `--check-config` (in JSON, under `config` in the same shape)
+- **performance**: CPUs that cannot be used (`RPROXY_CPU_AFFINITY`) are warnings. When kernel fast paths are requested, `--check=kernel` tests them as the startup does (the table of every fast path is `--check-kernel`)
+- **File limit**: from the hard limit (the startup raises the soft one to it), the listeners, connections and sessions allowed; a warning when `RPROXY_MAX_LISTENERS` or `RPROXY_UDP_MAX_SESSIONS` go past it. It counts with the limit of the shell it runs in, which may differ from the service's (the unit's `LimitNOFILE=`, the container's ulimit)
+
+Errors (exit code 1) are what stops the startup, and values that can never work as written. Warnings are what lets it start but not as configured (an unreadable file, a directory that is not there yet, the file limit); the exit code stays 0 (as with `--check-config`). A directory systemd makes when the service starts (`RuntimeDirectory=`, `LogsDirectory=`, such as `/run/rproxy`) that is not there yet is a warning.
+
+```text
+$ RPROXY_API_ADDR="127.0.0.1, ::1" RPROXY_TOKEN_FILE=/etc/rproxy/tokens.yaml RPROXY_TOKNE_WARN_DAYS=3 rproxy-api --check
+error: RPROXY_TOKEN_FILE: ui (line 2): scopes: unknown variant `rules:wirte`, expected one of `rules:read`, `rules:write`, ...
+error: RPROXY_TOKEN_FILE: ui (line 2): sha256 must be 64 hex digits (sha256sum of the token)
+warning: RPROXY_TOKNE_WARN_DAYS: not a setting of rproxy-api; ignored (did you mean RPROXY_TOKEN_WARN_DAYS?)
+note: file limit 65536 (of this shell; the service gets LimitNOFILE= or the container's): 32256 listening socket(s), 32256 connection(s) and session(s) together
+token file /etc/rproxy/tokens.yaml (yaml): 0 token(s)
+settings file: none (RPROXY_CONFIG is not set)
+startup options: 2 error(s), 1 warning(s); settings file: none — NG
+```
+
+JSON: `{"ok": false, "errors": [{"option": "RPROXY_TOKEN_FILE", "entry": "ui (line 2)", "message": "..."}], "warnings": [...], "notes": [...], "tokens": {"file": "...", "format": "yaml", "tokens": 0}, "config": null}` (`config` has the shape of `--check-config`'s JSON, `null` without a settings file; with `--check=kernel`, `kernel` holds `--check-kernel`'s JSON).
+
+**With the service's environment**: the variables are the service's (the unit's `EnvironmentFile=`, `/etc/rproxy/rproxy.env` with the package and install.sh; `systemctl cat rproxy-api` shows it). systemd reads that file, so letting systemd read it here too is the sure way:
+
+```bash
+# with the unit's user, environment file and file limit (the exit code comes back as is)
+sudo systemd-run --pipe --wait --quiet -p User=rproxy-api -p Group=rproxy \
+  -p EnvironmentFile=/etc/rproxy/rproxy.env -p LimitNOFILE=65536 /usr/bin/rproxy-api --check
+# containers: inside the running container (the same variables and mounts)
+docker exec <container> rproxy-api --check
+kubectl exec <pod> -- rproxy-api --check
+# before starting the container: the same --env-file and mounts, without launch
+docker run --rm --env-file rproxy.env -v /etc/rproxy:/etc/rproxy:ro --entrypoint rproxy-api <image> --check
+```
+
+`--check-config` still checks the settings file only (the unit's `ExecReload` runs it; a reload does not change the environment, so a warning about it must not stop a reload). Run `--check` before restarting with changed variables.
 
 ### Applying on the spot and getting the result
 

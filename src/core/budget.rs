@@ -43,6 +43,29 @@ pub fn init(nofile: Option<u64>, listeners: u64) -> u64 {
 	*LIMIT.get_or_init(|| from_nofile(nofile, listeners))
 }
 
+/// The budget `init` would set for this file limit and listener cap, without setting it
+/// (`rproxy-api --check`).
+pub fn planned(nofile: Option<u64>, listeners: u64) -> u64 {
+	from_nofile(nofile, listeners)
+}
+
+/// The hard `RLIMIT_NOFILE`: what the startup raises the soft limit to (`raise_nofile_limit`),
+/// read without raising it (`rproxy-api --check`). `u64::MAX` when unlimited.
+#[cfg(unix)]
+pub fn hard_nofile() -> Option<u64> {
+	let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+	// SAFETY: getrlimit fills a local struct
+	if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
+		return None;
+	}
+	Some(if lim.rlim_max == libc::RLIM_INFINITY { u64::MAX } else { lim.rlim_max })
+}
+
+#[cfg(not(unix))]
+pub fn hard_nofile() -> Option<u64> {
+	None
+}
+
 /// How far the budget and the listener cap together go past `RLIMIT_NOFILE` less `RESERVE`
 /// (None when they fit, or the file limit is unknown or unlimited). They go past it only when
 /// `RPROXY_MAX_LISTENERS` is set that high, or the file limit is so low that the floors of

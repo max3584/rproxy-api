@@ -475,6 +475,41 @@ impl EnvKnobs {
 	}
 }
 
+/// Environment variables the startup reads leniently: a value it cannot use is
+/// replaced by the default without a word. `rproxy-api --check` reports them:
+/// (variable, what is wrong and what is used instead).
+pub fn lenient_env_problems() -> Vec<(&'static str, String)> {
+	lenient_env_problems_with(|k| std::env::var(k).ok())
+}
+
+fn lenient_env_problems_with(get: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
+	let mut out = vec![];
+	let mut number = |key: &'static str, max: u64, default: &str| {
+		if let Some(v) = get(key).filter(|v| !v.trim().is_empty()) {
+			if !v.trim().parse::<u64>().is_ok_and(|n| n <= max) {
+				out.push((key, format!("{v:?} is not a number (0-{max}); {default} is used instead")));
+			}
+		}
+	};
+	number("RPROXY_SPLICE_AFTER", u64::MAX, "the default");
+	number("RPROXY_SPLICE_FULL_READS", u64::from(u32::MAX), "the default");
+	number("RPROXY_SPLICE_PIPE_SIZE", usize::MAX as u64, "the system's pipe size");
+	number("RPROXY_UDP_RCVBUF", usize::MAX as u64, "the default");
+	number("RPROXY_OFFLOAD_VERIFY_STALL_SECS", u64::MAX, "5");
+	if let Some(v) = get("RPROXY_SPLICE").filter(|v| !v.trim().is_empty()) {
+		if !matches!(v.trim(), "0" | "1" | "true" | "false" | "on" | "off") {
+			out.push(("RPROXY_SPLICE", format!("{v:?} is not true/false (1/0, on/off); it is read as on")));
+		}
+	}
+	if let Some(v) = get("RPROXY_UDP_SHARDS").filter(|v| !v.trim().is_empty()) {
+		let v = v.trim();
+		if v != "auto" && !v.parse::<u32>().is_ok_and(|n| (1..=MAX_UDP_SHARDS).contains(&n)) {
+			out.push(("RPROXY_UDP_SHARDS", format!("{v:?} must be 1-{MAX_UDP_SHARDS} or auto; 1 is used instead")));
+		}
+	}
+	out
+}
+
 /// The performance settings in effect.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Effective {
@@ -796,5 +831,17 @@ mod tests {
 		assert_eq!(none.cpu_affinity, Affinity::None);
 		let auto = resolve(Some(&parse("{cpu_affinity: auto, workers: 2}")), &env(), &cpus, 4);
 		assert_eq!((auto.cpu_affinity, auto.workers), (Affinity::Auto, 2));
+	}
+
+	#[test]
+	fn values_the_startup_reads_leniently_are_reported() {
+		let env = |pairs: &'static [(&'static str, &'static str)]| {
+			lenient_env_problems_with(move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()))
+		};
+		assert!(env(&[("RPROXY_UDP_SHARDS", "auto"), ("RPROXY_SPLICE", "off"), ("RPROXY_SPLICE_AFTER", "65536"), ("RPROXY_UDP_RCVBUF", " ")]).is_empty());
+		let bad = env(&[("RPROXY_UDP_SHARDS", "65"), ("RPROXY_SPLICE", "maybe"), ("RPROXY_SPLICE_AFTER", "64KiB"), ("RPROXY_OFFLOAD_VERIFY_STALL_SECS", "-1")]);
+		let keys: Vec<&str> = bad.iter().map(|(k, _)| *k).collect();
+		assert_eq!(keys, ["RPROXY_SPLICE_AFTER", "RPROXY_OFFLOAD_VERIFY_STALL_SECS", "RPROXY_SPLICE", "RPROXY_UDP_SHARDS"]);
+		assert!(bad[3].1.contains("1-64 or auto"), "{bad:?}");
 	}
 }

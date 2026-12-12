@@ -45,6 +45,8 @@ The unit is `Type=notify` with `NotifyAccess=all` (`READY=1` once started; in a 
 
 When a running service is upgraded, `postinst` hands it over with SIGUSR2 if the previous version has the same major.minor, and checks that the main process changed (otherwise it restarts). Another major.minor restarts. An exception patch that cannot be handed over ships `/usr/share/rproxy-api/restart-required` (docs/en/RELEASING.md). On VMs installed with apt the self-update (below) stays off (not twice with apt). apt (`apt install rproxy-api=X.Y.Z-1`) can install or go back only to the newest 5 versions in the apt repository; for older ones, use the `.deb` on the GitHub Release (docs/en/APT.md, "Retained versions").
 
+After upgrading or going back, `rproxy-api --check` with the new binary (from v0.5.2; how to run it with the service's environment file is in the README, "Checking the whole startup configuration") shows environment variables and token file fields that version does not know or cannot read (settings added by a newer patch become mistakes when you go back to an older one with them still set; docs/en/RELEASING.md).
+
 ## Self-update (containers)
 
 Make `rproxy-api launch` the image's entry point (with `RPROXY_UPDATE=auto` and so on; other arguments and `RPROXY_*` go to the server unchanged).

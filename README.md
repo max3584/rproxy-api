@@ -72,7 +72,7 @@ systemd で動かす場合は `EnvironmentFile=/etc/rproxy/rproxy.env` で同じ
 
 | 環境変数 | 引数 | 既定 | 説明 |
 |---|---|---|---|
-| `RPROXY_API_ADDR` | `--api-addr` | `127.0.0.1` | 制御 API の待ち受けアドレス。カンマ区切りで複数指定できる |
+| `RPROXY_API_ADDR` | `--api-addr` | `127.0.0.1` | 制御 API の待ち受けアドレス。カンマ区切りで複数指定できる（`127.0.0.1, ::1` のようにカンマの前後の空白は無視する。v0.5.2 から） |
 | `RPROXY_API_PORT` | `--api-port` | `8080` | 制御 API のポート。`0` で TCP では待ち受けない（`RPROXY_API_SOCKET` が必須） |
 | `RPROXY_API_SOCKET` | `--api-socket` | なし | 制御 API の Unix ソケット（例 `/run/rproxy/api.sock`）。TCP と併用できる。トークンは TCP と同じく要る。親ディレクトリがないと起動しない。前回の残りのソケットは置き換える |
 | `RPROXY_API_SOCKET_MODE` | `--api-socket-mode` | `660` | ソケットファイルのモード（8 進数） |
@@ -95,6 +95,7 @@ systemd で動かす場合は `EnvironmentFile=/etc/rproxy/rproxy.env` で同じ
 | `RPROXY_API_RELOAD_UNIX_ONLY` | `--api-reload-unix-only` | `true` | `POST /config/reload`（設定ファイルをその場で読み直して結果を返す）と ACME の強い操作（`POST /acme/...`。docs/ACME.md）を Unix ソケットからだけ受け付ける。`false` で TCP の制御 API でも受け付ける（`admin` / `acme:write` のトークンが要る） |
 | — | `--check-kernel` | — | カーネルでの転送（`global.performance.xdp`、#260）の速い道をすべて、テストデータを流して確かめ、表で出して終わる（`--check-kernel-format json` で JSON）。`--config` / `RPROXY_CONFIG` で求めたものがすべて使えれば 0、そうでなければ 1 |
 | — | `--check-config [PATH]` | — | 設定ファイル（PATH、なければ `RPROXY_CONFIG`）を確かめて終わる。問題がなければ 0、誤りがあれば 1。`--check-config-format json` で JSON（下の「設定を確かめる」） |
+| — | `--check[=db,kernel]` | — | 起動の設定をまとめて確かめて終わる（v0.5.2）：すべての `RPROXY_*` と引数、トークンファイル、制御 API の TLS のファイル、ディレクトリ、設定ファイル（`--check-config` と同じ）。待ち受けも DB も開かない（`=db` で DB につなぐ、`=kernel` で求めたカーネルの速い道を試す）。誤りがなければ 0、あれば 1。`--check-config-format json` で JSON（下の「起動の設定をまとめて確かめる」） |
 | `RPROXY_STATIC_RULES` | `--static-rules` | なし | `RPROXY_CONFIG` の 0.2 の名前（ルールの配列の JSON も読める）。両方は指定できない |
 | `RPROXY_DATABASE_URL` | `--database-url` | なし | 起動時にルールを復元する MariaDB/MySQL（`mysql://user:pass@host:port/db`） |
 | `RPROXY_MAX_RANGE_PORTS` | `--max-range-ports` | `20000` | 1 ルールで開けるポート範囲の上限 |
@@ -239,6 +240,59 @@ rproxy-api --check-config /etc/rproxy/rproxy.yaml --diff --diff-token-file /etc/
 - `--diff`：検証に通ったら、動いている rproxy に `POST /config/plan` で問い合わせ、反映すると作る・変える・消すルールを 1 行ずつ出す（`+` / `~` / `-`、再起動が要る `global` は `!`）。問い合わせ先の既定は `RPROXY_API_SOCKET`、なければ制御 API（`--diff-api` で指定）。トークンは `admin` のスコープ（`--diff-token-file`）。docs/API.md の「変更前の差分」
 
 パッケージ（と install.sh）の systemd のユニットは、`systemctl reload rproxy-api` で先にこの確認をします。誤りがあれば reload は失敗し（`journalctl -u rproxy-api` に理由）、rproxy には何も送りません。そのときは、トークンや証明書の読み直しも行われないので、設定ファイルを直してから reload してください。
+
+### 起動の設定をまとめて確かめる（`--check`）
+
+`--check-config` が確かめるのは設定ファイルだけです。環境変数・引数・トークンファイルも含めて、起動するときに読むものをまとめて確かめるには `rproxy-api --check` を使います（v0.5.2）。待ち受けも DB も開かず、ファイルも書かず、動いている rproxy にも触りません。
+
+```bash
+rproxy-api --check                               # 今の環境変数（と .env）・引数で
+rproxy-api --check --check-config-format json    # スクリプト向け
+rproxy-api --check=db                            # RPROXY_DATABASE_URL にもつないでみる
+rproxy-api --check=db,kernel                     # 求めたカーネルの速い道（global.performance.xdp）も起動と同じく試す
+```
+
+確かめるもの：
+
+- **すべての `RPROXY_*` と引数**：値の形（読めない値は変数ごとに誤りにし、最初の 1 つで止めずに残りも確かめる）。起動が黙って既定に置き換える値（`RPROXY_UDP_SHARDS`・`RPROXY_SPLICE*`・`RPROXY_UDP_RCVBUF` など）も誤り。rproxy-api が読まない `RPROXY_*`（名前の打ち間違い）は、近い名前を添えて警告
+- **組み合わせ**：loopback 以外の `RPROXY_API_ADDR` にはトークンファイルと TLS、`RPROXY_API_PORT=0` なら `RPROXY_API_SOCKET`、`RPROXY_TLS_CERT` と `RPROXY_TLS_KEY` は一緒に。`--tls-client-auth`・ロックアウト・引き継ぎ・自動更新・`RPROXY_WORKERS` などは起動と同じ検証
+- **制御 API**：ソケットのディレクトリ・モード・グループ、TLS の証明書と鍵（読めるか・組が合うか・期限が近いか）
+- **トークンファイル**：起動・読み直しと同じ読み方で、最初の誤りで止めずにすべてを、トークンの名前と行で出す（知らない項目・スコープ、`sha256` の形、名前の重なり、`client_cert` と `--tls-client-auth`、`allow_listen_ports`・`allow_rulesets`・`allow_certs`・`expires` の形）。警告：期限切れ・期限が近い（`RPROXY_TOKEN_WARN_DAYS`）、同じ `sha256` の 2 つのトークン、重なったスコープ、DB なしの `persist: true`、1 行 1 トークンの形の短いトークン・同じトークン・YAML のつもりの行（`tokens:` がない）、ほかのユーザーが書ける・平文のトークンをほかのユーザーが読めるファイル、サービスのユーザーが読めないかもしれないファイル
+- **ファイルとディレクトリ**：ログ（レベル・ディレクトリ）、`RPROXY_FILES_TRUSTED_DIRS`、証明書のストア（信頼するディレクトリの下にない・書けるか。作らない）、`RPROXY_API_*_DIR`、自動更新の鍵・CA
+- **`RPROXY_DATABASE_URL`**：形だけ（つなぐのは `--check=db` のときだけ。パスワードは出さない）
+- **設定ファイル**：`--check-config` と同じ確認（JSON では `config` に同じ形で入る）
+- **performance**：使えない CPU（`RPROXY_CPU_AFFINITY`）は警告。カーネルの速い道を求めていれば `--check=kernel` で起動と同じ試験をする（すべての速い道の表は `--check-kernel`）
+- **ファイルの数**：ハードの上限（起動はここまで上げる）から、待ち受け・接続・セッションの枠を出し、`RPROXY_MAX_LISTENERS`・`RPROXY_UDP_MAX_SESSIONS` が超えれば警告。手で動かしたシェルの上限で数えるので、サービスの上限（ユニットの `LimitNOFILE=`、コンテナの ulimit）と違うことがある
+
+誤り（終了コード 1）は、起動が止まるものと、書いたとおりには決して動かない値です。警告は、起動はするが設定どおりには動かないもの（読めないファイル、まだないディレクトリ、ファイルの数）で、終了コードは 0 のまま（`--check-config` と同じ）。systemd がサービスの起動で作るディレクトリ（`/run/rproxy` などの `RuntimeDirectory=`・`LogsDirectory=`）がまだないのは警告にします。
+
+```text
+$ RPROXY_API_ADDR="127.0.0.1, ::1" RPROXY_TOKEN_FILE=/etc/rproxy/tokens.yaml RPROXY_TOKNE_WARN_DAYS=3 rproxy-api --check
+error: RPROXY_TOKEN_FILE: ui (line 2): scopes: unknown variant `rules:wirte`, expected one of `rules:read`, `rules:write`, ...
+error: RPROXY_TOKEN_FILE: ui (line 2): sha256 must be 64 hex digits (sha256sum of the token)
+warning: RPROXY_TOKNE_WARN_DAYS: not a setting of rproxy-api; ignored (did you mean RPROXY_TOKEN_WARN_DAYS?)
+note: file limit 65536 (of this shell; the service gets LimitNOFILE= or the container's): 32256 listening socket(s), 32256 connection(s) and session(s) together
+token file /etc/rproxy/tokens.yaml (yaml): 0 token(s)
+settings file: none (RPROXY_CONFIG is not set)
+startup options: 2 error(s), 1 warning(s); settings file: none — NG
+```
+
+JSON：`{"ok": false, "errors": [{"option": "RPROXY_TOKEN_FILE", "entry": "ui (line 2)", "message": "..."}], "warnings": [...], "notes": [...], "tokens": {"file": "...", "format": "yaml", "tokens": 0}, "config": null}`（`config` は `--check-config` の JSON と同じ形、設定ファイルがなければ `null`。`--check=kernel` では `kernel` に `--check-kernel` の JSON）。
+
+**サービスと同じ環境で動かす**：環境変数はサービスのもの（ユニットの `EnvironmentFile=`、パッケージと install.sh では `/etc/rproxy/rproxy.env`。`systemctl cat rproxy-api` で見られる）を使います。このファイルは systemd が読むので、同じく systemd に読ませるのが確実です：
+
+```bash
+# ユニットと同じユーザー・環境ファイル・ファイルの数の上限で（終了コードもそのまま返る）
+sudo systemd-run --pipe --wait --quiet -p User=rproxy-api -p Group=rproxy \
+  -p EnvironmentFile=/etc/rproxy/rproxy.env -p LimitNOFILE=65536 /usr/bin/rproxy-api --check
+# コンテナ：動いているコンテナの中で（同じ環境変数・マウント）
+docker exec <コンテナ> rproxy-api --check
+kubectl exec <Pod> -- rproxy-api --check
+# コンテナを起動する前に：同じ --env-file・マウントで、launch を通さずに
+docker run --rm --env-file rproxy.env -v /etc/rproxy:/etc/rproxy:ro --entrypoint rproxy-api <イメージ> --check
+```
+
+`--check-config` はこれまでどおり設定ファイルだけを確かめます（ユニットの `ExecReload` が使う。環境変数は読み直しでは変わらないので、reload を環境変数の警告で止めないため）。環境変数を変えて再起動する前に `--check` を通してください。
 
 ### その場で反映して結果を受け取る
 

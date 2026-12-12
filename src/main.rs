@@ -28,6 +28,8 @@ use rproxy_api::{config::db, core::resolve, logging, net::source};
 /// mimalloc instead of the libc's malloc (`alloc-mimalloc`, off by default. #185): musl's malloc takes a
 /// global lock, and the data plane (hyper, h2, rustls, tokio) allocates small objects from every worker thread.
 /// It is faster for L7 but uses more memory, so the default stays the libc's malloc.
+mod startup_check;
+
 #[cfg(feature = "alloc-mimalloc")]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -39,8 +41,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[derive(Parser)]
 #[command(version)]
 struct Options {
-	/// Addresses for the control API, comma-separated or repeated
-	#[arg(long, env = "RPROXY_API_ADDR", value_delimiter = ',', default_value = "127.0.0.1")]
+	/// Addresses for the control API, comma-separated (spaces around the commas are fine) or repeated
+	#[arg(long, env = "RPROXY_API_ADDR", value_delimiter = ',', default_value = "127.0.0.1", value_parser = trimmed_ip)]
 	api_addr: Vec<IpAddr>,
 	/// Port for the control API (0: no TCP listener, only --api-socket)
 	#[arg(long, env = "RPROXY_API_PORT", default_value_t = 8080)]
@@ -157,9 +159,17 @@ struct Options {
 	/// and does not touch a running rproxy
 	#[arg(long, value_name = "PATH", num_args = 0..=1)]
 	check_config: Option<Option<PathBuf>>,
-	/// Output of --check-config: text or json
+	/// Output of --check-config and --check: text or json
 	#[arg(long, value_name = "FORMAT", default_value = "text", value_parser = ["text", "json"])]
 	check_config_format: String,
+	/// Check the whole startup configuration without starting anything, then exit: every
+	/// RPROXY_* variable and flag, the token file, the control API's TLS files and the
+	/// settings file (as --check-config); 0 when it is fine, 1 otherwise. Opens no sockets
+	/// and touches no database unless asked: --check=db also connects to
+	/// RPROXY_DATABASE_URL, --check=kernel also tests the requested kernel fast paths
+	#[arg(long, value_name = "ALSO", num_args = 0.., require_equals = true, value_delimiter = ',', value_enum,
+		conflicts_with_all = ["check_config", "check_kernel"])]
+	check: Option<Vec<CheckAlso>>,
 	/// Test the kernel fast paths of global.performance.xdp (#260) by
 	/// pushing test data through each, print a table, then exit: 0 when every
 	/// requested one works, 1 otherwise. Reads --config (RPROXY_CONFIG) for what
@@ -273,6 +283,25 @@ struct Options {
 	given: Vec<String>,
 }
 
+/// What `--check=...` does besides the checks without side effects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum CheckAlso {
+	/// Connect to RPROXY_DATABASE_URL (and close)
+	Db,
+	/// Test the requested kernel fast paths, as the startup does
+	Kernel,
+}
+
+/// An IP address of a comma-separated list, with the spaces around it (`127.0.0.1, ::1`).
+fn trimmed_ip(s: &str) -> Result<IpAddr, String> {
+	s.trim().parse().map_err(|e: std::net::AddrParseError| format!("{e}: {s:?}"))
+}
+
+/// A value of a comma-separated list, without the spaces around it.
+fn trimmed(s: &str) -> Result<String, String> {
+	Ok(s.trim().to_string())
+}
+
 #[derive(clap::Subcommand)]
 enum Command {
 	/// The container image's entry point (v0.4, #174): runs the newest verified
@@ -302,7 +331,7 @@ enum Command {
 		socket_group: Option<String>,
 		/// Users (name or uid) allowed to use the helper, checked with SO_PEERCRED;
 		/// comma-separated or repeated (default: whoever the socket's mode lets in)
-		#[arg(long, env = "RPROXY_ACME_HELPER_ALLOW_USER", value_delimiter = ',')]
+		#[arg(long, env = "RPROXY_ACME_HELPER_ALLOW_USER", value_delimiter = ',', value_parser = trimmed)]
 		allow_user: Vec<String>,
 	},
 	/// Lets versions the self-update marked bad be chosen again (v0.4, security
@@ -377,6 +406,16 @@ fn raise_nofile_limit() -> Option<u64> {
 /// weaken the control API if ignored are errors; options this build cannot
 /// apply yet are returned to be logged as `degraded`.
 fn check_v04_options(opts: &Options) -> Result<Vec<&'static str>, String> {
+	let (errors, ignored) = v04_findings(opts);
+	if errors.is_empty() {
+		Ok(ignored)
+	} else {
+		Err(errors.join("; "))
+	}
+}
+
+/// `check_v04_options`' mistakes (each one) and options ignored by this build.
+fn v04_findings(opts: &Options) -> (Vec<String>, Vec<&'static str>) {
 	let features = rproxy_api::core::rule::Features::CURRENT;
 	let hardening = hardening_options(opts).check(&features);
 	let upgrade = upgrade_options(opts).check(&features);
@@ -400,9 +439,6 @@ fn check_v04_options(opts: &Options) -> Result<Vec<&'static str>, String> {
 	if opts.node_name.as_deref().is_some_and(|n| n.trim().is_empty() || n.len() > 255) {
 		errors.push("--node-name must be 1-255 characters".into());
 	}
-	if !errors.is_empty() {
-		return Err(errors.join("; "));
-	}
 	let mut ignored: Vec<&'static str> = hardening.ignored.into_iter().chain(upgrade.ignored).collect();
 	if opts.node_name.is_some() && !features.persistence {
 		ignored.push("--node-name");
@@ -416,7 +452,7 @@ fn check_v04_options(opts: &Options) -> Result<Vec<&'static str>, String> {
 			ignored.push(flag);
 		}
 	}
-	Ok(ignored)
+	(errors, ignored)
 }
 
 /// `--shutdown-delay` / `--shutdown-drain` (docs/DESIGN-v0.4.x.md 2.).
@@ -569,11 +605,17 @@ fn check_exposure(opts: &Options, addrs: &[IpAddr]) -> Result<(), String> {
 fn main() -> ExitCode {
 	// rustls' process default: the dtls crate's certificate verifiers use it (tls/mod.rs)
 	rproxy_api::tls::install_default_provider();
+	// `--check` reports the mistakes it finds while reading the options too (startup_check)
+	let check_all = startup_check::requested();
 	// a missing .env is fine; a malformed one is reported
+	let mut dotenv_error = None;
 	if let Err(e) = dotenvy::dotenv() {
 		if !e.not_found() {
-			eprintln!("rproxy-api: .env: {e}");
-			return ExitCode::FAILURE;
+			if !check_all {
+				eprintln!("rproxy-api: .env: {e}");
+				return ExitCode::FAILURE;
+			}
+			dotenv_error = Some(e.to_string());
 		}
 	}
 	// `RPROXY_DATABASE_URL=` and the like mean "not set", not an empty value.
@@ -586,6 +628,9 @@ fn main() -> ExitCode {
 	// a live upgrade (#174): the old process's handoff socket, for this process only
 	let handoff_from = std::env::var_os(rproxy_api::control::upgrade::handoff::ENV_FROM).map(PathBuf::from);
 	std::env::remove_var(rproxy_api::control::upgrade::handoff::ENV_FROM);
+	if check_all {
+		return startup_check::run(dotenv_error);
+	}
 	let matches = <Options as clap::CommandFactory>::command().get_matches();
 	let mut opts = <Options as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
 	// options given (not their defaults): the environment owns them in GET /config/global (#342)
@@ -594,18 +639,7 @@ fn main() -> ExitCode {
 		.filter(|id| matches!(matches.value_source(id), Some(clap::parser::ValueSource::EnvVariable | clap::parser::ValueSource::CommandLine)))
 		.map(String::from)
 		.collect();
-	// stored certificates (#240): rules name them, also for --check-config
-	if let Some(dir) = &opts.cert_store {
-		rproxy_api::tls::named::set_dir(dir.clone());
-	}
-	// RPROXY_API_ACME_DIR is protected whatever global.acme is in force (#345)
-	rproxy_api::net::protected::set_api_acme_dir(opts.api_acme_dir.clone());
-	// the options' secrets rules from the API may not name (#319), also for --check-config's warnings
-	rproxy_api::net::protected::set_process(rproxy_api::net::protected::process_entries(
-		opts.token_file.as_deref(),
-		opts.tls_key.as_deref(),
-		opts.diff_token_file.as_deref(),
-	));
+	set_process_paths(&opts);
 	if let Some(Command::Launch { .. }) = &opts.command {
 		return launch(&opts);
 	}
@@ -654,6 +688,23 @@ fn main() -> ExitCode {
 			ExitCode::FAILURE
 		}
 	}
+}
+
+/// What the options say about files for the whole process, before anything reads one
+/// (also for `--check-config` and `--check`).
+fn set_process_paths(opts: &Options) {
+	// stored certificates (#240): rules name them
+	if let Some(dir) = &opts.cert_store {
+		rproxy_api::tls::named::set_dir(dir.clone());
+	}
+	// RPROXY_API_ACME_DIR is protected whatever global.acme is in force (#345)
+	rproxy_api::net::protected::set_api_acme_dir(opts.api_acme_dir.clone());
+	// the options' secrets rules from the API may not name (#319), also for --check-config's warnings
+	rproxy_api::net::protected::set_process(rproxy_api::net::protected::process_entries(
+		opts.token_file.as_deref(),
+		opts.tls_key.as_deref(),
+		opts.diff_token_file.as_deref(),
+	));
 }
 
 /// `global.performance` of the settings file over the flags and environment
@@ -707,34 +758,60 @@ fn check_kernel(opts: &Options) -> ExitCode {
 /// is set up (the report is the output), nothing listens.
 fn check_config(opts: &Options, path: Option<PathBuf>) -> ExitCode {
 	let json = opts.check_config_format == "json";
+	let report = match config_report(opts, path) {
+		Ok(Some(report)) => report,
+		Ok(None) => {
+			// no settings file configured: nothing can be wrong (so `systemctl reload`
+			// with the check in ExecReload works on hosts without one)
+			if json {
+				let report = rproxy_api::config::check::Report { ok: true, ..Default::default() };
+				println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+			} else {
+				println!("{NO_SETTINGS_FILE}");
+			}
+			return ExitCode::SUCCESS;
+		}
+		Err(message) => {
+			if json {
+				let report = rproxy_api::config::check::Report {
+					errors: vec![rproxy_api::config::check::Finding { rule: String::new(), message }],
+					..Default::default()
+				};
+				println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+			} else {
+				eprintln!("rproxy-api: {message}");
+			}
+			return ExitCode::FAILURE;
+		}
+	};
+	if json {
+		println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+	} else {
+		print!("{}", report.to_text());
+		if let Some(plan) = &report.plan {
+			print!("{}", rproxy_api::config::plan::plan_text(plan));
+		}
+	}
+	if report.ok {
+		ExitCode::SUCCESS
+	} else {
+		ExitCode::FAILURE
+	}
+}
+
+const NO_SETTINGS_FILE: &str = "no settings file (RPROXY_CONFIG) is configured; nothing to check";
+
+/// The settings file's check (`--check-config`, and part of `--check`): None when no
+/// settings file is configured, Err when the check cannot run. With `--diff`, also asks
+/// the running rproxy.
+fn config_report(opts: &Options, path: Option<PathBuf>) -> Result<Option<rproxy_api::config::check::Report>, String> {
 	// the administrator on the host: say what is wrong with a file (the control API does not, #333)
 	rproxy_api::net::files::set_detailed_errors(true);
-	let fail = |message: String| {
-		if json {
-			let report = rproxy_api::config::check::Report {
-				errors: vec![rproxy_api::config::check::Finding { rule: String::new(), message }],
-				..Default::default()
-			};
-			println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
-		} else {
-			eprintln!("rproxy-api: {message}");
-		}
-		ExitCode::FAILURE
-	};
 	if opts.config.is_some() && opts.static_rules.is_some() {
-		return fail("give --config (RPROXY_CONFIG) or --static-rules (RPROXY_STATIC_RULES), not both".into());
+		return Err("give --config (RPROXY_CONFIG) or --static-rules (RPROXY_STATIC_RULES), not both".into());
 	}
 	let Some(path) = path.or_else(|| opts.config.clone()).or_else(|| opts.static_rules.clone()) else {
-		// no settings file configured: nothing can be wrong (so `systemctl reload`
-		// with the check in ExecReload works on hosts without one)
-		let message = "no settings file (RPROXY_CONFIG) is configured; nothing to check";
-		if json {
-			let report = rproxy_api::config::check::Report { ok: true, ..Default::default() };
-			println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
-		} else {
-			println!("{message}");
-		}
-		return ExitCode::SUCCESS;
+		return Ok(None);
 	};
 	let api_addrs = if opts.api_port == 0 { vec![] } else { opts.api_addr.clone() };
 	let input = rproxy_api::config::check::CheckInput {
@@ -743,10 +820,7 @@ fn check_config(opts: &Options, path: Option<PathBuf>) -> ExitCode {
 		max_range_ports: opts.max_range_ports,
 		warn_days: opts.cert_warn_days,
 	};
-	let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-		Ok(rt) => rt,
-		Err(e) => return fail(e.to_string()),
-	};
+	let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
 	// run by someone else than the service user (root, by hand): files are read
 	// without the owner check, which is then judged for the service user (warnings)
 	rproxy_api::config::check::owner_check_for_service_user(&input.path, opts.files_trusted_dirs.as_deref());
@@ -761,19 +835,7 @@ fn check_config(opts: &Options, path: Option<PathBuf>) -> ExitCode {
 			}
 		}
 	}
-	if json {
-		println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
-	} else {
-		print!("{}", report.to_text());
-		if let Some(plan) = &report.plan {
-			print!("{}", rproxy_api::config::plan::plan_text(plan));
-		}
-	}
-	if report.ok {
-		ExitCode::SUCCESS
-	} else {
-		ExitCode::FAILURE
-	}
+	Ok(Some(report))
 }
 
 async fn run(opts: Options, perf: rproxy_api::config::performance::Effective, handoff_from: Option<PathBuf>) -> Result<(), String> {
@@ -1822,6 +1884,18 @@ fn next_retry(wait: Duration, first: Duration) -> Duration {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// Spaces around the commas of a list are fine (`RPROXY_API_ADDR="127.0.0.1, ::1"`).
+	#[test]
+	fn lists_take_spaces_around_their_commas() {
+		let opts = Options::try_parse_from(["rproxy-api", "--api-addr", "127.0.0.1, ::1 ,10.0.0.1"]).unwrap();
+		let want: Vec<IpAddr> = ["127.0.0.1", "::1", "10.0.0.1"].iter().map(|a| a.parse().unwrap()).collect();
+		assert_eq!(opts.api_addr, want);
+		assert!(Options::try_parse_from(["rproxy-api", "--api-addr", "127.0.0.1, localhost"]).is_err());
+		let opts = Options::try_parse_from(["rproxy-api", "acme-helper", "--config", "c", "--socket", "s", "--allow-user", "rproxy-api, 1000"]).unwrap();
+		let Some(Command::AcmeHelper { allow_user, .. }) = opts.command else { panic!("not acme-helper") };
+		assert_eq!(allow_user, ["rproxy-api", "1000"]);
+	}
 
 	#[test]
 	fn api_retries_back_off_to_five_minutes() {
