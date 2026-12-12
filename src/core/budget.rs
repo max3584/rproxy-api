@@ -58,7 +58,8 @@ pub fn hard_nofile() -> Option<u64> {
 	if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
 		return None;
 	}
-	Some(if lim.rlim_max == libc::RLIM_INFINITY { u64::MAX } else { lim.rlim_max })
+	#[allow(clippy::unnecessary_cast)] // rlim_t is not u64 everywhere
+	Some(if lim.rlim_max == libc::RLIM_INFINITY { u64::MAX } else { lim.rlim_max as u64 })
 }
 
 #[cfg(not(unix))]
