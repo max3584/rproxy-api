@@ -31,7 +31,8 @@ pub fn parse_mode(s: &str) -> Result<u32, String> {
 	}
 }
 
-fn group_id(name: &str) -> Result<u32, String> {
+/// A group name or gid (the socket's `--api-socket-group`; also `rproxy-api --check`).
+pub fn group_id(name: &str) -> Result<u32, String> {
 	if let Ok(gid) = name.parse() {
 		return Ok(gid);
 	}

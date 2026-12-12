@@ -249,87 +249,102 @@ fn parse_date(s: &str) -> Option<time::Date> {
 	time::Date::from_calendar_date(year, time::Month::try_from(month).ok()?, day).ok()
 }
 
+/// The mistakes of one entry of the YAML token file, in the order the load reports
+/// them (it stops at the first); `earlier`: the entries before it. Each message
+/// starts with the entry's name.
+fn entry_problems(e: &TokenEntry, earlier: &[TokenEntry]) -> Vec<String> {
+	let mut problems = vec![];
+	if e.name.is_empty() || earlier.iter().any(|t| t.name == e.name) {
+		problems.push(format!("token names must be unique and not empty: {:?}", e.name));
+	}
+	if let Some(name) = &e.client_cert {
+		if name.trim().is_empty() || name.contains(char::is_whitespace) {
+			problems.push(format!("{}: client_cert must be a certificate name (DNS or URI SAN, or CN)", e.name));
+		}
+		// a certificate alone must point at one token
+		if e.sha256.is_none() && earlier.iter().any(|t| t.sha256.is_none() && t.client_cert.as_deref() == Some(name.as_str())) {
+			problems.push(format!("{}: another token without sha256 has client_cert {name}", e.name));
+		}
+	}
+	if e.sha256.is_none() && e.client_cert.is_none() {
+		problems.push(format!("{}: give sha256 (sha256sum of the token) or client_cert", e.name));
+	}
+	if e.sha256.as_deref().is_some_and(|s| parse_hex(s).is_none()) {
+		problems.push(format!("{}: sha256 must be 64 hex digits (sha256sum of the token)", e.name));
+	}
+	if e.allow_rulesets.as_ref().is_some_and(|p| p.is_empty() || p.iter().any(|p| p.is_empty())) {
+		problems.push(format!("{}: allow_rulesets must list name prefixes (none empty)", e.name));
+	}
+	if e.allow_certs.as_ref().is_some_and(|p| p.is_empty() || p.iter().any(|p| p.is_empty())) {
+		problems.push(format!("{}: allow_certs must list name prefixes (none empty)", e.name));
+	}
+	if e.scopes.is_empty() {
+		problems.push(format!("{}: scopes must not be empty", e.name));
+	}
+	if let Some(p) = e.allow_listen_ports.as_deref().filter(|p| parse_ports(p).is_none()) {
+		problems.push(format!("{}: allow_listen_ports: {p}", e.name));
+	}
+	if let Some(d) = e.expires.as_deref().filter(|d| parse_date(d).is_none()) {
+		problems.push(format!("{}: expires must be YYYY-MM-DD: {d}", e.name));
+	}
+	problems
+}
+
+/// An entry `entry_problems` found nothing wrong with.
+fn entry_token(e: TokenEntry) -> Token {
+	let secret = e.sha256.as_deref().and_then(parse_hex).map(Secret::Sha256);
+	let auth = match (&secret, &e.client_cert) {
+		(Some(_), Some(_)) => "token+cert",
+		(None, _) => "cert",
+		_ => "token",
+	};
+	Token {
+		secret,
+		client_cert: e.client_cert,
+		principal: Principal {
+			name: e.name,
+			scopes: e.scopes,
+			ports: e.allow_listen_ports.as_deref().and_then(parse_ports),
+			persist: e.persist,
+			auth,
+			rulesets: e.allow_rulesets,
+			certs: e.allow_certs,
+			max_rules: e.max_rules,
+			max_rulesets: e.max_rulesets,
+			allow_freebind: e.allow_freebind,
+			allow_restored: e.allow_restored,
+		},
+		expires: e.expires.as_deref().and_then(parse_date),
+	}
+}
+
+/// Whether the token file is the YAML one (`tokens:`) rather than one token per line.
+fn is_structured(text: &str) -> bool {
+	text.lines().any(|l| l.trim_start().starts_with("tokens:"))
+}
+
+/// The lines of the one-per-line format that hold a token: (line number, token).
+fn token_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+	text.lines().enumerate().map(|(i, l)| (i + 1, l.trim())).filter(|(_, l)| !l.is_empty() && !l.starts_with('#'))
+}
+
 /// The token file: either one token per line (each with every permission), or
 /// YAML with `tokens:` (named tokens stored as SHA-256, with scopes).
 fn read_tokens(path: &PathBuf) -> io::Result<Vec<Token>> {
 	let text = std::fs::read_to_string(path)?;
-	let structured = text.lines().any(|l| l.trim_start().starts_with("tokens:"));
-	let tokens = if structured {
+	let tokens: Vec<Token> = if is_structured(&text) {
 		let value: serde_json::Value = crate::config::yaml(&text).map_err(|e| invalid(path, e))?;
 		let doc: TokenDoc = serde_json::from_value(value).map_err(|e| invalid(path, e))?;
-		let mut tokens = Vec::new();
-		for e in doc.tokens {
-			if e.name.is_empty() || tokens.iter().any(|t: &Token| t.principal.name == e.name) {
-				return Err(invalid(path, format!("token names must be unique and not empty: {:?}", e.name)));
+		for (i, e) in doc.tokens.iter().enumerate() {
+			if let Some(problem) = entry_problems(e, &doc.tokens[..i]).into_iter().next() {
+				return Err(invalid(path, problem));
 			}
-			if let Some(name) = &e.client_cert {
-				if name.trim().is_empty() || name.contains(char::is_whitespace) {
-					return Err(invalid(path, format!("{}: client_cert must be a certificate name (DNS or URI SAN, or CN)", e.name)));
-				}
-				// a certificate alone must point at one token
-				if e.sha256.is_none()
-					&& tokens.iter().any(|t: &Token| t.secret.is_none() && t.client_cert.as_deref() == Some(name.as_str()))
-				{
-					return Err(invalid(path, format!("{}: another token without sha256 has client_cert {name}", e.name)));
-				}
-			}
-			if e.sha256.is_none() && e.client_cert.is_none() {
-				return Err(invalid(path, format!("{}: give sha256 (sha256sum of the token) or client_cert", e.name)));
-			}
-			let secret = match &e.sha256 {
-				Some(sha256) => Some(Secret::Sha256(parse_hex(sha256).ok_or_else(|| {
-					invalid(path, format!("{}: sha256 must be 64 hex digits (sha256sum of the token)", e.name))
-				})?)),
-				None => None,
-			};
-			if e.allow_rulesets.as_ref().is_some_and(|p| p.is_empty() || p.iter().any(|p| p.is_empty())) {
-				return Err(invalid(path, format!("{}: allow_rulesets must list name prefixes (none empty)", e.name)));
-			}
-			if e.allow_certs.as_ref().is_some_and(|p| p.is_empty() || p.iter().any(|p| p.is_empty())) {
-				return Err(invalid(path, format!("{}: allow_certs must list name prefixes (none empty)", e.name)));
-			}
-			if e.scopes.is_empty() {
-				return Err(invalid(path, format!("{}: scopes must not be empty", e.name)));
-			}
-			let ports = match &e.allow_listen_ports {
-				Some(p) => Some(parse_ports(p).ok_or_else(|| invalid(path, format!("{}: allow_listen_ports: {p}", e.name)))?),
-				None => None,
-			};
-			let expires = match &e.expires {
-				Some(d) => Some(parse_date(d).ok_or_else(|| invalid(path, format!("{}: expires must be YYYY-MM-DD: {d}", e.name)))?),
-				None => None,
-			};
-			let auth = match (&secret, &e.client_cert) {
-				(Some(_), Some(_)) => "token+cert",
-				(None, _) => "cert",
-				_ => "token",
-			};
-			tokens.push(Token {
-				secret,
-				client_cert: e.client_cert,
-				principal: Principal {
-					name: e.name,
-					scopes: e.scopes,
-					ports,
-					persist: e.persist,
-					auth,
-					rulesets: e.allow_rulesets,
-					certs: e.allow_certs,
-					max_rules: e.max_rules,
-					max_rulesets: e.max_rulesets,
-					allow_freebind: e.allow_freebind,
-					allow_restored: e.allow_restored,
-				},
-				expires,
-			});
 		}
-		tokens
+		doc.tokens.into_iter().map(entry_token).collect()
 	} else {
-		text.lines()
-			.map(str::trim)
-			.filter(|l| !l.is_empty() && !l.starts_with('#'))
+		token_lines(&text)
 			.enumerate()
-			.map(|(i, l)| Token {
+			.map(|(i, (_, l))| Token {
 				secret: Some(Secret::Plain(l.to_string())),
 				client_cert: None,
 				principal: Principal {
@@ -353,6 +368,235 @@ fn read_tokens(path: &PathBuf) -> io::Result<Vec<Token>> {
 		return Err(invalid(path, "no tokens"));
 	}
 	Ok(tokens)
+}
+
+/// What `check_file` found in a token file (`rproxy-api --check`).
+#[derive(Debug, Default)]
+pub struct FileCheck {
+	/// `lines` (one token per line) or `yaml`; empty when the file could not be read.
+	pub format: &'static str,
+	/// The tokens the file has (entries without mistakes).
+	pub tokens: usize,
+	/// Entries with mistakes (not in `tokens`).
+	pub invalid: usize,
+	/// (where: `name (line n)`, `line n` or empty for the whole file, what).
+	pub errors: Vec<(String, String)>,
+	pub warnings: Vec<(String, String)>,
+}
+
+/// Plain tokens shorter than this are reported (`check_file`).
+const SHORT_TOKEN: usize = 16;
+
+/// `rproxy-api --check`: the token file as the startup and reloads read it, with every
+/// mistake (not only the first) and where it is, and what is allowed but probably
+/// not meant (warnings). Errors are what stops the startup; a file that exists but
+/// cannot be read is a warning (the control API then refuses everything until it can).
+/// `client_auth`: `--tls-client-auth`; `warn_days`: `--token-warn-days`; `database`:
+/// whether `RPROXY_DATABASE_URL` is set (`persist`).
+pub fn check_file(path: &std::path::Path, client_auth: ClientAuth, warn_days: u64, today: time::Date, database: bool) -> FileCheck {
+	let mut c = FileCheck::default();
+	let text = match std::fs::read_to_string(path) {
+		Ok(t) => t,
+		Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData) => {
+			c.errors.push((String::new(), format!("{}: {e}", path.display())));
+			return c;
+		}
+		Err(e) => {
+			c.warnings.push((
+				String::new(),
+				format!("{}: {e}; the control API refuses every request until the file can be read (SIGHUP)", path.display()),
+			));
+			return c;
+		}
+	};
+	if is_structured(&text) {
+		c.format = "yaml";
+		check_yaml(&text, client_auth, warn_days, today, database, &mut c);
+	} else {
+		c.format = "lines";
+		check_lines(&text, &mut c);
+	}
+	if c.tokens == 0 && c.errors.is_empty() {
+		c.errors.push((String::new(), "no tokens".into()));
+	}
+	c
+}
+
+fn check_lines(text: &str, c: &mut FileCheck) {
+	let mut seen: Vec<(&str, usize)> = vec![];
+	for (n, token) in token_lines(text) {
+		let at = format!("line {n}");
+		c.tokens += 1;
+		if let Some((_, first)) = seen.iter().find(|(t, _)| *t == token) {
+			c.warnings.push((at.clone(), format!("the same token as line {first}")));
+		} else {
+			seen.push((token, n));
+		}
+		let yaml_like = ["name:", "sha256:", "scopes:", "- name:", "- {"].iter().any(|k| token.starts_with(k));
+		if yaml_like {
+			c.warnings.push((at, "looks like YAML, but the file has no `tokens:` line: it is read as one token per line, and this whole line is a token".into()));
+		} else if token.contains(char::is_whitespace) {
+			c.warnings.push((at, "the token has a space in it; it is used as written".into()));
+		} else if token.chars().count() < SHORT_TOKEN {
+			c.warnings.push((at, format!("short token ({} characters; use at least {SHORT_TOKEN}, e.g. openssl rand -hex 32)", token.chars().count())));
+		}
+	}
+}
+
+/// The line of the `n`th entry named `name` (1-based), for messages.
+fn entry_line(text: &str, name: &str, nth: usize) -> Option<usize> {
+	text.lines()
+		.enumerate()
+		.filter(|(_, l)| {
+			let l = l.trim_start().trim_start_matches('-').trim_start().trim_start_matches('{').trim_start();
+			l.strip_prefix("name:").is_some_and(|v| {
+				let v = v.split([',', '}', '#']).next().unwrap_or_default().trim().trim_matches(['"', '\'']);
+				v == name
+			})
+		})
+		.nth(nth)
+		.map(|(i, _)| i + 1)
+}
+
+/// The fields of an entry of the token file (`TokenEntry`).
+const ENTRY_FIELDS: &[&str] = &[
+	"name",
+	"sha256",
+	"client_cert",
+	"persist",
+	"scopes",
+	"allow_listen_ports",
+	"allow_rulesets",
+	"allow_certs",
+	"max_rules",
+	"max_rulesets",
+	"allow_freebind",
+	"allow_restored",
+	"expires",
+];
+
+/// An entry without its unknown fields and scopes, what was wrong with them, and
+/// whether scopes were left out (`check_yaml`).
+fn known_parts(item: &serde_json::Value) -> (serde_json::Value, Vec<String>, bool) {
+	let mut problems = vec![];
+	let mut dropped = false;
+	let Some(map) = item.as_object() else { return (item.clone(), problems, dropped) };
+	let mut out = serde_json::Map::new();
+	for (key, value) in map {
+		if !ENTRY_FIELDS.contains(&key.as_str()) {
+			let expected: Vec<String> = ENTRY_FIELDS.iter().map(|f| format!("`{f}`")).collect();
+			problems.push(format!("unknown field `{key}`, expected one of {}", expected.join(", ")));
+			continue;
+		}
+		let value = match (key.as_str(), value.as_array()) {
+			("scopes", Some(scopes)) => {
+				let mut kept = vec![];
+				for s in scopes {
+					match serde_json::from_value::<Scope>(s.clone()) {
+						Ok(_) => kept.push(s.clone()),
+						Err(e) => {
+							problems.push(format!("scopes: {e}"));
+							dropped = true;
+						}
+					}
+				}
+				serde_json::Value::Array(kept)
+			}
+			_ => value.clone(),
+		};
+		out.insert(key.clone(), value);
+	}
+	(serde_json::Value::Object(out), problems, dropped)
+}
+
+fn check_yaml(text: &str, client_auth: ClientAuth, warn_days: u64, today: time::Date, database: bool, c: &mut FileCheck) {
+	let value: serde_json::Value = match crate::config::yaml(text) {
+		Ok(v) => v,
+		Err(e) => {
+			c.errors.push((String::new(), e.to_string()));
+			return;
+		}
+	};
+	let Some(map) = value.as_object() else {
+		c.errors.push((String::new(), "the file must be a mapping with `tokens:`".into()));
+		return;
+	};
+	for key in map.keys().filter(|k| *k != "tokens") {
+		c.errors.push((String::new(), format!("unknown field `{key}`, expected `tokens`")));
+	}
+	let Some(items) = map.get("tokens").and_then(|t| t.as_array()) else {
+		c.errors.push((String::new(), "`tokens` must be a list".into()));
+		return;
+	};
+	let mut entries: Vec<TokenEntry> = vec![];
+	let mut labels: Vec<String> = vec![];
+	// per entry of `entries`: no mistake so far
+	let mut valid: Vec<bool> = vec![];
+	let mut named: Vec<String> = vec![];
+	for (i, item) in items.iter().enumerate() {
+		let name = item.get("name").and_then(|n| n.as_str()).unwrap_or_default().to_string();
+		let line = (!name.is_empty()).then(|| entry_line(text, &name, named.iter().filter(|n| **n == name).count())).flatten();
+		named.push(name.clone());
+		let label = match (name.is_empty(), line) {
+			(false, Some(l)) => format!("{name} (line {l})"),
+			(false, None) => name.clone(),
+			(true, _) => format!("tokens[{i}]"),
+		};
+		// unknown fields and scopes are reported, then left out to find the entry's other mistakes
+		let (item, mut problems, dropped_scopes) = known_parts(item);
+		match serde_json::from_value::<TokenEntry>(item) {
+			Ok(e) => {
+				let prefix = format!("{}: ", e.name);
+				let empty_scopes = format!("{}scopes must not be empty", prefix);
+				problems.extend(entry_problems(&e, &entries).into_iter().filter(|p| !(dropped_scopes && *p == empty_scopes)));
+				valid.push(problems.is_empty());
+				for p in problems {
+					c.errors.push((label.clone(), p.strip_prefix(&prefix).map(str::to_string).unwrap_or(p)));
+				}
+				entries.push(e);
+				labels.push(label);
+			}
+			Err(e) => {
+				problems.push(e.to_string());
+				c.errors.extend(problems.into_iter().map(|p| (label.clone(), p)));
+			}
+		}
+	}
+	for (i, e) in entries.iter().enumerate() {
+		let at = &labels[i];
+		if e.client_cert.is_some() && client_auth == ClientAuth::None {
+			valid[i] = false;
+			c.errors.push((
+				at.clone(),
+				"client_cert needs --tls-client-auth optional or required (RPROXY_TLS_CLIENT_AUTH) and --tls-client-ca".into(),
+			));
+		}
+		if let Some(first) = e.sha256.as_deref().and_then(parse_hex).and_then(|h| {
+			entries[..i].iter().position(|t| t.sha256.as_deref().and_then(parse_hex) == Some(h))
+		}) {
+			c.warnings.push((at.clone(), format!("the same sha256 as {}: the two are one token, and which name a request gets is not defined", labels[first])));
+		}
+		let mut scopes: Vec<Scope> = vec![];
+		for s in &e.scopes {
+			if scopes.contains(s) {
+				c.warnings.push((at.clone(), format!("scope {} is listed twice", s.as_str())));
+			}
+			scopes.push(*s);
+		}
+		if let Some(date) = e.expires.as_deref().and_then(parse_date) {
+			let days_left = (date - today).whole_days();
+			if days_left < 0 {
+				c.warnings.push((at.clone(), format!("expired on {date}: the token is refused")));
+			} else if (days_left as u64) < warn_days {
+				c.warnings.push((at.clone(), format!("expires on {date} ({days_left} day(s) left; --token-warn-days {warn_days})")));
+			}
+		}
+		if e.persist && !database {
+			c.warnings.push((at.clone(), "persist: true, but RPROXY_DATABASE_URL is not set: the rules it makes are not stored".into()));
+		}
+	}
+	c.tokens = valid.iter().filter(|v| **v).count();
+	c.invalid = items.len() - c.tokens;
 }
 
 /// What the token file looks like on disk (#253): size, modification and
@@ -575,6 +819,43 @@ mod tests {
 
 	fn sha(s: &str) -> String {
 		Sha256::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+	}
+
+	/// The checker knows the same fields as the loader.
+	#[test]
+	fn the_checker_knows_every_field_of_an_entry() {
+		let e = serde_json::from_value::<TokenEntry>(serde_json::json!({"name": "x", "scopes": [], "zzz": 1})).err().unwrap().to_string();
+		let expected: Vec<String> = ENTRY_FIELDS.iter().map(|f| format!("`{f}`")).collect();
+		assert!(e.contains(&expected.join(", ")), "{e}");
+	}
+
+	/// `check_file` (`rproxy-api --check`) reports every mistake the load stops at the
+	/// first of, and the load still stops at the same first one.
+	#[test]
+	fn the_check_reports_what_the_load_refuses() {
+		let today = time::Date::from_calendar_date(2026, time::Month::December, 12).unwrap();
+		let text = format!(
+			"tokens:\n  - name: a\n    sha256: xyz\n    scopes: []\n  - {{name: b, sha256: {}, scopes: [admin, admin], expires: 2026-12-20}}\n",
+			sha("b")
+		);
+		let file = tempfile("check", &text);
+		let c = check_file(&file, ClientAuth::None, 14, today, false);
+		let errors: Vec<String> = c.errors.iter().map(|(at, m)| format!("{at}: {m}")).collect();
+		assert_eq!(errors, ["a (line 2): sha256 must be 64 hex digits (sha256sum of the token)", "a (line 2): scopes must not be empty"]);
+		let warnings: Vec<String> = c.warnings.iter().map(|(at, m)| format!("{at}: {m}")).collect();
+		assert_eq!(
+			warnings,
+			["b (line 5): scope admin is listed twice", "b (line 5): expires on 2026-12-20 (8 day(s) left; --token-warn-days 14)"]
+		);
+		assert_eq!((c.format, c.tokens, c.invalid), ("yaml", 1, 1));
+		let e = Tokens::from_file(file).err().unwrap();
+		assert!(e.to_string().ends_with("a: sha256 must be 64 hex digits (sha256sum of the token)"), "{e}");
+
+		// a file that is fine is fine for both
+		let good = tempfile("check-good", &format!("tokens:\n  - {{name: ui, sha256: {}, scopes: [rules:read]}}\n", sha("u")));
+		let c = check_file(&good, ClientAuth::None, 14, today, false);
+		assert!(c.errors.is_empty() && c.warnings.is_empty() && c.tokens == 1, "{c:?}");
+		assert!(Tokens::from_file(good).is_ok());
 	}
 
 	/// #401: who may change a rule of each kind of owner.

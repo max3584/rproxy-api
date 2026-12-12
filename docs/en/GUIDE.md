@@ -158,6 +158,16 @@ The rproxy-api process takes its settings from environment variables. With the p
 - **`RPROXY_LOG_FILE` / `RPROXY_LOG_LEVEL`**: Logs are one JSON object per line (JSON Lines). By default they go to standard output, which systemd puts in the journal. The package sets `RPROXY_LOG_FILE=/var/log/rproxy/rproxy.log`, so logs are written to `/var/log/rproxy/rproxy.<date>.log`, one file per day ([15.](#15-handling-logs)). Leave `RPROXY_LOG_LEVEL` at `info` and raise the detail only while investigating.
 - **`RPROXY_NODE_NAME`**: The name that identifies this rproxy in the database; the host name by default. When several rproxy instances share one database, give each node a different name. If a live process with the same name is already running, the one that starts later waits about 40 seconds, logs a `persist.duplicate_node` error and exits.
 
+After changing the variables, check them with `rproxy-api --check` before restarting (v0.5.2). It checks the values of every `RPROXY_*` variable and how they go together, the token file (with each token's name and line), the control API's certificate and key, and the settings file (as `--check-config`), and exits 0 when all is fine, 1 on errors. It opens no listener and no database. A mistyped name (such as `RPROXY_TOKNE_FILE`) is a warning that names the nearest one. To check with the service's user and environment file, let systemd read the file:
+
+```shell
+sudo systemd-run --pipe --wait --quiet -p User=rproxy-api -p Group=rproxy \
+  -p EnvironmentFile=/etc/rproxy/rproxy.env -p LimitNOFILE=65536 /usr/bin/rproxy-api --check
+sudo systemctl restart rproxy-api
+```
+
+What it checks, its JSON and its use in containers are in [the README's "Checking the whole startup configuration"](../../README.en.md#checking-the-whole-startup-configuration---check).
+
 ### 1.4 Checking that it runs
 
 After starting, check the service status and that the control API answers. The example reads the token the package created into the shell variable `TOKEN` before calling the API.
@@ -993,6 +1003,8 @@ If you do not want `admin` and the UI only needs to change the rules it restored
 #### Changing and rotating tokens
 
 After editing the token file, have rproxy re-read it with `sudo systemctl reload rproxy-api` (SIGHUP). Even without a reload, rproxy checks the file every `RPROXY_TOKENS_CHECK_SECS` (10 seconds by default) and re-reads it when it changed. If the new file has an error, rproxy keeps using the previous tokens and logs a `reload.tokens` warning.
+
+Before having it re-read, you can check the edited file with `rproxy-api --check` (with the service's environment, as in [1.3](#13-main-environment-variables)). A re-read reports only the first mistake; `--check` reports every mistake with the token's name and line, and warns about expired tokens and tokens close to expiry, two tokens with the same `sha256`, a file others may change or read, and the like.
 
 To replace a token without downtime, go in this order:
 

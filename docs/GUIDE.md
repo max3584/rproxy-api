@@ -158,6 +158,16 @@ rproxy-api のプロセスの設定は、環境変数で渡します。パッケ
 - **`RPROXY_LOG_FILE` / `RPROXY_LOG_LEVEL`**：ログは 1 行に 1 つの JSON（JSON Lines）です。既定では標準出力に出し、systemd ではそれが journald に入ります。パッケージは `RPROXY_LOG_FILE=/var/log/rproxy/rproxy.log` を設定しているので、`/var/log/rproxy/rproxy.<日付>.log` に日ごとに分けて書きます（[15.](#15-ログの扱い)）。`RPROXY_LOG_LEVEL` は `info` のままで、調べものをするときだけ細かくします。
 - **`RPROXY_NODE_NAME`**：DB の中でこの rproxy を見分ける名前で、既定はホスト名です。1 つの DB を複数の rproxy で使うときは、ノードごとに違う名前にしてください。同じ名前のプロセスがすでに動いていると、後から起動した方は約 40 秒待ってから `persist.duplicate_node` の誤りを出して終わります。
 
+環境変数を書き換えたら、再起動する前に `rproxy-api --check` で確かめます（v0.5.2）。すべての `RPROXY_*` の値と組み合わせ、トークンファイル（トークンごとに名前と行で）、制御 API の証明書と鍵、設定ファイル（`--check-config` と同じ）をまとめて確かめ、問題がなければ 0、誤りがあれば 1 で終わります。待ち受けも DB も開きません。打ち間違えた名前（`RPROXY_TOKNE_FILE` など）は、近い名前を添えて警告します。サービスと同じユーザーと環境ファイルで確かめるには、systemd に環境ファイルを読ませます。
+
+```shell
+sudo systemd-run --pipe --wait --quiet -p User=rproxy-api -p Group=rproxy \
+  -p EnvironmentFile=/etc/rproxy/rproxy.env -p LimitNOFILE=65536 /usr/bin/rproxy-api --check
+sudo systemctl restart rproxy-api
+```
+
+確かめるものの一覧と JSON の形、コンテナでの使い方は [README の「起動の設定をまとめて確かめる」](../README.md#起動の設定をまとめて確かめる--check) にあります。
+
 ### 1.4 動いているか確かめる
 
 起動したら、サービスの状態と、制御 API が答えるかを確かめます。下の例では、パッケージが作ったトークンをシェルの変数 `TOKEN` に読み込んでから API を呼んでいます。
@@ -993,6 +1003,8 @@ v0.4.23 からは、`admin` でないトークンは、**自分で作った** �
 #### トークンを変える・入れ替える
 
 トークンファイルを書き換えたら、`sudo systemctl reload rproxy-api`（SIGHUP）で読み直させます。reload を送らなくても、rproxy は `RPROXY_TOKENS_CHECK_SECS`（既定 10 秒）ごとにファイルの変化を見て読み直します。読み直したファイルに誤りがあれば、前のトークンのまま動き続け、ログに `reload.tokens` の警告を出します。
+
+書き換えたファイルは、読み直させる前に `rproxy-api --check`（[1.3](#13-主な環境変数) と同じくサービスの環境で）で確かめられます。読み直しは最初の誤りだけを出しますが、`--check` はすべての誤りをトークンの名前と行で出し、期限切れ・期限が近いトークン、同じ `sha256` の 2 つのトークン、ほかのユーザーが書ける・読めるファイルなども警告します。
 
 トークンを止めずに入れ替えるときは、次の順に進めます。
 
