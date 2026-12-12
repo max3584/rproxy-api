@@ -82,6 +82,7 @@ python3 -c '
 import socket, sys
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 s.bind(("127.0.0.1", int(sys.argv[1])))
+print("ready", flush=True)
 while True:
     d, a = s.recvfrom(65535)
     s.sendto(b"E:" + d, a)
@@ -91,6 +92,14 @@ PIDS+=($!)
 PIDS+=($!)
 for _ in $(seq 50); do curl -sf "$API/healthz" >/dev/null && break; sleep 0.2; done
 curl -sf "$API/healthz" >/dev/null || fail "rproxy did not start"
+# the backend too: a datagram sent before it is bound is lost (ICMP port unreachable), and the first client
+# gets no echo. A cold start of python3 (its files out of the page cache, as right after a build) took longer
+# than rproxy's start and the first handshake (about 0.6 s) and failed p256-13 now and then
+ready() { # ready <file> <pattern>: waits up to 10 s for <pattern> in <file>
+	for _ in $(seq 100); do grep -q "$2" "$1" 2>/dev/null && return 0; sleep 0.1; done
+	return 1
+}
+ready "$WORK/backend.log" '^ready' || fail "the UDP echo backend did not start"
 
 rule() { # rule <port> <key> <engine or ""> [client_auth json]
 	local port=$1 key=$2 engine=$3 auth=${4:-} tls code
@@ -180,7 +189,7 @@ if [ "$DTLS13" = 1 ]; then
 	echo "== dtls13, DTLS 1.3, the ServerHello lost after the HelloRetryRequest (openssl#34329)"
 	python3 "$ROOT/scripts/interop/dtls-drop.py" "$DROP" "$CHAIN" > "$WORK/drop.log" 2>&1 &
 	PIDS+=($!)
-	sleep 0.3
+	ready "$WORK/drop.log" '^listening on' || fail "dtls-drop.py did not start"
 	CLIENT_WAIT=5 client lost-server-hello "$DROP" -dtls1_3 -groups X25519
 	cat "$WORK/drop.log"
 	grep -q 'ServerHello: dropped' "$WORK/drop.log" || fail "lost-server-hello: no ServerHello was dropped"
@@ -230,13 +239,14 @@ upstream() {
 	(printf 'pong-%s\n' "$name"; sleep 8) | timeout 10 "$OPENSSL" s_server -accept "127.0.0.1:$back" -cert "$WORK/$key.pem" \
 		-key "$WORK/$key.key" -naccept 1 -msg "${flags[@]}" > "$WORK/s_server-$name.log" 2>&1 &
 	PIDS+=($!)
+	# s_server prints ACCEPT once it listens (the same race as the echo backend's)
+	ready "$WORK/s_server-$name.log" '^ACCEPT' || fail "upstream $name: s_server did not start"
 	tls="{\"mode\":\"terminate\",\"certificates\":[{\"cert_file\":\"$WORK/p256.pem\",\"key_file\":\"$WORK/p256.key\"}]"
 	case $fields in *server_name*) ;; *) fields=",\"server_name\":\"media.test\"$fields" ;; esac
 	tls="$tls,\"upstream\":{\"tls\":true,\"ca_file\":\"$WORK/ca.pem\",\"dtls_engine\":\"dtls13\"$fields}}"
 	code=$(curl -s -o "$WORK/resp" -w '%{http_code}' -X POST "$API/rules" \
 		-d "{\"protocol\":\"udp\",\"listen_addr\":\"127.0.0.1\",\"listen_port\":$front,\"remote_addr\":\"127.0.0.1\",\"remote_port\":$back,\"tls\":$tls}")
 	[ "$code" = 201 ] || fail "upstream rule $front: $code $(cat "$WORK/resp")"
-	sleep 0.3
 	(printf 'ping-%s\n' "$name"; sleep 3) | timeout 10 "$OPENSSL" s_client -connect "127.0.0.1:$front" -servername media.test \
 		-CAfile "$WORK/ca.pem" -dtls1_2 > "$WORK/s_client-up-$name.log" 2>&1 || true
 	UPSTREAM_RULE="udp/127.0.0.1:$front"
