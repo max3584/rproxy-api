@@ -82,8 +82,8 @@ rproxy-traefik-convert --static "$work/traefik.yml" --dynamic "$work/dynamic.yml
 grep -q 'match: .*app.example.com' "$work/converted.yaml" || fail "the converted settings lack the router"
 /usr/bin/rproxy-api --check-config "$work/converted.yaml" >/dev/null || fail "--check-config refused the converted settings"
 # the default configuration logs to /var/log/rproxy (JSON Lines, rotated by rproxy itself)
-sudo sh -c 'head -n1 /var/log/rproxy/rproxy.*.log' | grep -q '"event"' || fail "no JSON log in /var/log/rproxy"
-curl -s -H "Authorization: Bearer $token" "http://127.0.0.1:$PORT/capabilities" | grep -q '"transparent":true' ||
+grep -q '"event"' <<<"$(sudo sh -c 'head -n1 /var/log/rproxy/rproxy.*.log')" || fail "no JSON log in /var/log/rproxy"
+grep -q '"transparent":true' <<<"$(curl -s -H "Authorization: Bearer $token" "http://127.0.0.1:$PORT/capabilities")" ||
 	fail "source_ip transparent is not available (CAP_NET_ADMIN)"
 sudo systemctl reload rproxy-api
 sleep 0.5
@@ -115,7 +115,7 @@ echo "deb [signed-by=/usr/share/keyrings/rproxy-archive-keyring.gpg] http://127.
 	sudo tee /etc/apt/sources.list.d/rproxy-api.list >/dev/null
 sleep 0.5
 sudo apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/rproxy-api.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0
-apt-cache policy rproxy-api | grep -q 'http://127.0.0.1:18765 stable/main' || fail "apt does not see the repository"
+grep -q 'http://127.0.0.1:18765 stable/main' <<<"$(apt-cache policy rproxy-api)" || fail "apt does not see the repository"
 # the same major.minor: the package hands the running service over to the new
 # binary without a restart (#174); the rule made through the API stays
 pid=$(systemctl show -p MainPID --value rproxy-api)
@@ -127,7 +127,7 @@ grep -q 'without a restart' "$work/reinstall.log" || fail "the upgrade did not h
 now=$(systemctl show -p MainPID --value rproxy-api)
 [ "$now" != "$pid" ] || fail "the main process did not change"
 systemctl is-active --quiet rproxy-api || fail "not active after the live upgrade"
-curl -s -H "Authorization: Bearer $token" "http://127.0.0.1:$PORT/rules" | grep -q '"listen_port":25' ||
+grep -q '"listen_port":25' <<<"$(curl -s -H "Authorization: Bearer $token" "http://127.0.0.1:$PORT/rules")" ||
 	fail "the rule made through the API did not survive the live upgrade"
 # the glob is expanded by root (the log directory is not readable by the runner user)
 for _ in $(seq 50); do

@@ -187,8 +187,8 @@ restart_crowdsec
 for _ in $(seq 60); do cscli lapi status >/dev/null 2>&1 && break; sleep 1; done
 for _ in $(seq 60); do curl -s -o /dev/null http://127.0.0.1:7422/ && break; sleep 1; done
 curl -s -o /dev/null http://127.0.0.1:7422/ || fail "the AppSec component is not listening"
-for _ in $(seq 30); do curl -s "$API/metrics" | grep -q '^rproxy_crowdsec_synced 1' && break; sleep 1; done
-curl -s "$API/metrics" | grep -q '^rproxy_crowdsec_synced 1' || fail "rproxy never got the decisions stream from the LAPI"
+for _ in $(seq 30); do grep -q '^rproxy_crowdsec_synced 1' <<<"$(curl -s "$API/metrics")" && break; sleep 1; done
+grep -q '^rproxy_crowdsec_synced 1' <<<"$(curl -s "$API/metrics")" || fail "rproxy never got the decisions stream from the LAPI"
 
 # req <source address> <url> [curl args...] -> HTTP status (000 when the connection fails)
 req() {
@@ -196,7 +196,7 @@ req() {
 	shift 2
 	ip netns exec "$NS" curl -g -s -o /dev/null -m 5 -w '%{http_code}' --interface "$src" "$@" "$url" || true
 }
-banned() { cscli decisions list -i "$1" -o json 2>/dev/null | grep -q '"value"'; }
+banned() { grep -q '"value"' <<<"$(cscli decisions list -i "$1" -o json 2>/dev/null)"; }
 wait_banned() {
 	for _ in $(seq 60); do banned "$1" && return 0; sleep 2; done
 	fail "CrowdSec did not ban $1"
@@ -255,7 +255,7 @@ req "$GLOBAL_S" "http://$HOST4:8089/" -H 'X-Test: RPROXY-IDS-TEST-MARKER' >/dev/
 for _ in $(seq 30); do grep -q '"signature_id":9000001' "$WORK/suricata/eve.json" 2>/dev/null && break; sleep 1; done
 grep -q '"signature_id":9000001' "$WORK/suricata/eve.json" 2>/dev/null || fail "Suricata raised no alert for the marker"
 wait_banned "$GLOBAL_S"
-cscli decisions list -i "$GLOBAL_S" -o json | grep -q 'suricata' || fail "$GLOBAL_S was banned, but not by a Suricata scenario"
+grep -q 'suricata' <<<"$(cscli decisions list -i "$GLOBAL_S" -o json)" || fail "$GLOBAL_S was banned, but not by a Suricata scenario"
 wait_code "$GLOBAL_S" "http://$HOST4:8089/" 000
 [ "$(req "$GLOBAL_B" "http://$HOST4:8089/")" = 200 ] || fail "$GLOBAL_B was cut by the L4 rule too"
 echo "banned from Suricata's alert and cut before relaying: $GLOBAL_S"

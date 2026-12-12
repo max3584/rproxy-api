@@ -107,7 +107,7 @@ if [ -n "$t_clients$t_ifaces" ]; then
 	case $t_table in '' | *[!0-9]*) die "--transparent-table は数字で指定してください" ;; esac
 fi
 
-installed_by_apt() { dpkg-query -W -f='${Status}' rproxy-api 2>/dev/null | grep -q 'install ok installed'; }
+installed_by_apt() { grep -q 'install ok installed' <<<"$(dpkg-query -W -f='${Status}' rproxy-api 2>/dev/null)"; }
 
 # ---------------------------------------------------------------- uninstall
 
@@ -300,7 +300,7 @@ fi
 [ -z "$database_url" ] || set_env RPROXY_DATABASE_URL "$database_url"
 
 # transparent: 権限（古いパッケージのユニットには CAP_NET_ADMIN がないので drop-in で足す）
-if ! systemctl cat "$UNIT" 2>/dev/null | grep -q '^AmbientCapabilities=.*CAP_NET_ADMIN'; then
+if ! grep -q '^AmbientCapabilities=.*CAP_NET_ADMIN' <<<"$(systemctl cat "$UNIT" 2>/dev/null)"; then
 	log "source_ip: transparent のために CAP_NET_ADMIN を与えます（$UNIT.d/capabilities.conf）"
 	install -d "/etc/systemd/system/$UNIT.d"
 	cat > "/etc/systemd/system/$UNIT.d/capabilities.conf" <<'CONF'
