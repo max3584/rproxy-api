@@ -297,15 +297,24 @@ const SERVICE_USER: &str = "rproxy-api";
 /// not read `path` (or write it, for a directory), judged from its owner and
 /// mode only (supplementary groups and ACLs are not looked at).
 fn warn_unreadable(report: &mut Report, path: &Path, what: &str, write: bool) {
+	if let Some(why) = service_user_problem(path, write) {
+		report.warning("", format!("{what}: {why}"));
+	}
+}
+
+/// `warn_unreadable`'s judgement, also for `rproxy-api --check` (the token file, the
+/// control API's TLS files): None when the service user may read (or write) `path`,
+/// is the one checking (the real reads tell), does not exist, or the file does not.
+pub fn service_user_problem(path: &Path, write: bool) -> Option<String> {
 	#[cfg(unix)]
 	{
 		use std::os::unix::fs::MetadataExt;
-		let Some((uid, gid)) = service_user() else { return };
+		let (uid, gid) = service_user()?;
 		// SAFETY: plain syscall
 		if unsafe { libc::geteuid() } == uid {
-			return; // the real reads above already ran as that user
+			return None; // the real reads already ran as that user
 		}
-		let Ok(meta) = std::fs::metadata(path) else { return };
+		let meta = std::fs::metadata(path).ok()?;
 		let mode = meta.mode();
 		let (r, w) = if meta.uid() == uid {
 			(mode & 0o400 != 0, mode & 0o200 != 0)
@@ -316,20 +325,21 @@ fn warn_unreadable(report: &mut Report, path: &Path, what: &str, write: bool) {
 		};
 		if !r || (write && !w) {
 			let need = if write { "write to" } else { "read" };
-			report.warning(
-				"",
-				format!(
-					"{what}: rproxy runs as user {SERVICE_USER}, which may not be able to {need} {} (owner {}:{}, mode {:o})",
-					path.display(),
-					meta.uid(),
-					meta.gid(),
-					mode & 0o7777
-				),
-			);
+			return Some(format!(
+				"rproxy runs as user {SERVICE_USER}, which may not be able to {need} {} (owner {}:{}, mode {:o})",
+				path.display(),
+				meta.uid(),
+				meta.gid(),
+				mode & 0o7777
+			));
 		}
+		None
 	}
 	#[cfg(not(unix))]
-	let _ = (report, path, what, write);
+	{
+		let _ = (path, write);
+		None
+	}
 }
 
 #[cfg(unix)]

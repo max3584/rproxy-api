@@ -72,6 +72,18 @@ pub fn check_dirs(dirs: &[String]) -> Result<(), String> {
 	}
 }
 
+/// Whether this process may create files in `dir` (`access(2)` with W_OK and X_OK),
+/// without creating one (`rproxy-api --check`).
+pub fn writable_dir(dir: &Path) -> io::Result<()> {
+	let c = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+	// SAFETY: access(2) reads the NUL-terminated path only
+	if unsafe { libc::access(c.as_ptr(), libc::W_OK | libc::X_OK) } == 0 {
+		Ok(())
+	} else {
+		Err(io::Error::last_os_error())
+	}
+}
+
 /// The trusted directories in effect: `global.files.trusted_dirs` when the settings
 /// file gives some, else `RPROXY_FILES_TRUSTED_DIRS` (as `global.performance` over
 /// the environment).

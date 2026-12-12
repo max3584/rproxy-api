@@ -11,6 +11,19 @@ use tracing_appender::non_blocking::{ErrorCounter, NonBlockingBuilder, WorkerGua
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::EnvFilter;
 
+/// `rproxy-api --check`: what `init` would say about the level and the log file,
+/// without setting anything up or creating a file. Err: the startup stops;
+/// Ok(Some): it starts, logging to stdout instead.
+pub fn check(level: &str, file: Option<&Path>) -> Result<Option<String>, String> {
+	EnvFilter::try_new(level).map_err(|e| format!("invalid log level {level:?}: {e}"))?;
+	let Some(path) = file else { return Ok(None) };
+	let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+	if !dir.is_dir() {
+		return Err(format!("log directory {} does not exist", dir.display()));
+	}
+	Ok(crate::net::files::writable_dir(dir).err().map(|e| format!("cannot write log file in {}: {e}; logging to stdout", dir.display())))
+}
+
 /// Writes one JSON object per line, to a daily-rotated file or to stdout.
 /// Keep the returned guard alive until exit so buffered lines are flushed.
 ///

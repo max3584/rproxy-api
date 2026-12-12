@@ -13,7 +13,7 @@ install=$here/install.sh
 fail() { echo "FAIL: $*" >&2; journalctl -u rproxy-api --no-pager -n 30 >&2 || true; exit 1; }
 env_of() { sed -n "s/^$1=//p" /etc/rproxy/rproxy.env | tail -n1; }
 api() { curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $(cat /etc/rproxy/tokens)" "http://127.0.0.1:$1/rules"; }
-transparent() { curl -s -H "Authorization: Bearer $(cat /etc/rproxy/tokens)" "http://127.0.0.1:$1/capabilities" | grep -q '"transparent":true'; }
+transparent() { grep -q '"transparent":true' <<<"$(curl -s -H "Authorization: Bearer $(cat /etc/rproxy/tokens)" "http://127.0.0.1:$1/capabilities")"; }
 log_lines() { cat /var/log/rproxy/rproxy.*.log 2>/dev/null | wc -l; }
 
 echo "== binary: fresh install while 8080 is taken"
@@ -33,9 +33,9 @@ grep -Eqx '[0-9a-f]{64}' /etc/rproxy/tokens || fail "token format"
 [ "$(api 8081)" = 200 ] || fail "API with the token"
 [ "$(env_of RPROXY_LOG_FILE)" = /var/log/rproxy/rproxy.log ] || fail "log file is not the default"
 [ "$(log_lines)" -gt 0 ] || fail "nothing in /var/log/rproxy"
-head -n1 /var/log/rproxy/rproxy.*.log | grep -q '"event"' || fail "log is not JSON Lines"
+grep -q '"event"' <<<"$(head -n1 /var/log/rproxy/rproxy.*.log)" || fail "log is not JSON Lines"
 transparent 8081 || fail "source_ip transparent is not available (CAP_NET_ADMIN)"
-curl -s -H "Authorization: Bearer $(cat /etc/rproxy/tokens)" http://127.0.0.1:8081/capabilities | grep -q '"transparent_ipv6":true' ||
+grep -q '"transparent_ipv6":true' <<<"$(curl -s -H "Authorization: Bearer $(cat /etc/rproxy/tokens)" http://127.0.0.1:8081/capabilities)" ||
 	fail "transparent over IPv6 is not available (IPV6_TRANSPARENT)"
 token=$(cat /etc/rproxy/tokens)
 
@@ -50,33 +50,33 @@ ip link add rpxt0 type dummy
 ip link add rpxt1 type dummy
 "$install" --method binary --binary "$bin" --transparent-clients 10.99.0.0/24,10.98.0.0/24 --transparent-iface rpxt0
 systemctl is-active --quiet rproxy-transparent-routing || fail "routing unit not active"
-ip rule show | grep -q 'iif rpxt0 lookup 100' || fail "ip rule missing"
-ip route show table 100 | grep -q 'local 10.99.0.0/24' || fail "route 10.99 missing"
-ip route show table 100 | grep -q 'local 10.98.0.0/24' || fail "route 10.98 missing"
+grep -q 'iif rpxt0 lookup 100' <<<"$(ip rule show)" || fail "ip rule missing"
+grep -q 'local 10.99.0.0/24' <<<"$(ip route show table 100)" || fail "route 10.99 missing"
+grep -q 'local 10.98.0.0/24' <<<"$(ip route show table 100)" || fail "route 10.98 missing"
 # a new setting replaces the old one
 "$install" --method binary --binary "$bin" --transparent-clients 10.97.0.0/24 --transparent-iface rpxt1 --transparent-table 101
-! ip rule show | grep -q 'iif rpxt0 lookup 100' || fail "old rule left behind"
+! grep -q 'iif rpxt0 lookup 100' <<<"$(ip rule show)" || fail "old rule left behind"
 [ -z "$(ip route show table 100)" ] || fail "old table not flushed"
-ip rule show | grep -q 'iif rpxt1 lookup 101' || fail "new rule missing"
-ip route show table 101 | grep -q 'local 10.97.0.0/24' || fail "new route missing"
+grep -q 'iif rpxt1 lookup 101' <<<"$(ip rule show)" || fail "new rule missing"
+grep -q 'local 10.97.0.0/24' <<<"$(ip route show table 101)" || fail "new route missing"
 ! "$install" --method binary --binary "$bin" --transparent-clients 10.1.0.0/24 --transparent-iface nosuchif0 2>/dev/null || fail "accepted a missing interface"
 "$install" --method binary --binary "$bin" --no-transparent-routing
-! ip rule show | grep -q 'lookup 101' || fail "rule left after --no-transparent-routing"
+! grep -q 'lookup 101' <<<"$(ip rule show)" || fail "rule left after --no-transparent-routing"
 [ ! -e /etc/rproxy/transparent-routing.conf ] || fail "routing conf left behind"
 # IPv6 ranges (a GUA client range, as when the inside is ULA)
 "$install" --method binary --binary "$bin" --transparent-clients 2001:db8:99::/64,10.95.0.0/24 --transparent-iface rpxt0
-ip -6 rule show | grep -q 'iif rpxt0 lookup 100' || fail "ip -6 rule missing"
-ip -6 route show table 100 | grep -q 'local 2001:db8:99::/64' || fail "IPv6 local route missing"
-ip rule show | grep -q 'iif rpxt0 lookup 100' || fail "ip rule missing for the IPv4 range"
+grep -q 'iif rpxt0 lookup 100' <<<"$(ip -6 rule show)" || fail "ip -6 rule missing"
+grep -q 'local 2001:db8:99::/64' <<<"$(ip -6 route show table 100)" || fail "IPv6 local route missing"
+grep -q 'iif rpxt0 lookup 100' <<<"$(ip rule show)" || fail "ip rule missing for the IPv4 range"
 # any client: nftables marks what goes to rproxy's transparent sockets
 "$install" --method binary --binary "$bin" --transparent-clients any
-nft list table inet rproxy_transparent | grep -q 'socket transparent 1' || fail "nft table missing"
-ip rule show | grep -q 'fwmark 0x1 lookup 100' || fail "IPv4 fwmark rule missing"
-ip -6 rule show | grep -q 'fwmark 0x1 lookup 100' || fail "IPv6 fwmark rule missing"
+grep -q 'socket transparent 1' <<<"$(nft list table inet rproxy_transparent)" || fail "nft table missing"
+grep -q 'fwmark 0x1 lookup 100' <<<"$(ip rule show)" || fail "IPv4 fwmark rule missing"
+grep -q 'fwmark 0x1 lookup 100' <<<"$(ip -6 rule show)" || fail "IPv6 fwmark rule missing"
 # ip shows ::/0 and 0.0.0.0/0 as "default"
-ip -6 route show table 100 | grep -q '^local default' || fail "IPv6 local default missing"
-ip -4 route show table 100 | grep -q '^local default' || fail "IPv4 local default missing"
-! ip -6 rule show | grep -q 'iif rpxt0' || fail "the previous iif rules were left behind"
+grep -q '^local default' <<<"$(ip -6 route show table 100)" || fail "IPv6 local default missing"
+grep -q '^local default' <<<"$(ip -4 route show table 100)" || fail "IPv4 local default missing"
+! grep -q 'iif rpxt0' <<<"$(ip -6 rule show)" || fail "the previous iif rules were left behind"
 "$install" --method binary --binary "$bin" --transparent-clients 10.96.0.0/24 --transparent-iface rpxt0
 ! nft list table inet rproxy_transparent >/dev/null 2>&1 || fail "nft table left behind after leaving any"
 
@@ -98,8 +98,8 @@ for _ in $(seq 50); do [ "$(api 18090)" = 200 ] && break; sleep 0.2; done
 post() { curl -s -H "Authorization: Bearer $(cat /etc/rproxy/tokens)" -H 'Content-Type: application/json' \
 	-d "{\"protocol\":\"tcp\",\"listen_addr\":\"127.0.0.1\",\"listen_port\":$1,\"remote_addr\":\"127.0.0.1\",\"remote_port\":9}" \
 	http://127.0.0.1:18090/rules; }
-post 25 | grep -q 'CAP_NET_BIND_SERVICE' || fail "port 25 without the capability does not explain why"
-post 18200 | grep -q '"state":"running"' || fail "an unprivileged port does not work without capabilities"
+grep -q 'CAP_NET_BIND_SERVICE' <<<"$(post 25)" || fail "port 25 without the capability does not explain why"
+grep -q '"state":"running"' <<<"$(post 18200)" || fail "an unprivileged port does not work without capabilities"
 # rerunning install.sh keeps what the administrator took away
 "$install" --method binary --binary "$bin"
 ! transparent 18090 || fail "install.sh gave CAP_NET_ADMIN back"
@@ -116,7 +116,7 @@ echo "== binary: uninstall keeps the configuration, purge removes it"
 "$install" --uninstall
 ! systemctl is-active --quiet rproxy-api || fail "still running"
 [ ! -e /usr/local/bin/rproxy-api ] || fail "binary left behind"
-! ip rule show | grep -q 'iif rpxt0' || fail "uninstall left the policy routing"
+! grep -q 'iif rpxt0' <<<"$(ip rule show)" || fail "uninstall left the policy routing"
 [ ! -e /etc/systemd/system/rproxy-transparent-routing.service ] || fail "routing unit left behind"
 [ -e /etc/rproxy/tokens ] || fail "uninstall removed the token"
 "$install" --uninstall --purge
@@ -143,12 +143,12 @@ userdel rproxy-api 2>/dev/null || true
 userdel rproxy 2>/dev/null || true
 groupdel rproxy 2>/dev/null || true
 "$install" --method apt
-dpkg-query -W -f='${Status}' rproxy-api | grep -q 'install ok installed' || fail "package not installed"
+grep -q 'install ok installed' <<<"$(dpkg-query -W -f='${Status}' rproxy-api)" || fail "package not installed"
 systemctl is-active --quiet rproxy-api || fail "not running"
 [ "$(api "$(env_of RPROXY_API_PORT)")" = 200 ] || fail "API with the token"
 [ "$(log_lines)" -gt 0 ] || fail "nothing in /var/log/rproxy"
 transparent "$(env_of RPROXY_API_PORT)" || fail "transparent not available with the apt package"
 "$install" --uninstall --purge
-! dpkg-query -W rproxy-api >/dev/null 2>&1 || dpkg-query -W -f='${Status}' rproxy-api | grep -q 'not-installed' || fail "package still installed"
+! dpkg-query -W rproxy-api >/dev/null 2>&1 || grep -q 'not-installed' <<<"$(dpkg-query -W -f='${Status}' rproxy-api)" || fail "package still installed"
 [ ! -e /etc/apt/sources.list.d/rproxy-api.list ] || fail "apt source left behind"
 echo "OK"
