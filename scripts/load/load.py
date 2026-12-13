@@ -148,6 +148,35 @@ def have(tool):
 
 # ---------------------------------------------------------------- /proc
 
+def listening(pid, proto, ports, proc=None, what="", secs=10.0):
+	"""Waits up to secs for each of ports to be listened on (tcp) or bound (udp) in the network namespace of pid
+	(/proc/<pid>/net, any address). A server started in the background may not have bound yet: a connection to it is
+	refused and a datagram lost. Raises when proc (the server's Popen) exits first or the time is up."""
+	want = {f"{p:04X}" for p in ports}
+	state = "0A" if proto == "tcp" else "07"
+	end = time.monotonic() + secs
+	while True:
+		seen = set()
+		for name in (proto, proto + "6"):
+			try:
+				with open(f"/proc/{pid}/net/{name}") as f:
+					next(f)
+					for line in f:
+						fields = line.split()
+						if fields[3] == state:
+							seen.add(fields[1].rsplit(":", 1)[1])
+			except FileNotFoundError:
+				pass
+		missing = sorted(int(p, 16) for p in want - seen)
+		if not missing:
+			return
+		if proc is not None and proc.poll() is not None:
+			raise RuntimeError(f"{what or proc.args[0]} exited {proc.returncode} before {proto} {missing} were bound")
+		if time.monotonic() > end:
+			raise RuntimeError(f"{what}: nothing on {proto} {missing} after {secs:g} s")
+		time.sleep(0.05)
+
+
 def cpu_s(pid):
 	with open(f"/proc/{pid}/stat") as f:
 		fields = f.read().rsplit(")", 1)[1].split()
@@ -348,9 +377,12 @@ class Haproxy:
 		self.log = open(os.path.join(WORK, f"haproxy-{label}.log"), "w")
 		self.proc = subprocess.Popen(["haproxy", "-db", "-f", cfg], stdout=self.log, stderr=subprocess.STDOUT)
 		self.pid = self.proc.pid
-		time.sleep(1)
-		if self.proc.poll() is not None:
-			raise RuntimeError(f"haproxy did not start: {open(self.log.name).read()[-2000:]}")
+		# every bind up (instead of a fixed second), in this namespace
+		ports = [20000 + off for kind, _, off in SERVICES.values() if kind != "udp"]
+		try:
+			listening("self", "tcp", ports, proc=self.proc, what="haproxy")
+		except RuntimeError as e:
+			raise RuntimeError(f"haproxy did not start ({e}): {open(self.log.name).read()[-2000:]}") from None
 
 	def addr(self, service):
 		kind, _, off = SERVICES[service]
@@ -985,7 +1017,9 @@ def main():
 	if have("iperf3"):
 		servers.append(subprocess.Popen(ns(NS_B, ["iperf3", "-s", "-B", BACKEND, "-p", "5201"]), stdout=subprocess.DEVNULL,
 										stderr=subprocess.DEVNULL))
-	time.sleep(0.5)
+	# every backend bound before the first run (instead of a fixed half second)
+	listening(NS_B, "tcp", [9000, 9001, 9002] + ([5201] if have("iperf3") else []), what="the backend servers")
+	listening(NS_B, "udp", [9003], what="the backend servers")
 
 	targets = [Direct()]
 	try:

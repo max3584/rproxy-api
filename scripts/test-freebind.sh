@@ -27,7 +27,26 @@ API=localhost:18220
 
 ip link set lo up
 unshare -n sleep 600 & C=$!
-sleep 0.3
+# netns_ready <pid>...: waits up to 10 s for each (unshare -n) to be in a network namespace of its own: until it has
+# unshared, nsenter -t <pid> would set up this namespace instead
+netns_ready() {
+  local self pid now
+  self=$(readlink /proc/self/ns/net)
+  for pid; do
+    for _ in $(seq 100); do
+      now=$(readlink "/proc/$pid/ns/net" 2>/dev/null || true)
+      [ -n "$now" ] && [ "$now" != "$self" ] && continue 2
+      sleep 0.1
+    done
+    echo "the network namespace of $pid is not there"; exit 1
+  done
+}
+# ready <file> <pattern>: waits up to 10 s for <pattern> in <file> (a helper's line after it has bound)
+ready() {
+  for _ in $(seq 100); do grep -q "$2" "$1" 2>/dev/null && return 0; sleep 0.1; done
+  return 1
+}
+netns_ready $C
 ns() { nsenter -n -t "$1" -- "${@:2}"; }
 
 ip link add pc type veth peer name vc
@@ -50,17 +69,20 @@ for spec in A:9101 B:9102; do
   python3 -c '
 import socket, sys, threading
 tag, port = sys.argv[1], int(sys.argv[2])
+u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.bind(("127.0.0.1", port))
+t = socket.socket(); t.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); t.bind(("127.0.0.1", port)); t.listen(16)
+print("ready", flush=True)
 def udp():
-    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.bind(("127.0.0.1", port))
     while True:
         d, a = u.recvfrom(100); u.sendto(tag.encode() + b":" + d, a)
 threading.Thread(target=udp, daemon=True).start()
-t = socket.socket(); t.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); t.bind(("127.0.0.1", port)); t.listen(16)
 while True:
     c, _ = t.accept(); d = c.recv(100); c.sendall(tag.encode() + b":" + d); c.close()
-' "${spec%%:*}" "${spec##*:}" &
+' "${spec%%:*}" "${spec##*:}" > "$WORK/backend-${spec%%:*}.log" 2>&1 &
 done
-sleep 0.3
+for b in A B; do
+  ready "$WORK/backend-$b.log" '^ready' || { echo "backend $b did not start:"; cat "$WORK/backend-$b.log"; exit 1; }
+done
 
 (cd "$WORK" && RPROXY_API_PORT=18220 exec "$BIN" > "$WORK/rproxy.log" 2>&1) & RP=$!
 for _ in $(seq 1 50); do curl -sf $API/healthz > /dev/null && break; sleep 0.2; done

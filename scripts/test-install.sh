@@ -20,7 +20,9 @@ echo "== binary: fresh install while 8080 is taken"
 python3 -m http.server 8080 --bind 127.0.0.1 >/dev/null 2>&1 &
 blocker=$!
 trap 'kill $blocker 2>/dev/null || true' EXIT
-sleep 0.5
+# taken before install.sh looks for a free port
+for _ in $(seq 100); do curl -s -o /dev/null http://127.0.0.1:8080/ && break; sleep 0.1; done
+curl -s -o /dev/null http://127.0.0.1:8080/ || fail "the server on 8080 did not start"
 "$install" --method binary --binary "$bin"
 [ "$(env_of RPROXY_API_PORT)" = 8081 ] || fail "did not move off the busy port 8080"
 systemctl is-active --quiet rproxy-api || fail "not running"
@@ -106,6 +108,7 @@ grep -q '"state":"running"' <<<"$(post 18200)" || fail "an unprivileged port doe
 rm -f "$dropin"
 systemctl daemon-reload && systemctl reset-failed rproxy-api && systemctl restart rproxy-api
 for _ in $(seq 50); do [ "$(api 18090)" = 200 ] && break; sleep 0.2; done
+[ "$(api 18090)" = 200 ] || fail "did not start with the capabilities back"
 transparent 18090 || fail "transparent did not come back with the capability"
 
 echo "== binary: log to journald with --log-file -"

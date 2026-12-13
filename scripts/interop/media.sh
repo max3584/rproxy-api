@@ -19,6 +19,31 @@ PIDS=()
 fail() { echo "FAIL: $*" >&2; tail -n 30 "$WORK"/*.log >&2 || true; ss -ltnup >&2 || true; exit 1; }
 cleanup() { kill "${PIDS[@]}" 2>/dev/null || true; }
 trap cleanup EXIT
+# listening <tcp|udp> <port>...: waits up to 10 s for each port to be listened on (TCP) or bound (UDP), from
+# /proc/net (any address, IPv4 or IPv6). A server started in the background may not have bound yet: a datagram
+# sent before is lost and a connection refused
+listening() {
+	local proto=$1 state=0A port files=()
+	shift
+	[ "$proto" = udp ] && state=07
+	for f in "/proc/net/$proto" "/proc/net/${proto}6"; do [ -e "$f" ] && files+=("$f"); done
+	for port; do
+		for _ in $(seq 100); do
+			awk -v p="$(printf ':%04X' "$port")" -v s="$state" \
+				'$4 == s && substr($2, length($2) - 4) == p { f = 1 } END { exit !f }' "${files[@]}" && continue 2
+			sleep 0.1
+		done
+		return 1
+	done
+}
+# stopped <pid>...: waits up to 10 s for each process to be gone
+stopped() {
+	local pid
+	for pid; do
+		for _ in $(seq 100); do kill -0 "$pid" 2>/dev/null || continue 2; sleep 0.1; done
+		return 1
+	done
+}
 
 [ "$(id -u)" = 0 ] || { echo "run as root (in a throwaway container)" >&2; exit 1; }
 
@@ -47,6 +72,7 @@ echo "== rproxy"
 PIDS+=($!)
 RP=${PIDS[-1]}
 for _ in $(seq 50); do curl -sf "$API/healthz" >/dev/null && break; sleep 0.2; done
+curl -sf "$API/healthz" >/dev/null || fail "rproxy did not start"
 tls="{\"mode\":\"terminate\",\"certificates\":[{\"cert_file\":\"$WORK/media.pem\",\"key_file\":\"$WORK/media.key\"}]}"
 rule() { # rule <json>
 	local code
@@ -78,7 +104,10 @@ turnserver -c "$WORK/turnserver.conf" > "$WORK/coturn.log" 2>&1 &
 PIDS+=($!)
 turnutils_peer -p 13480 -L 127.0.0.1 > "$WORK/peer.log" 2>&1 &
 PIDS+=($!)
-sleep 1
+# both bound before the first client (instead of a fixed second)
+listening udp 13478 || fail "coturn is not listening on UDP 13478"
+listening tcp 13478 || fail "coturn is not listening on TCP 13478"
+listening udp 13480 || fail "turnutils_peer is not listening on UDP 13480"
 rule '{"protocol":"udp","listen_addr":"127.0.0.1","listen_port":23478,"remote_addr":"127.0.0.1","remote_port":13478}'
 rule '{"protocol":"tcp","listen_addr":"127.0.0.1","listen_port":23478,"remote_addr":"127.0.0.1","remote_port":13478}'
 rule "{\"protocol\":\"tcp\",\"listen_addr\":\"127.0.0.1\",\"listen_port\":25349,\"remote_addr\":\"127.0.0.1\",\"remote_port\":13478,\"tls\":$tls}"
@@ -165,7 +194,7 @@ echo "rtsps: $out"
 echo "== a 10000-port range rule"
 # stop the servers above so none of their ports (MediaMTX also listens on 8892, ...) is inside the range
 kill "${PIDS[@]:1}" 2>/dev/null || true
-sleep 1
+stopped "${PIDS[@]:1}" || fail "the servers did not stop"
 # rproxy が数えている間にも fd を開け閉めするので、find が消えた fd を読めずに誤りを返すことがある。
 # 誤りは捨てて、見えた数だけを数える（pipefail でも止まらないように find の失敗は無視する）
 fds() { { find "/proc/$RP/fd" -mindepth 1 -maxdepth 1 2>/dev/null || true; } | wc -l; }
@@ -181,7 +210,8 @@ during_rss=$(rss)
 # count the rule's own sockets: the fd total also moves when other connections close meanwhile
 range_socks=$(ss -Hunlp 'sport >= :2000 and sport <= :11999' | grep -c 'rproxy-api' || true)
 curl -s -o /dev/null -X DELETE "$API/rules/udp/127.0.0.1/2000"
-sleep 1
+# the sockets are closed as the rule's tasks end: up to 10 s for the fds to come back (checked below)
+for _ in $(seq 100); do [ $(($(fds) - before_fds)) -lt 50 ] && break; sleep 0.1; done
 after_fds=$(fds)
 echo "range 10000 ports: created in ${ms} ms; sockets ${range_socks}; fds ${before_fds} -> ${during_fds} -> ${after_fds}; RSS ${before_rss} -> ${during_rss} kB"
 [ "$range_socks" -ge 10000 ] || fail "the range did not open 10000 sockets"

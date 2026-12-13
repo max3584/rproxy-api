@@ -29,6 +29,23 @@ PIDS=()
 fail() { echo "FAIL: $*" >&2; tail -n 40 "$WORK"/*.log >&2 || true; ss -lnup >&2 || true; exit 1; }
 cleanup() { kill "${PIDS[@]}" 2>/dev/null || true; }
 trap cleanup EXIT
+# listening <tcp|udp> <port>...: waits up to 10 s for each port to be listened on (TCP) or bound (UDP), from
+# /proc/net (any address, IPv4 or IPv6). A server started in the background may not have bound yet: a datagram
+# sent before is lost and a connection refused
+listening() {
+	local proto=$1 state=0A port files=()
+	shift
+	[ "$proto" = udp ] && state=07
+	for f in "/proc/net/$proto" "/proc/net/${proto}6"; do [ -e "$f" ] && files+=("$f"); done
+	for port; do
+		for _ in $(seq 100); do
+			awk -v p="$(printf ':%04X' "$port")" -v s="$state" \
+				'$4 == s && substr($2, length($2) - 4) == p { f = 1 } END { exit !f }' "${files[@]}" && continue 2
+			sleep 0.1
+		done
+		return 1
+	done
+}
 
 [ "$(id -u)" = 0 ] || { echo "run as root (in a throwaway container)" >&2; exit 1; }
 [ -n "$CHROMIUM" ] || { echo "no chromium" >&2; exit 1; }
@@ -64,6 +81,7 @@ log-file=stdout
 EOF
 turnserver -c "$WORK/turnserver.conf" > "$WORK/coturn.log" 2>&1 &
 PIDS+=($!)
+listening udp 13478 || fail "coturn is not listening on UDP 13478"
 
 echo "== rproxy"
 (cd "$WORK" && RPROXY_API_PORT=18400 exec "$BIN" > "$WORK/rproxy.log" 2>&1) &
