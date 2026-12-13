@@ -137,6 +137,49 @@ jobs:
           RPROXY_TEST_REQUIRE_OFFLOAD: "1"
         run: cargo test --locked --features kernel-offload,offload-verify --test kernel_offload -- --nocapture
 
+  # 32 ビットのターゲットでだけ壊れる変更（armv7 の glibc の rlim_t は u32 など。#462）を、src/ などを変える PR で
+  # 見つける。6 つのターゲットのビルドは cross.yml（Cargo.toml などを変える PR だけ）で、ここは armv7 の gnu の
+  # cargo check だけ（ビルドより軽い）。zig と Alpine の手順は scripts/build-release.sh と揃える（ring・aws-lc-sys の
+  # C は zig cc で。gnu は glibc 2.17 向け）。Rust のコードの変わらない PR・push では何もせずに通る（いずれ必須に
+  # しても、ほかの PR が待たされないように）
+  check-32bit:
+    name: 32-bit check (armv7-unknown-linux-gnueabihf)
+    runs-on: ubuntu-latest
+    container: alpine:3.25
+    steps:
+      - name: packages
+        run: apk add --no-cache bash git tar zstd curl gcc musl-dev linux-headers zig cargo-zigbuild
+      - uses: actions/checkout@v7
+      - name: changed paths
+        id: changed
+        shell: bash
+        env:
+          # the PR's base, or the commit before the push (all zeros for a new branch)
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # the workspace belongs to the runner's user, not to root in the container
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          run=true
+          if [ -n "$BASE" ] && [ "$BASE" != 0000000000000000000000000000000000000000 ] \
+            && git fetch -q --depth=1 origin "$BASE" && changed=$(git diff --name-only "$BASE" HEAD); then
+            printf '%s\n' "$changed"
+            # what goes into the binaries: the code, the workspace's crates, the vendored dtls, the dependencies
+            grep -Eq '^(src/|crates/|vendor/|Cargo\.toml$|Cargo\.lock$|\.github/workflows/ci\.yml$)' <<<"$changed" || run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "check the 32-bit target: $run"
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.changed.outputs.run == 'true'
+        with:
+          targets: armv7-unknown-linux-gnueabihf
+      - uses: Swatinem/rust-cache@v2
+        if: steps.changed.outputs.run == 'true'
+        with:
+          key: armv7-unknown-linux-gnueabihf
+      - name: cargo zigbuild check (armv7-unknown-linux-gnueabihf, glibc 2.17)
+        if: steps.changed.outputs.run == 'true'
+        run: cargo zigbuild check --locked --target armv7-unknown-linux-gnueabihf.2.17 -p rproxy-api -p rproxy-traefik
+
   # deb と install.sh のジョブが確かめるもの：リリースと同じ musl の静的リンクのバイナリと、それから作った .deb
   package:
     name: release binary and .deb (musl)

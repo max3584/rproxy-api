@@ -26,6 +26,7 @@ GitHub のランナーは Ubuntu の VM だけなので、ジョブは Alpine �
 | Load | `alpine:3.24`（特権つき。名前空間・veth・tc netem。`sch_netem` はホストの `/lib/modules` から読む） |
 | Interop の `crowdsec` | `crowdsecurity/crowdsec`（CrowdSec の公式のイメージ。Alpine。Alpine のパッケージに CrowdSec がない）、特権つき |
 | Cross build・Release の `build` | `alpine:3.24`。musl の x86_64 はそのまま、ほかは cargo-zigbuild（zig）でクロスビルドし、gnu は glibc 2.17 向けにリンクする（`scripts/build-release.sh`） |
+| CI の `check-32bit`（`32-bit check (armv7-unknown-linux-gnueabihf)`、#462） | `alpine:3.24`。Cross build と同じ cargo-zigbuild で armv7 の gnu（glibc 2.17）を `cargo check` だけ。`src/`・`crates/`・`vendor/`・`Cargo.toml`・`Cargo.lock` を変える PR と push で（32 ビットでだけ型の合わない変更、armv7 の glibc の `rlim_t` が u32 など。Cross build は `Cargo.toml` などを変える PR だけなので）、ほかは何もせずに通る |
 | Release の `apt`・Cross build の `apt (dry run)` | `debian:13-slim`（apt リポジトリを作る apt-ftparchive が Debian の道具） |
 | CI の `deb`・`install` | ランナーの VM（Ubuntu）で直接。.deb のインストール・apt リポジトリからの更新・purge と、install.sh（systemd が前提）を確かめるので、systemd が PID 1 で動いている必要がある（コンテナではできない）。Rust はビルドせず、`package` ジョブ（Alpine）が作った musl のバイナリと .deb を確かめる。`deb` は署名した apt リポジトリを作るために apt-utils（apt-ftparchive）を入れる（ubuntu-26.04 のイメージにはない） |
 | DPDK（`dpdk.yml`、#261） | ランナーの VM（Ubuntu）で直接。DPDK は Ubuntu のパッケージ（`libdpdk-dev`）から入れ、ヒュージページと `net_tap`（TAP のデバイス）にホストのカーネルと sudo が要る。下の「DPDK のデータプレーン」 |
