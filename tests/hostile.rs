@@ -1474,13 +1474,12 @@ async fn dtls_backend_takes_a_new_hello_as_a_new_connection() {
 	let dtls = dtls_backend(&behind, "D:").await;
 	let hello = captured_dtls_hello(&pki, "d.test").await;
 	let sock = UdpSocket::bind((FROM_DTLS, 0)).await.unwrap();
-	let from = sock.local_addr().unwrap();
 	sock.send_to(&hello, dtls).await.unwrap();
 	let mut buf = vec![0u8; 65536];
 	// the HelloVerifyRequest
 	tokio::time::timeout(Duration::from_secs(5), sock.recv(&mut buf)).await.unwrap().unwrap();
-	drop(sock);
-	let sock = UdpSocket::bind(from).await.unwrap();
+	// a new client on the same address and port: the same socket, kept (closing it and binding its
+	// address again raced the other tests' ephemeral ports on 127.0.0.3 and wildcard sockets)
 	let got = dtls_echo_on(sock, &pki, dtls.port(), "d.test", b"again").await.unwrap();
 	assert_eq!(got, b"D:again");
 }

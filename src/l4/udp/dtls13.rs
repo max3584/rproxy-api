@@ -248,8 +248,8 @@ enum Step {
 	Going,
 	/// The handshake is through (once).
 	Complete,
-	/// Closed by the client, failed (the error), or closed.
-	Ended(Option<String>),
+	/// Closed by the client, failed (the error and its `tls::dtls13::hint`), or closed.
+	Ended(Option<(String, &'static str)>),
 }
 
 /// A session's connection and the way to its client.
@@ -292,7 +292,7 @@ impl Io {
 				match event {
 					Event::HandshakeComplete => step = Step::Complete,
 					Event::PeerClosed => step = Step::Ended(None),
-					Event::Failed(e) => step = Step::Ended(Some(e.to_string())),
+					Event::Failed(e) => step = Step::Ended(Some((e.to_string(), crate::tls::dtls13::hint(&e)))),
 					_ => {}
 				}
 			}
@@ -437,9 +437,9 @@ async fn session(
 		match io.flush().await {
 			Step::Complete => break,
 			Step::Ended(error) => {
-				let error = error.unwrap_or_else(|| "closed during the handshake".into());
+				let (error, hint) = error.unwrap_or_else(|| ("closed during the handshake".into(), ""));
 				rt.stats.tls_failed();
-				throttled!(udp_errors(), client.ip(), warn, event = "tls.error", rule = %rt.key, client = %client, error = %error, dtls = true,
+				throttled!(udp_errors(), client.ip(), warn, event = "tls.error", rule = %rt.key, client = %client, error = %error, hint, dtls = true,
 					dtls_engine = "dtls13");
 				return;
 			}
@@ -537,7 +537,7 @@ async fn session(
 	drop(early);
 	let reason = loop {
 		if let Step::Ended(error) = io.flush().await {
-			if let Some(e) = error {
+			if let Some((e, _)) = error {
 				debug!(event = "tls.error", rule = %rt.key, client = %client, error = %e, dtls = true, dtls_engine = "dtls13");
 			}
 			break "closed";

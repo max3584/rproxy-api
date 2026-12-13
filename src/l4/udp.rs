@@ -596,7 +596,7 @@ pub async fn serve(socket: UdpSocket, port: Arc<Port>, rt: Arc<Runtime>, offset:
 	let next_id = AtomicU64::new(0);
 	let mut batch = Batch::new(port.batch);
 	let mut draining = false;
-	// `tls.dtls_engine: dtls13`: the shard's stateless acceptor, made at its first ClientHello
+	// DTLS termination (dtls13): the shard's stateless acceptor, made at its first ClientHello
 	let mut front = dtls13::Front::new(port.ports);
 	// the acceptor's fragmented ClientHellos past their time are dropped on this timer, armed
 	// only while it holds some (one check of a flag per batch otherwise)
@@ -1484,24 +1484,25 @@ async fn dtls_backend(rt: &Arc<Runtime>, tls: &TlsRuntime, client: SocketAddr, o
 		}
 		return None;
 	};
+	// the error, and what a failed DTLS handshake most likely means (`tls::dtls13::hint`, v0.5.3)
 	let upstream = async {
 		let addr = chosen.addrs[0];
-		let socket = Arc::new(source::udp_upstream(addr, rt.bind_as(client)).await.map_err(|e| e.to_string())?);
+		let socket = Arc::new(source::udp_upstream(addr, rt.bind_as(client)).await.map_err(|e| (e.to_string(), ""))?);
 		if !tls.spec.upstream.tls {
-			return Ok::<_, String>((addr, Upstream::Plain(socket)));
+			return Ok::<_, (String, &'static str)>((addr, Upstream::Plain(socket)));
 		}
-		let config = tls.dtls13_upstream_config().ok_or_else(|| "no DTLS settings towards the backend".to_string())?;
+		let config = tls.dtls13_upstream_config().ok_or_else(|| ("no DTLS settings towards the backend".to_string(), ""))?;
 		let name = tls.upstream_dtls_name(&chosen.host);
 		let up = tokio::time::timeout(HANDSHAKE_TIMEOUT, dtls13_upstream::Backend::connect(socket, config.clone(), &name))
 			.await
-			.map_err(|_| "backend DTLS handshake timed out".to_string())??;
+			.map_err(|_| ("backend DTLS handshake timed out".to_string(), ""))??;
 		Ok((addr, Upstream::Dtls13(Box::new(up))))
 	}
 	.await;
 	match upstream {
 		Ok((addr, upstream)) => Some((addr, upstream, lease)),
-		Err(e) => {
-			throttled!(udp_errors(), client.ip(), warn, event = "conn.error", rule = %rt.key, client = %client, error = %e, dtls = true);
+		Err((e, hint)) => {
+			throttled!(udp_errors(), client.ip(), warn, event = "conn.error", rule = %rt.key, client = %client, error = %e, hint, dtls = true);
 			None
 		}
 	}

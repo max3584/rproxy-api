@@ -113,7 +113,7 @@ pub fn server_config(
 	builder.build().map(Arc::new).map_err(|e| ApiError::tls_config(format!("DTLS (dtls13): {e}")))
 }
 
-/// The groups the DTLS client offers a backend (`tls.upstream.dtls_engine: dtls13`), as rproxy's
+/// The groups the DTLS client offers a backend (`tls.upstream.tls`), as rproxy's
 /// TLS client does (`tls::KX_GROUPS`): X25519MLKEM768 first, then X25519, P-256, P-384. The first
 /// ClientHello carries a share of X25519MLKEM768 and of X25519 (dtls13's rule for the first key
 /// shares), so a backend without the hybrid group needs no HelloRetryRequest.
@@ -128,7 +128,7 @@ pub const CLASSIC_CLIENT_GROUPS: &[NamedGroup] = &[NamedGroup::X25519, NamedGrou
 pub const CLIENT_VERSIONS: &[DtlsVersion] = &[DtlsVersion::Dtls13, DtlsVersion::Dtls12];
 
 /// The dtls13 client settings towards the backends of a udp `terminate` rule with
-/// `tls.upstream.tls` and `dtls_engine: dtls13`: `roots` (`ca_file`, else the Mozilla roots)
+/// `tls.upstream.tls` (whatever `upstream.dtls_engine` says, v0.5.3): `roots` (`ca_file`, else the Mozilla roots)
 /// checked by rustls's verifier for the connection's name, or nothing with
 /// `insecure_skip_verify` (`danger::AcceptAnyServerCert`: the backend still proves it holds the
 /// key of the certificate it sends); `cert` (`KeyedCert::dtls` of `cert_file`) presented when
@@ -344,6 +344,35 @@ impl dtls13::cert::ClientCertVerifier for ClientCerts {
 	}
 }
 
+/// What a failed DTLS handshake most likely means, for the `hint` of its log line (empty when the
+/// error says enough). dtls13 has what DTLS needs today and nothing older (docs/API.md, "The webrtc
+/// implementation removed (v0.5.3)"): ECDSA P-256 / P-384 and Ed25519 certificates (no RSA, so no
+/// ECDHE_RSA either) and AEAD suites only (no CBC). A peer that has only those learns it here from
+/// an alert or a certificate the verifier refused; the error alone names neither.
+pub fn hint(e: &dtls13::server::Error) -> &'static str {
+	use dtls13::cert::CertError;
+	use dtls13::codec::AlertDescription;
+	use dtls13::server::Error;
+	match e {
+		Error::AlertReceived(a) if *a == AlertDescription::HANDSHAKE_FAILURE || *a == AlertDescription::INSUFFICIENT_SECURITY => {
+			"the peer found nothing in common: DTLS here takes ECDSA P-256 / P-384 and Ed25519 certificates and AEAD cipher suites only (no RSA certificates, no ECDHE_RSA, no CBC)"
+		}
+		Error::AlertReceived(a) if *a == AlertDescription::UNSUPPORTED_CERTIFICATE => {
+			"the peer refused the certificate sent: it may take RSA only, which DTLS here does not have"
+		}
+		Error::Certificate(CertError::UnsupportedCertificate) | Error::Certificate(CertError::UnsupportedSignatureScheme) => {
+			"the peer's certificate key is not ECDSA P-256 / P-384 or Ed25519 (RSA is not taken for DTLS): issue it with one of those"
+		}
+		Error::Certificate(CertError::InvalidPurpose) => {
+			"the peer's certificate does not allow this use (keyUsage without digitalSignature, or an extendedKeyUsage for another purpose)"
+		}
+		Error::NoCommonParameters { .. } => {
+			"nothing in common with the peer: DTLS here offers DTLS 1.3 and 1.2, AEAD cipher suites only (no CBC) and ECDSA / Ed25519 signatures (no RSA)"
+		}
+		_ => "",
+	}
+}
+
 /// How a negotiated version is written in the logs.
 pub fn version_str(v: DtlsVersion) -> &'static str {
 	match v {
@@ -356,6 +385,26 @@ pub fn version_str(v: DtlsVersion) -> &'static str {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// v0.5.3: a failed handshake that most likely comes from what DTLS here does not have (RSA,
+	/// ECDHE_RSA, CBC; keyUsage) says so in its log line; other errors get no hint
+	#[test]
+	fn failed_handshakes_get_a_hint() {
+		use dtls13::cert::CertError;
+		use dtls13::codec::AlertDescription;
+		use dtls13::server::Error;
+		for (e, want) in [
+			(Error::AlertReceived(AlertDescription::HANDSHAKE_FAILURE), "no RSA certificates, no ECDHE_RSA, no CBC"),
+			(Error::AlertReceived(AlertDescription::INSUFFICIENT_SECURITY), "no CBC"),
+			(Error::AlertReceived(AlertDescription::UNSUPPORTED_CERTIFICATE), "RSA only"),
+			(Error::Certificate(CertError::UnsupportedCertificate), "RSA is not taken"),
+			(Error::Certificate(CertError::InvalidPurpose), "digitalSignature"),
+		] {
+			assert!(hint(&e).contains(want), "{e}: {}", hint(&e));
+		}
+		assert_eq!(hint(&Error::HandshakeTimeout), "");
+		assert_eq!(hint(&Error::Certificate(CertError::UnknownIssuer)), "");
+	}
 
 	#[test]
 	fn a_range_shares_the_pool_budget() {
