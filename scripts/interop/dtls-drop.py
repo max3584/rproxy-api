@@ -11,7 +11,9 @@ differently still loses the right one.
 
 Prints one line per datagram, and "reproduced" once a datagram of the flight with an encrypted record (the DTLS 1.3
 unified header, RFC 9147 §4) has been forwarded after the drop and before the ServerHello came again: the pattern
-of the issue.
+of the issue. With it, OpenSSL's s_client (blocking socket, SSL_MODE_AUTO_RETRY cleared) completes the handshake
+inside SSL_read() on the server's ACK and then blocks waiting for application data, unless a NewSessionTicket
+follows the ACK (the OpenSSL maintainer's analysis, 2026-12-11).
 """
 
 import select

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # DTLS termination against OpenSSL's s_client, for both engines (`tls.dtls_engine`, #442): dtls13 with DTLS 1.3
 # (OpenSSL 4.1 or later: the first with DTLS 1.3) and DTLS 1.2, X25519MLKEM768, the cookie exchange, client
-# certificates and ECDSA P-256 / P-384 / Ed25519 server keys, a lost ServerHello (openssl/openssl#34329); a rule
+# certificates and ECDSA P-256 / P-384 / Ed25519 server keys, a lost ServerHello (the drop pattern of
+# openssl/openssl#34329, where a blocking OpenSSL client stalls without a NewSessionTicket); a rule
 # that leaves the engine out gets dtls13 (the default from v0.5.0); webrtc (written) with DTLS 1.2 as before.
 # And DTLS towards the backend with dtls13 (`tls.upstream.dtls_engine: dtls13`, v0.5.2) against OpenSSL's
 # s_server (-dtls1_3 and -dtls1_2): X25519MLKEM768 and `key_exchange: classic`, the backend's chain and name, the
@@ -174,9 +175,12 @@ if [ "$DTLS13" = 1 ]; then
 	for job in "${MANY[@]}"; do wait "$job" || fail "not every client got through"; done
 	echo "20 clients: each got its echo"
 
-	# openssl/openssl#34329: OpenSSL 4.1.1's client does not finish its handshake when the server's datagram with
-	# the ServerHello (after the HelloRetryRequest) is lost while a later datagram of the same flight (encrypted
-	# records up to the Finished) arrives, unless the server sends a NewSessionTicket after its ACK. dtls13 sends an
+	# openssl/openssl#34329: when the server's datagram with the ServerHello (after the HelloRetryRequest) is lost
+	# while a later datagram of the same flight (encrypted records up to the Finished) arrives, OpenSSL 4.1.1's
+	# s_client completes the handshake inside SSL_read() on the server's ACK and then goes on to read application
+	# data (despite SSL_MODE_AUTO_RETRY being cleared); on its blocking socket with no retransmission timer left it
+	# stays in recvfrom() and never sends the line. After a NewSessionTicket OpenSSL returns to the caller instead
+	# (the OpenSSL maintainer's analysis, 2026-12-11; -nbio avoids it too). dtls13 sends an
 	# empty one by default (ServerConfigBuilder::with_empty_session_ticket: ticket_lifetime 0, no resumption; dtls13
 	# docs/DESIGN.md "As implemented (M9)" and §9.5, issue 2), and rproxy keeps that default, so the client gets
 	# through. rproxy has no setting to turn the ticket off, so the case without it is not run here (dtls13's own
