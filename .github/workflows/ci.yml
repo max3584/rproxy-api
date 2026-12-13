@@ -178,7 +178,8 @@ jobs:
           key: armv7-unknown-linux-gnueabihf
       - name: cargo zigbuild check (armv7-unknown-linux-gnueabihf, glibc 2.17)
         if: steps.changed.outputs.run == 'true'
-        run: cargo zigbuild check --locked --target armv7-unknown-linux-gnueabihf.2.17 -p rproxy-api -p rproxy-traefik
+        # check is a subcommand of cargo-zigbuild itself (`cargo zigbuild` is its build only)
+        run: cargo-zigbuild check --locked --target armv7-unknown-linux-gnueabihf.2.17 -p rproxy-api -p rproxy-traefik
 
   # deb と install.sh のジョブが確かめるもの：リリースと同じ musl の静的リンクのバイナリと、それから作った .deb
   package:
