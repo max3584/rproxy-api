@@ -27,6 +27,23 @@ fail() {
 	exit 1
 }
 [ "$(id -u)" = 0 ] || { echo "run as root (in a throwaway container)" >&2; exit 1; }
+# listening <tcp|udp> <port>...: waits up to 10 s for each port to be listened on (TCP) or bound (UDP), from
+# /proc/net (any address, IPv4 or IPv6). A server started in the background may not have bound yet: a datagram
+# sent before is lost and a connection refused
+listening() {
+	local proto=$1 state=0A port files=()
+	shift
+	[ "$proto" = udp ] && state=07
+	for f in "/proc/net/$proto" "/proc/net/${proto}6"; do [ -e "$f" ] && files+=("$f"); done
+	for port; do
+		for _ in $(seq 100); do
+			awk -v p="$(printf ':%04X' "$port")" -v s="$state" \
+				'$4 == s && substr($2, length($2) - 4) == p { f = 1 } END { exit !f }' "${files[@]}" && continue 2
+			sleep 0.1
+		done
+		return 1
+	done
+}
 
 grep -q ' mail.test$' /etc/hosts || echo '127.0.0.1 mail.test' >> /etc/hosts
 id mailtest >/dev/null 2>&1 || adduser -D mailtest
@@ -41,6 +58,9 @@ for port in 10587 10025; do
 done
 newaliases
 postfix start
+# postfix start returns before master has opened every listener. Not probed by connecting: a connection without
+# PROXY v2 would land in the Postfix log that the end of this script reads
+listening tcp 10587 10025 || fail "postfix is not listening on 10587 / 10025"
 
 echo "== dovecot: plain listeners that expect PROXY v2 from rproxy (TLS is terminated at rproxy)"
 # the whole configuration (Dovecot 2.4), not the distribution's: the user from a file, Maildir in the home
@@ -78,6 +98,7 @@ service pop3-login {
 }
 CONF
 dovecot || { doveconf -n >&2 || true; fail "dovecot did not start"; }
+listening tcp 10143 10110 || fail "dovecot is not listening on 10143 / 10110"
 
 echo "== test CA and the mail.test certificate"
 # the extensions Python 3.13+ checks by default (VERIFY_X509_STRICT): key usage on the CA, key identifiers on both
@@ -96,6 +117,7 @@ echo "== rproxy"
 RP=$!
 trap 'kill $RP 2>/dev/null || true' EXIT
 for _ in $(seq 50); do curl -sf "$API/healthz" >/dev/null && break; sleep 0.2; done
+curl -sf "$API/healthz" >/dev/null || fail "rproxy did not start"
 tls="{\"mode\":\"terminate\",\"certificates\":[{\"cert_file\":\"$WORK/mail.pem\",\"key_file\":\"$WORK/mail.key\"}]}"
 rule() { # rule <listen> <backend> <starttls or null> [starttls_required]
 	local extra=''

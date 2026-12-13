@@ -59,7 +59,21 @@ ip link set lo up
 unshare -n sleep 86400 & C=$!
 unshare -n sleep 86400 & B=$!
 PIDS+=("$C" "$B")
-sleep 0.3
+# netns_ready <pid>...: waits up to 10 s for each (unshare -n) to be in a network namespace of its own: until it has
+# unshared, nsenter -t <pid> would set up this namespace instead
+netns_ready() {
+  local self pid now
+  self=$(readlink /proc/self/ns/net)
+  for pid; do
+    for _ in $(seq 100); do
+      now=$(readlink "/proc/$pid/ns/net" 2>/dev/null || true)
+      [ -n "$now" ] && [ "$now" != "$self" ] && continue 2
+      sleep 0.1
+    done
+    echo "the network namespace of $pid is not there"; exit 1
+  done
+}
+netns_ready "$C" "$B"
 ns() { nsenter -n -t "$1" -- "${@:2}"; }
 
 ip link add pc type veth peer name vc

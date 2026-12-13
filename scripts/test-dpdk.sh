@@ -97,10 +97,18 @@ logs() {
   tail -80 "$WORK/rproxy.out"
 }
 
+# ready <file> <pattern>: waits up to 10 s for <pattern> in <file> (what a process started in the background
+# prints once it has bound or started capturing)
+ready() {
+  for _ in $(seq 1 100); do grep -q "$2" "$1" 2>/dev/null && return 0; sleep 0.1; done
+  return 1
+}
+
 # --- 1. forwarding ---
 config "net_af_packet0,iface=veth-d,qpairs=2" true
 start || { echo "rproxy did not start"; logs; exit 1; }
 for _ in $(seq 1 50); do ip link show dtap0 >/dev/null 2>&1 && break; sleep 0.1; done
+ip link show dtap0 >/dev/null 2>&1 || { echo "no dtap0 (net_tap)"; logs; exit 1; }
 ip addr add 10.99.0.1/24 dev dtap0
 ip link set dtap0 up
 sysctl -qw net.ipv6.conf.dtap0.disable_ipv6=1 || true
@@ -125,11 +133,13 @@ for port in (7000, 7001, 7100, 7101):
     s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
     s.bind(("10.99.0.1", port))
     sel.register(s, selectors.EVENT_READ, port)
+print("ready", flush=True)
 while True:
     for key, _ in sel.select():
         d, a = key.fileobj.recvfrom(65535)
         key.fileobj.sendto(str(key.data).encode() + b":" + d, a)
-' & sleep 0.5
+' > "$WORK/echo.log" 2>&1 &
+ready "$WORK/echo.log" '^ready' || { echo "the echo servers did not start"; cat "$WORK/echo.log"; exit 1; }
 
 check() {
   # $1 listen address, $2 port, $3 expected backend port, $4 client source address
@@ -176,9 +186,11 @@ EOF
 
 # what crosses the wires, for the log when a check fails
 traced() {
-  timeout 20 tcpdump -lni dtap0 -c 12 udp > "$WORK/tap.$2.txt" 2>/dev/null &
-  timeout 20 tcpdump -lni veth-k -c 12 'udp or arp' > "$WORK/veth.$2.txt" 2>/dev/null &
-  sleep 0.5
+  timeout 20 tcpdump -lni dtap0 -c 12 udp > "$WORK/tap.$2.txt" 2> "$WORK/tap.$2.err" &
+  timeout 20 tcpdump -lni veth-k -c 12 'udp or arp' > "$WORK/veth.$2.txt" 2> "$WORK/veth.$2.err" &
+  # tcpdump says "listening on <interface>" once it captures (only for the log: a check goes on without it)
+  ready "$WORK/tap.$2.err" 'listening on' || echo "tcpdump on dtap0 did not start: $(cat "$WORK/tap.$2.err")"
+  ready "$WORK/veth.$2.err" 'listening on' || echo "tcpdump on veth-k did not start: $(cat "$WORK/veth.$2.err")"
   if ! check "$@"; then
     FAIL=1
     echo "--- dtap0"; cat "$WORK/tap.$2.txt"; echo "--- veth-k"; cat "$WORK/veth.$2.txt"

@@ -135,6 +135,8 @@ mkdir -p "$WORK/www" "$WORK/logs"
 echo ok > "$WORK/www/index.html"
 python3 -m http.server 8081 --bind 127.0.0.1 --directory "$WORK/www" > "$WORK/backend.out" 2>&1 &
 PIDS+=($!)
+for _ in $(seq 100); do curl -sf -o /dev/null http://127.0.0.1:8081/ && break; sleep 0.1; done
+curl -sf -o /dev/null http://127.0.0.1:8081/ || fail "the backend (python3 -m http.server) did not start"
 for _ in $(seq 60); do cscli lapi status >/dev/null 2>&1 && break; sleep 1; done
 cscli lapi status >/dev/null 2>&1 || fail "the CrowdSec LAPI is not up"
 key=$(cscli bouncers add rproxy-ci -o raw)
@@ -185,6 +187,7 @@ curl -sf "$API/healthz" >/dev/null || fail "rproxy did not start: $(cat "$WORK/r
 # reload CrowdSec now that the log directory exists, with our parser, scenarios and acquisitions
 restart_crowdsec
 for _ in $(seq 60); do cscli lapi status >/dev/null 2>&1 && break; sleep 1; done
+cscli lapi status >/dev/null 2>&1 || fail "the CrowdSec LAPI is not up after the restart"
 for _ in $(seq 60); do curl -s -o /dev/null http://127.0.0.1:7422/ && break; sleep 1; done
 curl -s -o /dev/null http://127.0.0.1:7422/ || fail "the AppSec component is not listening"
 for _ in $(seq 30); do grep -q '^rproxy_crowdsec_synced 1' <<<"$(curl -s "$API/metrics")" && break; sleep 1; done

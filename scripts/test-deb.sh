@@ -36,11 +36,20 @@ wait_api() {
 	done
 	fail "API did not answer with the generated token"
 }
+# serving <port>: waits up to 10 s for an HTTP server started in the background (python3 -m http.server) to answer
+serving() {
+	for _ in $(seq 100); do
+		curl -s -o /dev/null "http://127.0.0.1:$1/" && return 0
+		sleep 0.1
+	done
+	fail "nothing answers on 127.0.0.1:$1"
+}
 
 echo "== install from the file, with 8080 taken (as by CrowdSec's local API)"
 python3 -m http.server 8080 --bind 127.0.0.1 >/dev/null 2>&1 &
 blocker=$!
-sleep 0.5
+# taken before the install looks for a free port
+serving 8080
 sudo apt-get install -y "$deb"
 kill "$blocker"
 blocker=
@@ -113,7 +122,7 @@ http=$!
 sudo install -m 644 "$work/repo/rproxy-archive-keyring.gpg" /usr/share/keyrings/rproxy-archive-keyring.gpg
 echo "deb [signed-by=/usr/share/keyrings/rproxy-archive-keyring.gpg] http://127.0.0.1:18765 stable main" |
 	sudo tee /etc/apt/sources.list.d/rproxy-api.list >/dev/null
-sleep 0.5
+serving 18765
 sudo apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/rproxy-api.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0
 grep -q 'http://127.0.0.1:18765 stable/main' <<<"$(apt-cache policy rproxy-api)" || fail "apt does not see the repository"
 # the same major.minor: the package hands the running service over to the new
