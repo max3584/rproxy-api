@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# DTLS termination against OpenSSL's s_client, for both engines (`tls.dtls_engine`, #442): dtls13 with DTLS 1.3
-# (OpenSSL 4.1 or later: the first with DTLS 1.3) and DTLS 1.2, X25519MLKEM768, the cookie exchange, client
-# certificates and ECDSA P-256 / P-384 / Ed25519 server keys, a lost ServerHello (the drop pattern of
-# openssl/openssl#34329, where a blocking OpenSSL client stalls without a NewSessionTicket); a rule
-# that leaves the engine out gets dtls13 (the default from v0.5.0); webrtc (written) with DTLS 1.2 as before.
-# And DTLS towards the backend with dtls13 (`tls.upstream.dtls_engine: dtls13`, v0.5.2) against OpenSSL's
-# s_server (-dtls1_3 and -dtls1_2): X25519MLKEM768 and `key_exchange: classic`, the backend's chain and name, the
-# P-256 / P-384 / Ed25519 keys of the backend, a client certificate towards it.
+# DTLS termination (dtls13, #442) against OpenSSL's s_client: DTLS 1.3 (OpenSSL 4.1 or later: the first with
+# DTLS 1.3) and DTLS 1.2, X25519MLKEM768, the cookie exchange, client certificates and ECDSA P-256 / P-384 /
+# Ed25519 server keys, a lost ServerHello (the drop pattern of openssl/openssl#34329, where a blocking OpenSSL
+# client stalls without a NewSessionTicket); a rule that leaves `tls.dtls_engine` out gets dtls13 (the default
+# from v0.5.0), and one with `webrtc` (deprecated from v0.5.3: the webrtc-rs implementation is gone) runs dtls13
+# too, DTLS 1.3 included, with a `rule.deprecated` warning. And DTLS towards the backend (dtls13; v0.5.2 with
+# `tls.upstream.dtls_engine: dtls13`, the default from v0.5.3) against OpenSSL's s_server (-dtls1_3 and
+# -dtls1_2): X25519MLKEM768 and `key_exchange: classic`, the backend's chain and name, the P-256 / P-384 /
+# Ed25519 keys of the backend, a client certificate towards it; `upstream.dtls_engine` left out, `dtls13` and
+# the deprecated `webrtc` all run dtls13.
 # Needs no root: rproxy, a UDP echo backend and a relay that drops one datagram (python3, dtls-drop.py) on
 # loopback ports.
 #
@@ -216,21 +218,25 @@ client mtls-12 "$MTLS" -dtls1_2 -cert "$WORK/alice.pem" -key "$WORK/alice.key"
 grep -q 'CN *= *interop-ca' <<<"$(grep -A1 'Acceptable client certificate CA names' "$WORK/s_client-mtls-12.log")" || fail "mtls-12: the CA is not named"
 echo "dtls13 DTLS 1.2: HelloVerifyRequest cookie, P-384, client certificates"
 
-echo "== webrtc (written; dtls13 is the default), DTLS 1.2"
+echo "== webrtc (deprecated from v0.5.3: runs dtls13), DTLS 1.2 and 1.3"
 client webrtc-12 "$WEBRTC" -dtls1_2
 expect webrtc-12 'Protocol: DTLSv1\.2|New, DTLSv1\.2'
+expect webrtc-12 'HelloVerifyRequest'
 if [ "$DTLS13" = 1 ]; then
-	# DTLS 1.2 only: a DTLS 1.3-only client does not get through
-	(printf 'ping\n'; sleep 1) | timeout 10 "$OPENSSL" s_client -connect "127.0.0.1:$WEBRTC" -servername media.test -CAfile "$WORK/ca.pem" \
-		-dtls1_3 > "$WORK/s_client-webrtc-13.log" 2>&1 || true
-	if grep -q 'E:ping' "$WORK/s_client-webrtc-13.log"; then fail "webrtc: a DTLS 1.3 handshake"; fi
+	# dtls13 runs: a DTLS 1.3 client gets through too (the webrtc-rs implementation, up to v0.5.2, had DTLS 1.2 only)
+	client webrtc-13 "$WEBRTC" -dtls1_3
+	expect webrtc-13 'Protocol: DTLSv1\.3|New, DTLSv1\.3'
 fi
-echo "webrtc DTLS 1.2: as before"
+grep "\"rule\":\"udp/127.0.0.1:$WEBRTC\"" "$WORK/rproxy.log" | grep '"event":"conn.open"' | grep -q '"dtls_engine":"dtls13"' \
+	|| fail "webrtc: the session did not run dtls13 (rproxy's log)"
+grep "\"rule\":\"udp/127.0.0.1:$WEBRTC\"" "$WORK/rproxy.log" | grep '"event":"rule.deprecated"' | grep -q '"field":"tls.dtls_engine"' \
+	|| fail "webrtc: no rule.deprecated warning (rproxy's log)"
+echo "webrtc (deprecated): dtls13, with a warning"
 
-echo "== dtls13 towards the backend (tls.upstream.dtls_engine, v0.5.2): OpenSSL s_server as the backend"
+echo "== dtls13 towards the backend (tls.upstream, v0.5.2; the default from v0.5.3): OpenSSL s_server as the backend"
 # upstream <name> <key> <s_server flags> -- <upstream json fields>: an OpenSSL DTLS server (one connection) as the
-# backend of a new rule that terminates DTLS (dtls13, P-256) and re-encrypts with dtls13 for media.test under the
-# test CA; an s_client of that rule sends "ping-<name>", the backend sends "pong-<name>" from its standard input
+# backend of a new rule that terminates DTLS (dtls13, P-256) and re-encrypts for media.test under the test CA
+# (dtls13: `upstream.dtls_engine` left out unless the fields name it); an s_client of that rule sends "ping-<name>", the backend sends "pong-<name>" from its standard input
 # as soon as rproxy has connected, and each side has to see the other's line. Ports from BASE + 10 on.
 NEXT_UPSTREAM=$((BASE + 10))
 upstream() {
@@ -247,7 +253,7 @@ upstream() {
 	ready "$WORK/s_server-$name.log" '^ACCEPT' || fail "upstream $name: s_server did not start"
 	tls="{\"mode\":\"terminate\",\"certificates\":[{\"cert_file\":\"$WORK/p256.pem\",\"key_file\":\"$WORK/p256.key\"}]"
 	case $fields in *server_name*) ;; *) fields=",\"server_name\":\"media.test\"$fields" ;; esac
-	tls="$tls,\"upstream\":{\"tls\":true,\"ca_file\":\"$WORK/ca.pem\",\"dtls_engine\":\"dtls13\"$fields}}"
+	tls="$tls,\"upstream\":{\"tls\":true,\"ca_file\":\"$WORK/ca.pem\"$fields}}"
 	code=$(curl -s -o "$WORK/resp" -w '%{http_code}' -X POST "$API/rules" \
 		-d "{\"protocol\":\"udp\",\"listen_addr\":\"127.0.0.1\",\"listen_port\":$front,\"remote_addr\":\"127.0.0.1\",\"remote_port\":$back,\"tls\":$tls}")
 	[ "$code" = 201 ] || fail "upstream rule $front: $code $(cat "$WORK/resp")"
@@ -275,7 +281,7 @@ if [ "$DTLS13" = 1 ]; then
 	upstream up-13-classic p256 -dtls1_3 -- ",\"key_exchange\":\"classic\""
 	through up-13-classic
 	opened_with up-13-classic '"upstream_dtls_version":"1.3","upstream_dtls_group":"x25519"'
-	upstream up-13-p384 p384 -dtls1_3 -- ""
+	upstream up-13-p384 p384 -dtls1_3 -- ",\"dtls_engine\":\"dtls13\""
 	through up-13-p384
 	upstream up-13-ed25519 ed25519 -dtls1_3 -- ""
 	through up-13-ed25519
@@ -289,8 +295,14 @@ fi
 upstream up-12 p256 -dtls1_2 -- ""
 through up-12
 opened_with up-12 '"upstream_dtls_engine":"dtls13","upstream_dtls_version":"1.2"'
-upstream up-12-p384 p384 -dtls1_2 -- ""
+upstream up-12-p384 p384 -dtls1_2 -- ",\"dtls_engine\":\"dtls13\""
 through up-12-p384
+# `webrtc` (deprecated from v0.5.3): dtls13, with a warning
+upstream up-12-webrtc p256 -dtls1_2 -- ",\"dtls_engine\":\"webrtc\""
+through up-12-webrtc
+opened_with up-12-webrtc '"upstream_dtls_engine":"dtls13","upstream_dtls_version":"1.2"'
+grep "\"rule\":\"$UPSTREAM_RULE\"" "$WORK/rproxy.log" | grep '"event":"rule.deprecated"' | grep -q '"field":"tls.upstream.dtls_engine"' \
+	|| fail "upstream up-12-webrtc: no rule.deprecated warning"
 upstream up-12-mtls p256 -dtls1_2 -Verify 1 -CAfile "$WORK/ca.pem" -- ",\"cert_file\":\"$WORK/alice.pem\",\"key_file\":\"$WORK/alice.key\""
 through up-12-mtls
 # the backend's certificate is checked for server_name (or skipped with insecure_skip_verify)

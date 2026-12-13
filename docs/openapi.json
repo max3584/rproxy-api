@@ -229,7 +229,7 @@
               "post_quantum",
               "classic"
             ],
-            "description": "The key exchange offered to the backend (v0.4.25, #439): post_quantum (X25519MLKEM768, then X25519, P-256, P-384) or classic (X25519, P-256, P-384: a ClientHello of about 250 bytes, for backends, load balancers and TLS-inspecting boxes that fail on the bigger one). Left out: global.tls_client.key_exchange (RPROXY_TLS_CLIENT_KEY_EXCHANGE), post_quantum by default. DTLS towards the backend only with dtls_engine dtls13 (v0.5.2; the webrtc engine has no post-quantum key exchange); features.tls_key_exchange"
+            "description": "The key exchange offered to the backend (v0.4.25, #439): post_quantum (X25519MLKEM768, then X25519, P-256, P-384) or classic (X25519, P-256, P-384: a ClientHello of about 250 bytes, for backends, load balancers and TLS-inspecting boxes that fail on the bigger one). Left out: global.tls_client.key_exchange (RPROXY_TLS_CLIENT_KEY_EXCHANGE), post_quantum by default. DTLS towards the backend (dtls13) too (in v0.5.2 only with dtls_engine dtls13; the webrtc engine had no post-quantum key exchange); features.tls_key_exchange"
           },
           "dtls_engine": {
             "type": "string",
@@ -237,7 +237,7 @@
               "webrtc",
               "dtls13"
             ],
-            "description": "The DTLS implementation towards the backend of a udp rule with mode terminate and tls: true (v0.5.2): webrtc (the webrtc-rs dtls crate, DTLS 1.2; the default when left out, as up to v0.5.1) or dtls13 (DTLS 1.3 and 1.2, X25519MLKEM768 first; key_exchange applies). Shown only when written. Not for tcp rules, tls.routes[].upstream or without tls: true (tls_config); features.dtls_upstream_engines"
+            "description": "The DTLS implementation towards the backend of a udp rule with mode terminate and tls: true (v0.5.2): dtls13 (DTLS 1.3 and 1.2, X25519MLKEM768 first; key_exchange applies), also when left out from v0.5.3 (webrtc in v0.5.2). webrtc (the webrtc-rs dtls crate, DTLS 1.2) is deprecated from v0.5.3: still read and shown as written, it runs dtls13 with a rule.deprecated warning (features.dtls_engines_deprecated). Shown only when written. Not for tcp rules, tls.routes[].upstream or without tls: true (tls_config); features.dtls_upstream_engines"
           }
         },
         "additionalProperties": false
@@ -332,7 +332,7 @@
               "webrtc",
               "dtls13"
             ],
-            "description": "The DTLS implementation of a udp rule with mode terminate (v0.5.0, #442): dtls13 (DTLS 1.3 and 1.2, X25519MLKEM768 first, a stateless HelloRetryRequest / HelloVerifyRequest cookie bound to the client's address and port before any session is made; the default when left out) or webrtc (the webrtc-rs dtls crate, DTLS 1.2, as up to v0.4; only when written). Shown only when written: a rule without it runs the default (features.dtls_engine_default). Only for udp terminate rules; features.dtls_engines"
+            "description": "The DTLS implementation of a udp rule with mode terminate (v0.5.0, #442): dtls13 (DTLS 1.3 and 1.2, X25519MLKEM768 first, a stateless HelloRetryRequest / HelloVerifyRequest cookie bound to the client's address and port before any session is made; the default when left out). webrtc (the webrtc-rs dtls crate, DTLS 1.2, as up to v0.4) is deprecated from v0.5.3: still read and shown as written, it runs dtls13 with a rule.deprecated warning (features.dtls_engines_deprecated). Shown only when written: a rule without it runs the default (features.dtls_engine_default). Only for udp terminate rules; features.dtls_engines"
           }
         },
         "additionalProperties": false
@@ -2462,7 +2462,7 @@
                 "items": {
                   "type": "string"
                 },
-                "description": "values of tls.dtls_engine, the DTLS implementation of udp terminate rules: webrtc and dtls13 (v0.5.0, #442)"
+                "description": "values of tls.dtls_engine to choose, the DTLS implementation of udp terminate rules: dtls13 (v0.5.0, #442; webrtc too up to v0.5.2, then in dtls_engines_deprecated)"
               },
               "dtls_engine_default": {
                 "type": "string",
@@ -2473,11 +2473,18 @@
                 "items": {
                   "type": "string"
                 },
-                "description": "values of tls.upstream.dtls_engine, the DTLS implementation towards the backend of udp terminate rules with upstream tls: webrtc and dtls13 (v0.5.2)"
+                "description": "values of tls.upstream.dtls_engine to choose, the DTLS implementation towards the backend of udp terminate rules with upstream tls: dtls13 (v0.5.2; webrtc too in v0.5.2, then in dtls_engines_deprecated)"
               },
               "dtls_upstream_engine_default": {
                 "type": "string",
-                "description": "the tls.upstream.dtls_engine of a rule that leaves it out: webrtc (v0.5.2)"
+                "description": "the tls.upstream.dtls_engine of a rule that leaves it out: dtls13 from v0.5.3 (webrtc in v0.5.2)"
+              },
+              "dtls_engines_deprecated": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "values of tls.dtls_engine and tls.upstream.dtls_engine still read (and shown as written) but deprecated: they run the default (dtls13) with a rule.deprecated warning. webrtc (v0.5.3: the webrtc-rs implementation was removed)"
               }
             }
           },

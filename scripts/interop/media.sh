@@ -112,8 +112,8 @@ rule '{"protocol":"udp","listen_addr":"127.0.0.1","listen_port":23478,"remote_ad
 rule '{"protocol":"tcp","listen_addr":"127.0.0.1","listen_port":23478,"remote_addr":"127.0.0.1","remote_port":13478}'
 rule "{\"protocol\":\"tcp\",\"listen_addr\":\"127.0.0.1\",\"listen_port\":25349,\"remote_addr\":\"127.0.0.1\",\"remote_port\":13478,\"tls\":$tls}"
 tls384="{\"mode\":\"terminate\",\"certificates\":[{\"cert_file\":\"$WORK/media384.pem\",\"key_file\":\"$WORK/media384.key\"}]}"
-# DTLS termination with the webrtc engine (#442, tls.dtls_engine written: dtls13 is the default from v0.5.0): the
-# tls objects above with the engine added
+# DTLS termination with `tls.dtls_engine: webrtc` written (#442): deprecated from v0.5.3, when the webrtc-rs
+# implementation was removed; such a rule still loads and runs dtls13. The tls objects above with it added
 tls_webrtc="${tls%\}},\"dtls_engine\":\"webrtc\"}"
 tls384_webrtc="${tls384%\}},\"dtls_engine\":\"webrtc\"}"
 rule "{\"protocol\":\"udp\",\"listen_addr\":\"127.0.0.1\",\"listen_port\":25349,\"remote_addr\":\"127.0.0.1\",\"remote_port\":13478,\"tls\":$tls_webrtc}"
@@ -149,7 +149,7 @@ turn dtls-webrtc-p384 25350 -S
 turn dtls13 25351 -S
 turn dtls13-p384 25352 -S
 
-echo "== DTLS with a P-384 key (OpenSSL, the webrtc engine)"
+echo "== DTLS with a P-384 key (OpenSSL, a rule with the deprecated webrtc value: dtls13)"
 # the chain checked against the CA; the server's signature is ecdsa_secp384r1_sha384, so a
 # client offering only ecdsa_secp256r1_sha256 cannot finish the handshake
 dtls384() { # dtls384 <sigalgs>

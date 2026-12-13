@@ -1,5 +1,5 @@
 //! Server-name routing of UDP rules (`tls.mode: sni`, #130) with real QUIC
-//! (quinn) and DTLS (dtls crate) clients and backends. rproxy has no
+//! (quinn) and DTLS (dtls13, `common::dtls`) clients and backends. rproxy has no
 //! certificates here: each client verifies the certificate of the backend it
 //! reached, which proves the handshake went through untouched.
 
@@ -9,12 +9,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dtls::config::{Config, ExtendedMasterSecretType};
-use dtls::conn::DTLSConn;
 use reqwest::StatusCode;
 use serde_json::{json, Value};
 use tokio::net::UdpSocket;
-use webrtc_util::conn::{Conn, Listener};
 
 use common::pki::{Issued, Pki};
 use common::*;
@@ -169,52 +166,26 @@ async fn quic_unmatched_reject_and_concurrent_clients() {
 
 // ---- DTLS ----
 
-/// A DTLS echo server (with the HelloVerifyRequest cookie exchange of the dtls crate).
+/// A DTLS echo server (dtls13, with its stateless cookie exchange).
 async fn dtls_backend(issued: &Issued, tag: &'static str) -> SocketAddr {
-	let listener = dtls::listener::listen(
-		"127.0.0.1:0",
-		Config { certificates: vec![issued.dtls()], extended_master_secret: ExtendedMasterSecretType::Require, ..Default::default() },
-	)
-	.await
-	.unwrap();
-	let addr = listener.addr().await.unwrap();
-	tokio::spawn(async move {
-		while let Ok((conn, _)) = listener.accept().await {
-			tokio::spawn(async move {
-				let mut buf = vec![0u8; 1500];
-				while let Ok(n) = conn.recv(&mut buf).await {
-					if conn.send(&[tag.as_bytes(), &buf[..n]].concat()).await.is_err() {
-						break;
-					}
-				}
-			});
-		}
-	});
-	addr
+	common::dtls::echo_server(issued, tag).await
+}
+
+/// A DTLS client offering `versions` (its ClientHello for DTLS 1.3 carries an X25519MLKEM768 share
+/// and comes in more than one datagram; the one for 1.2 only fits in one), checking the chain of
+/// the backend it reaches for `name`.
+async fn dtls_echo_with(pki: &Pki, port: u16, name: &str, msg: &str, versions: &'static [dtls13::codec::DtlsVersion]) -> Result<String, String> {
+	let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+	sock.connect(("127.0.0.1", port)).await.unwrap();
+	let options = common::dtls::Options::new(pki, name).versions(versions);
+	let mut c = common::dtls::Client::connect(sock, options, Duration::from_secs(5)).await?;
+	let got = c.roundtrip(msg.as_bytes()).await?;
+	c.close().await;
+	Ok(String::from_utf8_lossy(&got).into_owned())
 }
 
 async fn dtls_echo(pki: &Pki, port: u16, name: &str, msg: &str) -> Result<String, String> {
-	let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-	sock.connect(("127.0.0.1", port)).await.unwrap();
-	let conn: Arc<dyn Conn + Send + Sync> = Arc::new(sock);
-	let config = Config {
-		roots_cas: pki.roots(),
-		server_name: name.to_string(),
-		extended_master_secret: ExtendedMasterSecretType::Require,
-		..Default::default()
-	};
-	let c = tokio::time::timeout(Duration::from_secs(5), DTLSConn::new(conn, config, true, None))
-		.await
-		.map_err(|_| "DTLS handshake timed out".to_string())?
-		.map_err(|e| e.to_string())?;
-	c.write(msg.as_bytes(), None).await.map_err(|e| e.to_string())?;
-	let mut buf = vec![0u8; 1500];
-	let n = tokio::time::timeout(Duration::from_secs(3), c.read(&mut buf, None))
-		.await
-		.map_err(|_| "no reply".to_string())?
-		.map_err(|e| e.to_string())?;
-	let _ = c.close().await;
-	Ok(String::from_utf8_lossy(&buf[..n]).into_owned())
+	dtls_echo_with(pki, port, name, msg, &[dtls13::codec::DtlsVersion::Dtls13, dtls13::codec::DtlsVersion::Dtls12]).await
 }
 
 #[tokio::test]
@@ -231,6 +202,10 @@ async fn dtls_is_routed_by_server_name_without_terminating() {
 	assert_eq!(dtls_echo(&pki, port, "turn-a.test", "1").await.unwrap(), "A:1");
 	assert_eq!(dtls_echo(&pki, port, "x.turn.test", "2").await.unwrap(), "B:2");
 	assert_eq!(dtls_echo(&pki, port, "else.test", "3").await.unwrap(), "C:3", "unmatched: default");
+	// a DTLS 1.2 ClientHello in one datagram
+	let only_12 = &[dtls13::codec::DtlsVersion::Dtls12];
+	assert_eq!(dtls_echo_with(&pki, port, "turn-a.test", "4", only_12).await.unwrap(), "A:4");
+	assert_eq!(dtls_echo_with(&pki, port, "x.turn.test", "5", only_12).await.unwrap(), "B:5");
 }
 
 // ---- other traffic on an sni rule ----

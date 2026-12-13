@@ -38,10 +38,12 @@ async fn capabilities_list_every_v0_4_feature_as_on() {
 	] {
 		assert_eq!(f[flag], true, "{flag}: {caps}");
 	}
-	assert_eq!(f["dtls_engines"], json!(["webrtc", "dtls13"]), "{caps}");
+	// v0.5.3: dtls13 only; `webrtc` still loads as a deprecated alias of it
+	assert_eq!(f["dtls_engines"], json!(["dtls13"]), "{caps}");
 	assert_eq!(f["dtls_engine_default"], "dtls13", "{caps}");
-	assert_eq!(f["dtls_upstream_engines"], json!(["webrtc", "dtls13"]), "{caps}");
-	assert_eq!(f["dtls_upstream_engine_default"], "webrtc", "{caps}");
+	assert_eq!(f["dtls_upstream_engines"], json!(["dtls13"]), "{caps}");
+	assert_eq!(f["dtls_upstream_engine_default"], "dtls13", "{caps}");
+	assert_eq!(f["dtls_engines_deprecated"], json!(["webrtc"]), "{caps}");
 	assert!(f["middlewares"].as_array().unwrap().contains(&json!("geoip")));
 	assert!(f["services"].as_array().unwrap().contains(&json!("outlier_detection")));
 }

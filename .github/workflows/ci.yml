@@ -163,8 +163,8 @@ jobs:
           if [ -n "$BASE" ] && [ "$BASE" != 0000000000000000000000000000000000000000 ] \
             && git fetch -q --depth=1 origin "$BASE" && changed=$(git diff --name-only "$BASE" HEAD); then
             printf '%s\n' "$changed"
-            # what goes into the binaries: the code, the workspace's crates, the vendored dtls, the dependencies
-            grep -Eq '^(src/|crates/|vendor/|Cargo\.toml$|Cargo\.lock$|\.github/workflows/ci\.yml$)' <<<"$changed" || run=false
+            # what goes into the binaries: the code, the workspace's crates, the dependencies
+            grep -Eq '^(src/|crates/|Cargo\.toml$|Cargo\.lock$|\.github/workflows/ci\.yml$)' <<<"$changed" || run=false
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "check the 32-bit target: $run"

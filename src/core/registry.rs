@@ -507,6 +507,26 @@ fn warn_public_proxy_from(spec: &RuleSpec) {
 	}
 }
 
+/// A rule that names a deprecated DTLS implementation (`tls.dtls_engine` or
+/// `tls.upstream.dtls_engine: webrtc`, v0.5.3): it loads and runs dtls13, with this warning,
+/// once each time the rule starts (or a PATCH in place changes its `tls`).
+fn warn_deprecated_dtls(spec: &RuleSpec) {
+	for (field, engine) in spec.tls.deprecated_dtls_engines() {
+		warn!(event = "rule.deprecated", rule = %spec.key, field, value = engine.as_str(), runs = engine.effective().as_str(),
+			"{}", deprecated_dtls_message(field, engine));
+	}
+}
+
+/// The text of the warning about a deprecated DTLS implementation (the log and `--check-config`).
+pub(crate) fn deprecated_dtls_message(field: &str, engine: tlsconf::DtlsEngine) -> String {
+	format!(
+		"{field}: {} is deprecated (the webrtc-rs DTLS implementation was removed in v0.5.3) and runs {}; remove it or write {}",
+		engine.as_str(),
+		engine.effective().as_str(),
+		engine.effective().as_str()
+	)
+}
+
 /// Two rules clash when they share a protocol and ports on an address of either
 /// (`listen_addr` or `extra_listen_addrs`), or on a wildcard that covers it.
 pub(crate) fn overlaps(a: &RuleSpec, b: &RuleSpec) -> bool {
@@ -1406,6 +1426,7 @@ impl Registry {
 		rt.limits.set(spec.limits.as_ref());
 		rt.bandwidth.set(spec.bandwidth.as_ref());
 		warn_public_proxy_from(&spec);
+		warn_deprecated_dtls(&spec);
 
 		// bind everything first so a failure leaves nothing half-open
 		let bound = spec.listen_ips().into_iter().map(|ip| Ok((ip, bind_all(&spec, ip)?))).collect::<Result<Vec<_>, ApiError>>()?;
@@ -1856,6 +1877,9 @@ impl Registry {
 				*r.rt.allow_from.write().unwrap() = Arc::new(spec.allow_from.clone());
 				if r.spec.proxy_protocol != spec.proxy_protocol {
 					warn_public_proxy_from(&spec);
+				}
+				if r.spec.tls != spec.tls {
+					warn_deprecated_dtls(&spec);
 				}
 				r.rt.proxy_protocol.set(spec.proxy_protocol.clone());
 				r.rt.crowdsec.store(spec.crowdsec, Ordering::Relaxed);
@@ -2465,6 +2489,9 @@ impl Registry {
 			}
 			for w in spec.http.as_ref().map(|h| h.warnings()).unwrap_or_default() {
 				out.warnings.push((label.clone(), w));
+			}
+			for (field, engine) in spec.tls.deprecated_dtls_engines() {
+				out.warnings.push((label.clone(), deprecated_dtls_message(field, engine)));
 			}
 			match self.build_parts(&spec) {
 				Ok(_) => out.ok += 1,

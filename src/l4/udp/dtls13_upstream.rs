@@ -1,6 +1,6 @@
-//! DTLS towards the backend with dtls13 (`tls.upstream.dtls_engine: dtls13`, v0.5.2): rproxy is
-//! the client of a terminated DTLS session's backend, on the session's own connected UDP socket
-//! (`net::source::udp_upstream`, as the webrtc engine's `DTLSConn`).
+//! DTLS towards the backend with dtls13 (`tls.upstream.tls`, v0.5.2; whatever `upstream.dtls_engine`
+//! says from v0.5.3): rproxy is the client of a terminated DTLS session's backend, on the session's
+//! own connected UDP socket (`net::source::udp_upstream`).
 //!
 //! The connection is sans-I/O (`ClientConnection`): `connect` drives the handshake (datagrams
 //! in, `poll_transmit` out, `poll_timeout` for the retransmissions) until `HandshakeComplete`;
@@ -38,6 +38,8 @@ struct State {
 	ready: VecDeque<Vec<u8>>,
 	/// Why the connection is over (the backend closed it or it failed).
 	ended: Option<String>,
+	/// What the failure most likely means (`tls::dtls13::hint`), for the log.
+	hint: &'static str,
 }
 
 impl State {
@@ -54,7 +56,10 @@ impl State {
 			match event {
 				Event::HandshakeComplete => complete = true,
 				Event::PeerClosed => self.ended = Some("the backend closed the DTLS connection".into()),
-				Event::Failed(e) => self.ended = Some(format!("backend DTLS: {e}")),
+				Event::Failed(e) => {
+					self.hint = crate::tls::dtls13::hint(&e);
+					self.ended = Some(format!("backend DTLS: {e}"));
+				}
 				_ => {}
 			}
 		}
@@ -141,13 +146,14 @@ pub(super) struct Negotiated {
 impl Backend {
 	/// The handshake with the backend behind `socket` (connected to it), for `name`
 	/// (`tls.upstream.server_name`, else the target's host). The caller bounds it in time
-	/// (`HANDSHAKE_TIMEOUT`; the connection's own deadline is the same).
-	pub(super) async fn connect(socket: Arc<UdpSocket>, config: Arc<ClientConfig>, name: &str) -> Result<Backend, String> {
-		let name = crate::tls::dtls13::server_name(name)?;
-		let conn = ClientConnection::new(config, name, Instant::now()).map_err(|e| e.to_string())?;
+	/// (`HANDSHAKE_TIMEOUT`; the connection's own deadline is the same). The error comes with a hint
+	/// (`tls::dtls13::hint`, empty when there is none).
+	pub(super) async fn connect(socket: Arc<UdpSocket>, config: Arc<ClientConfig>, name: &str) -> Result<Backend, (String, &'static str)> {
+		let name = crate::tls::dtls13::server_name(name).map_err(|e| (e, ""))?;
+		let conn = ClientConnection::new(config, name, Instant::now()).map_err(|e| (e.to_string(), ""))?;
 		let backend = Backend {
 			socket,
-			state: Mutex::new(State { conn, out: vec![0; MAX_RECORD_LEN], unsent: Outbox::default(), ready: VecDeque::new(), ended: None }),
+			state: Mutex::new(State { conn, out: vec![0; MAX_RECORD_LEN], unsent: Outbox::default(), ready: VecDeque::new(), ended: None, hint: "" }),
 		};
 		// a whole UDP datagram: a backend may pack several records of its flight into one datagram
 		// larger than the MTU (on loopback, for one)
@@ -156,7 +162,7 @@ impl Backend {
 			let (complete, ended, timer, kept) = {
 				let mut s = backend.lock();
 				let complete = s.flush(&backend.socket);
-				(complete, s.ended.clone(), s.conn.poll_timeout(), !s.unsent.0.is_empty())
+				(complete, s.ended.clone().map(|e| (e, s.hint)), s.conn.poll_timeout(), !s.unsent.0.is_empty())
 			};
 			if complete {
 				return Ok(backend);
@@ -175,7 +181,7 @@ impl Backend {
 						}
 					}
 					// nothing listens there (ICMP port unreachable): no use waiting for the deadline
-					Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => return Err(format!("backend DTLS: {e}")),
+					Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => return Err((format!("backend DTLS: {e}"), "")),
 					Err(_) => {}
 				},
 				// what the socket could not take goes as soon as it can (`flush` at the top), not on the

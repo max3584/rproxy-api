@@ -11,6 +11,6 @@ openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 36500 -subj /CN=media.te
 	-keyout rsa2048.key -out rsa2048.pem
 ```
 
-The dtls crate cannot sign with an RSA server key, so a DTLS rule with this pair
+DTLS (dtls13; the webrtc-rs `dtls` crate up to v0.5.2) cannot sign with an RSA server key, so a DTLS rule with this pair
 is refused when it is created; a TCP TLS rule with the same pair works.
 Test data only: the key is not secret.

@@ -191,23 +191,17 @@ pub struct Upstream {
 	pub key_file: Option<String>,
 	/// The key exchange offered to the backend (#439): `post_quantum` (X25519MLKEM768
 	/// first) or `classic`; left out, `global.tls_client.key_exchange`. TLS, and DTLS
-	/// with `dtls_engine: dtls13` (the webrtc engine has no post-quantum key exchange).
+	/// towards the backend (dtls13; v0.5.2 with `dtls_engine: dtls13`, from v0.5.3 always).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub key_exchange: Option<crate::tls::KeyExchange>,
 	/// The DTLS implementation towards the backend of a udp `terminate` rule with `tls: true`
-	/// (v0.5.2): `webrtc` (the webrtc-rs `dtls` crate, DTLS 1.2; the default) or `dtls13`
-	/// (DTLS 1.3 and 1.2, X25519MLKEM768). Shown only when written.
-	/// `features.dtls_upstream_engines`, `features.dtls_upstream_engine_default`.
+	/// (v0.5.2): `dtls13` (DTLS 1.3 and 1.2, X25519MLKEM768; the default from v0.5.3, `webrtc`
+	/// before), or `webrtc`, deprecated from v0.5.3 (the webrtc-rs `dtls` crate is gone): still
+	/// read and shown as written, and runs dtls13 ([`DtlsEngine::effective`]). Shown only when written.
+	/// `features.dtls_upstream_engines`, `features.dtls_upstream_engine_default`,
+	/// `features.dtls_engines_deprecated`.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub dtls_engine: Option<DtlsEngine>,
-}
-
-impl Upstream {
-	/// The DTLS implementation towards the backend: `dtls_engine`, else
-	/// [`DtlsEngine::UPSTREAM_DEFAULT`] (not the termination's default).
-	pub fn dtls_engine(&self) -> DtlsEngine {
-		self.dtls_engine.unwrap_or(DtlsEngine::UPSTREAM_DEFAULT)
-	}
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,20 +231,27 @@ pub struct TlsSpec {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub misdirected: Option<Misdirected>,
 	/// The DTLS implementation that terminates a udp `terminate` rule (#442): `dtls13` (DTLS 1.3
-	/// and 1.2, X25519MLKEM768, stateless cookies, #383) or `webrtc` (the webrtc-rs `dtls` crate,
-	/// DTLS 1.2). Left out: `dtls13` (the default from v0.5.0; shown only when written, so a rule
-	/// without it follows the default). `features.dtls_engines`, `features.dtls_engine_default`.
+	/// and 1.2, X25519MLKEM768, stateless cookies, #383), the default from v0.5.0 and the only
+	/// one from v0.5.3. `webrtc` (the webrtc-rs `dtls` crate, DTLS 1.2, up to v0.5.2) is
+	/// deprecated: still read and shown as written, and runs dtls13 ([`DtlsEngine::effective`]).
+	/// Shown only when written. `features.dtls_engines`, `features.dtls_engine_default`,
+	/// `features.dtls_engines_deprecated`.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub dtls_engine: Option<DtlsEngine>,
 }
 
-/// `tls.dtls_engine` (#442).
+/// `tls.dtls_engine` and `tls.upstream.dtls_engine` (#442).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DtlsEngine {
-	/// The webrtc-rs `dtls` crate (vendor/dtls): DTLS 1.2. Chosen only when written.
+	/// Deprecated (v0.5.3): the webrtc-rs `dtls` crate (DTLS 1.2), removed in v0.5.3. A
+	/// settings file, a DB row, a handoff or an API request that names it still loads and is
+	/// shown as written (so a client that compares what it wrote sees no change), but the rule
+	/// runs dtls13 ([`DtlsEngine::effective`]), with a warning (`rule.deprecated`, and in
+	/// `--check-config`).
 	Webrtc,
-	/// dtls13 (crates of max3584/dtls13): DTLS 1.3 and 1.2, sans-I/O. The default (v0.5.0).
+	/// dtls13 (crates of max3584/dtls13): DTLS 1.3 and 1.2, sans-I/O. The default (v0.5.0) and,
+	/// from v0.5.3, the only implementation.
 	Dtls13,
 }
 
@@ -260,14 +261,44 @@ impl DtlsEngine {
 	pub const DEFAULT: DtlsEngine = DtlsEngine::Dtls13;
 
 	/// What `tls.upstream` without `dtls_engine` runs towards the backend
-	/// (`features.dtls_upstream_engine_default`): webrtc, as up to v0.5.1.
-	pub const UPSTREAM_DEFAULT: DtlsEngine = DtlsEngine::Webrtc;
+	/// (`features.dtls_upstream_engine_default`): dtls13 from v0.5.3 (webrtc in v0.5.2 and before).
+	pub const UPSTREAM_DEFAULT: DtlsEngine = DtlsEngine::Dtls13;
+
+	/// The values still read but deprecated (`features.dtls_engines_deprecated`): each runs
+	/// [`DtlsEngine::effective`].
+	pub const DEPRECATED: &'static [DtlsEngine] = &[DtlsEngine::Webrtc];
 
 	pub const fn as_str(self) -> &'static str {
 		match self {
 			DtlsEngine::Webrtc => "webrtc",
 			DtlsEngine::Dtls13 => "dtls13",
 		}
+	}
+
+	/// The implementation that runs for this value: dtls13 for both (v0.5.3: `webrtc` is an
+	/// alias kept for the settings written before).
+	pub const fn effective(self) -> DtlsEngine {
+		DtlsEngine::Dtls13
+	}
+
+	/// A value kept only so that what was written before still loads (`DEPRECATED`).
+	pub const fn is_deprecated(self) -> bool {
+		matches!(self, DtlsEngine::Webrtc)
+	}
+}
+
+impl TlsSpec {
+	/// The deprecated DTLS values this `tls` names (`tls.dtls_engine`, `tls.upstream.dtls_engine`),
+	/// by the name of their field: for the warnings (`rule.deprecated`, `--check-config`).
+	pub fn deprecated_dtls_engines(&self) -> Vec<(&'static str, DtlsEngine)> {
+		let mut out = vec![];
+		if let Some(e) = self.dtls_engine.filter(|e| e.is_deprecated()) {
+			out.push(("tls.dtls_engine", e));
+		}
+		if let Some(e) = self.upstream.dtls_engine.filter(|e| e.is_deprecated()) {
+			out.push(("tls.upstream.dtls_engine", e));
+		}
+		out
 	}
 }
 
@@ -785,8 +816,9 @@ pub struct KeyedCert {
 	pub certified: Arc<CertifiedKey>,
 	/// DNS names it is valid for, for SNI selection.
 	pub names: Vec<String>,
-	/// For serving DTLS (udp): needs a PKCS#8 key; the error only matters to udp rules.
-	pub dtls: Result<dtls::crypto::Certificate, ApiError>,
+	/// For DTLS (udp, dtls13; serving, and towards a backend as its client certificate): needs a
+	/// PKCS#8 key of a type DTLS signs with; the error only matters to udp rules.
+	pub dtls: Result<Arc<dtls13::cert::CertifiedKey>, ApiError>,
 	/// Earliest notAfter of the chain.
 	pub not_after: i64,
 }
@@ -1226,78 +1258,43 @@ fn client_config_from(up: &Upstream, loaded: &RuleCerts) -> Result<Arc<ClientCon
 	Ok(Arc::new(config))
 }
 
+/// The certificate and key for DTLS (dtls13, #442): the keys it signs with are ECDSA P-256,
+/// ECDSA P-384 and Ed25519 in PKCS#8. An RSA key is refused here (#433: before, the rule was
+/// made and every handshake failed); the same key still serves TLS over TCP.
 fn dtls_certificate(
 	chain: &[CertificateDer<'static>],
 	key: &PrivateKeyDer<'static>,
 	cert_file: &str,
 	key_file: &str,
-) -> Result<dtls::crypto::Certificate, ApiError> {
+) -> Result<Arc<dtls13::cert::CertifiedKey>, ApiError> {
+	use dtls13::cert::{CertError, ConfigError};
 	let PrivateKeyDer::Pkcs8(key) = key else {
 		return Err(tls_error(format!(
 			"{key_file}: DTLS needs a PKCS#8 key (convert with: openssl pkcs8 -topk8 -nocrypt -in key.pem)"
 		)));
 	};
-	let private_key = dtls_private_key(key.secret_pkcs8_der()).map_err(|e| tls_error(format!("{key_file}: {e}")))?;
-	let leaf_key = x509_parser::parse_x509_certificate(chain[0].as_ref())
-		.map(|(_, c)| c.public_key().subject_public_key.data.to_vec())
-		.map_err(|e| tls_error(format!("{cert_file}: {e}")))?;
-	if leaf_key != dtls_public_key(&private_key) {
-		return Err(tls_error(format!("{key_file} does not belong to {cert_file}")));
-	}
-	Ok(dtls::crypto::Certificate { certificate: chain.to_vec(), private_key })
+	let provider = crate::tls::dtls13::provider();
+	dtls13::cert::CertifiedKey::from_der(chain.to_vec(), dtls13::crypto::PrivateKeyDer::Pkcs8(key.secret_pkcs8_der()), &*provider)
+		.map(Arc::new)
+		.map_err(|e| match e {
+			CertError::Config(ConfigError::UnsupportedKey) if is_rsa(&chain[0]) => tls_error(format!("{key_file}: {DTLS_RSA}")),
+			CertError::Config(ConfigError::UnsupportedKey) => tls_error(format!("{key_file}: {DTLS_KEYS}")),
+			CertError::Config(ConfigError::KeyMismatch) => tls_error(format!("{key_file} does not belong to {cert_file}")),
+			e => tls_error(format!("{cert_file}: DTLS: {e}")),
+		})
 }
 
-/// A DTLS private key from PKCS#8 DER: ECDSA P-256, ECDSA P-384 or Ed25519
-/// (what the dtls crate can sign with; P-384 through the patched crate in
-/// vendor/dtls, #432). An RSA key is refused here (#433): the crate's
-/// `validate_config` takes no RSA certificate, so every handshake would fail;
-/// the same key still serves TLS over TCP. Built with ring directly, so no rcgen
-/// type has to cross into the dtls crate (which uses an older rcgen).
-pub fn dtls_private_key(pkcs8: &[u8]) -> Result<dtls::crypto::CryptoPrivateKey, String> {
-	use dtls::crypto::{CryptoPrivateKey, CryptoPrivateKeyKind};
-	use ring::signature::{EcdsaKeyPair, Ed25519KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P384_SHA384_ASN1_SIGNING};
-	let rng = ring::rand::SystemRandom::new();
-	let kind = if let Ok(k) = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8, &rng) {
-		CryptoPrivateKeyKind::Ecdsa256(k)
-	} else if let Ok(k) = EcdsaKeyPair::from_pkcs8(&ECDSA_P384_SHA384_ASN1_SIGNING, pkcs8, &rng) {
-		CryptoPrivateKeyKind::Ecdsa384(k)
-	} else if let Ok(k) = Ed25519KeyPair::from_pkcs8_maybe_unchecked(pkcs8) {
-		CryptoPrivateKeyKind::Ed25519(k)
-	} else if ring::rsa::KeyPair::from_pkcs8(pkcs8).is_ok() {
-		return Err(DTLS_RSA.into());
-	} else {
-		return Err(DTLS_KEYS.into());
-	};
-	Ok(CryptoPrivateKey { kind, serialized_der: pkcs8.to_vec() })
+/// Whether a certificate's key is RSA (for the message of #433).
+fn is_rsa(cert: &CertificateDer<'_>) -> bool {
+	x509_parser::parse_x509_certificate(cert.as_ref())
+		.is_ok_and(|(_, c)| c.public_key().algorithm.algorithm == x509_parser::oid_registry::OID_PKCS1_RSAENCRYPTION)
 }
 
-/// The keys DTLS takes (`dtls_private_key`).
+/// The keys DTLS takes (`dtls_certificate`).
 const DTLS_KEYS: &str = "DTLS needs an ECDSA P-256, ECDSA P-384 or Ed25519 key";
 /// An RSA key for DTLS (#433).
 const DTLS_RSA: &str =
-	"DTLS cannot use an RSA key (the dtls library signs only with ECDSA or Ed25519): use an ECDSA P-256, ECDSA P-384 or Ed25519 key; the RSA key still works for TLS over TCP";
-
-/// The public key as it appears in a certificate's subjectPublicKey.
-fn dtls_public_key(key: &dtls::crypto::CryptoPrivateKey) -> Vec<u8> {
-	use dtls::crypto::CryptoPrivateKeyKind;
-	use ring::signature::KeyPair;
-	match &key.kind {
-		CryptoPrivateKeyKind::Ecdsa256(k) | CryptoPrivateKeyKind::Ecdsa384(k) => k.public_key().as_ref().to_vec(),
-		CryptoPrivateKeyKind::Ed25519(k) => k.public_key().as_ref().to_vec(),
-		CryptoPrivateKeyKind::Rsa256(k) => k.public_key().as_ref().to_vec(),
-	}
-}
-
-/// The DTLS server settings of a udp `terminate` rule.
-fn dtls_server_config(client_auth: &ClientAuth, certificates: Vec<dtls::crypto::Certificate>) -> dtls::config::Config {
-	use dtls::config::ClientAuthType;
-	let client_auth = match client_auth.mode {
-		ClientAuthMode::None => ClientAuthType::NoClientCert,
-		ClientAuthMode::Optional | ClientAuthMode::OptionalNoVerify => ClientAuthType::RequestClientCert,
-		ClientAuthMode::Required => ClientAuthType::RequireAnyClientCert,
-	};
-	dtls::config::Config { certificates, client_auth, extended_master_secret: dtls::config::ExtendedMasterSecretType::Require, ..Default::default() }
-}
+	"DTLS cannot use an RSA key (the DTLS implementation signs only with ECDSA or Ed25519): use an ECDSA P-256, ECDSA P-384 or Ed25519 key; the RSA key still works for TLS over TCP";
 
 /// Everything needed per connection, rebuilt when the rule changes or on SIGHUP.
 pub struct TlsRuntime {
@@ -1314,16 +1311,14 @@ pub struct TlsRuntime {
 	/// `tls.routes[].upstream`, by the route's place in `spec.routes`: `Some` replaces the rule's
 	/// `upstream` for that route (a connector, or `None` for plain TCP).
 	pub route_upstreams: Vec<Option<RouteUpstream>>,
-	/// The DTLS server settings, built once with the rule's TLS (#354); each session takes a copy.
-	dtls_server: Option<dtls::config::Config>,
+	/// The client certificates of a DTLS rule, checked in the handshake and again after it
+	/// (`verify_dtls_client_chain`), as TLS checks them.
 	dtls_client_verifier: Option<Arc<dyn ClientCertVerifier>>,
-	dtls_upstream_roots: Option<RootCertStore>,
-	dtls_upstream_cert: Option<dtls::crypto::Certificate>,
-	/// `tls.dtls_engine: dtls13` (#442): the dtls13 server settings, shared by the rule's acceptors
-	/// and connections (`l4::udp::dtls13`).
+	/// DTLS termination (#442): the dtls13 server settings, shared by the rule's acceptors and
+	/// connections (`l4::udp::dtls13`).
 	dtls13_server: Option<Arc<dtls13::ServerConfig>>,
-	/// `tls.upstream.dtls_engine: dtls13` (v0.5.2): the dtls13 client settings towards the
-	/// backends, shared by the rule's sessions (`l4::udp::dtls13_upstream`).
+	/// DTLS towards the backend (`tls.upstream.tls`, v0.5.2): the dtls13 client settings,
+	/// shared by the rule's sessions (`l4::udp::dtls13_upstream`).
 	dtls13_upstream: Option<Arc<dtls13::client::ClientConfig>>,
 	/// `optional_no_verify`: judges presented client certificates (`client_verified`).
 	client_check: Option<Arc<dyn ClientCertVerifier>>,
@@ -1356,10 +1351,7 @@ impl TlsRuntime {
 			quic_config: None,
 			connector: None,
 			route_upstreams: vec![],
-			dtls_server: None,
 			dtls_client_verifier: None,
-			dtls_upstream_roots: None,
-			dtls_upstream_cert: None,
 			dtls13_server: None,
 			dtls13_upstream: None,
 			client_check: None,
@@ -1391,25 +1383,21 @@ impl TlsRuntime {
 					.collect::<Result<_, _>>()?;
 			}
 			Protocol::Udp => {
+				// dtls13 whatever `dtls_engine` says (`webrtc` is a deprecated alias, v0.5.3): the
+				// keys DTLS takes (PKCS#8; ECDSA P-256 / P-384, Ed25519), of the unexpired certificates
 				let mut certificates = vec![];
 				for cert in &loaded.servers {
 					let dtls = cert.dtls.clone()?;
 					if !cert.expired(now) {
-						certificates.push(dtls);
+						certificates.push((cert.names.clone(), dtls));
 					}
 				}
 				if certificates.is_empty() {
 					return Err(all_expired(spec));
 				}
 				rt.dtls_client_verifier = client_verifier(&spec.client_auth, loaded)?;
-				if spec.dtls_engine.unwrap_or_default() == DtlsEngine::Dtls13 {
-					// the same keys as the webrtc engine takes (checked by `cert.dtls` above), unexpired
-					let live: Vec<&KeyedCert> = loaded.servers.iter().filter(|c| !c.expired(now)).map(|c| &**c).collect();
-					let cas = loaded.client_ca.as_ref().map(|b| b.certs.as_slice()).unwrap_or_default();
-					rt.dtls13_server = Some(crate::tls::dtls13::server_config(&spec.client_auth, rt.dtls_client_verifier.clone(), cas, &live)?);
-				} else {
-					rt.dtls_server = Some(dtls_server_config(&spec.client_auth, certificates));
-				}
+				let cas = loaded.client_ca.as_ref().map(|b| b.certs.as_slice()).unwrap_or_default();
+				rt.dtls13_server = Some(crate::tls::dtls13::server_config(&spec.client_auth, rt.dtls_client_verifier.clone(), cas, certificates)?);
 				if spec.upstream.tls {
 					let roots = match (&spec.upstream.ca_file, &loaded.upstream_ca) {
 						(Some(ca), Some(bundle)) => bundle.roots(ca)?,
@@ -1417,17 +1405,9 @@ impl TlsRuntime {
 					};
 					let mut client_cert = None;
 					if let (Some(cert), Some(keyed)) = (&spec.upstream.cert_file, &loaded.upstream_cert) {
-						// the keys DTLS takes, for either engine (PKCS#8; ECDSA P-256 / P-384, Ed25519)
-						let dtls = keyed.dtls.clone().map_err(|e| ApiError::tls_config(format!("{cert}: {}", e.message)))?;
-						client_cert = Some((&**keyed, dtls));
+						client_cert = Some(keyed.dtls.clone().map_err(|e| ApiError::tls_config(format!("{cert}: {}", e.message)))?);
 					}
-					if spec.upstream.dtls_engine() == DtlsEngine::Dtls13 {
-						let keyed = client_cert.map(|(k, _)| k);
-						rt.dtls13_upstream = Some(crate::tls::dtls13::client_config(&spec.upstream, roots, keyed)?);
-					} else {
-						rt.dtls_upstream_cert = client_cert.map(|(_, d)| d);
-						rt.dtls_upstream_roots = Some(roots);
-					}
+					rt.dtls13_upstream = Some(crate::tls::dtls13::client_config(&spec.upstream, roots, client_cert)?);
 				}
 			}
 		}
@@ -1438,24 +1418,9 @@ impl TlsRuntime {
 		self.spec.mode
 	}
 
-	/// The DTLS implementation of a udp `terminate` rule (#442).
-	pub fn dtls_engine(&self) -> DtlsEngine {
-		self.spec.dtls_engine.unwrap_or_default()
-	}
-
-	/// The dtls13 server settings (`tls.dtls_engine: dtls13` or left out; None with `webrtc`).
+	/// The dtls13 server settings of a udp `terminate` rule (None for other rules).
 	pub fn dtls13_config(&self) -> Option<&Arc<dtls13::ServerConfig>> {
 		self.dtls13_server.as_ref()
-	}
-
-	/// DTLS server settings for one client session: a copy of those built with the rule's
-	/// TLS (the `dtls` crate takes them by value, and copies the key of each certificate on
-	/// a copy). The crate proves the client holds its key (CertificateVerify); the chain is
-	/// checked by `verify_dtls_client` right after the handshake, before any data flows.
-	pub fn dtls_server_config(&self) -> dtls::config::Config {
-		// the crate builds its verifiers with rustls' default provider (tls/mod.rs)
-		crate::tls::install_default_provider();
-		self.dtls_server.clone().unwrap_or_default()
 	}
 
 	/// Whether a client's certificate chain (leaf first) verified: with
@@ -1469,13 +1434,7 @@ impl TlsRuntime {
 		self.client_check.as_ref().is_some_and(|c| c.verify_client_cert(leaf, rest, UnixTime::now()).is_ok())
 	}
 
-	/// Checks a DTLS client's certificate chain the same way TLS does.
-	pub fn verify_dtls_client(&self, peer: &[Vec<u8>]) -> Result<(), String> {
-		let chain: Vec<CertificateDer<'_>> = peer.iter().map(|c| CertificateDer::from(c.as_slice())).collect();
-		self.verify_dtls_client_chain(&chain)
-	}
-
-	/// `verify_dtls_client` for a chain already in `CertificateDer`s (the dtls13 engine's).
+	/// Checks a DTLS client's certificate chain (leaf first) the same way TLS does.
 	pub fn verify_dtls_client_chain(&self, peer: &[CertificateDer<'_>]) -> Result<(), String> {
 		let Some(verifier) = &self.dtls_client_verifier else { return Ok(()) };
 		let Some((leaf, rest)) = peer.split_first() else {
@@ -1488,12 +1447,7 @@ impl TlsRuntime {
 		verifier.verify_client_cert(leaf, rest, UnixTime::now()).map(|_| ()).map_err(|e| e.to_string())
 	}
 
-	/// The DTLS implementation towards the backend (`tls.upstream.dtls_engine`, v0.5.2).
-	pub fn upstream_dtls_engine(&self) -> DtlsEngine {
-		self.spec.upstream.dtls_engine()
-	}
-
-	/// The dtls13 client settings towards the backend (`tls.upstream.dtls_engine: dtls13`).
+	/// The dtls13 client settings towards the backend (`tls.upstream.tls` of a udp `terminate` rule).
 	pub fn dtls13_upstream_config(&self) -> Option<&Arc<dtls13::client::ClientConfig>> {
 		self.dtls13_upstream.as_ref()
 	}
@@ -1502,20 +1456,6 @@ impl TlsRuntime {
 	/// the target's host.
 	pub fn upstream_dtls_name(&self, target_host: &str) -> String {
 		self.spec.upstream.server_name.clone().unwrap_or_else(|| target_host.to_string())
-	}
-
-	/// DTLS client settings towards the backend.
-	pub fn dtls_client_config(&self, target_host: &str) -> dtls::config::Config {
-		crate::tls::install_default_provider();
-		let up = &self.spec.upstream;
-		dtls::config::Config {
-			certificates: self.dtls_upstream_cert.clone().into_iter().collect(),
-			roots_cas: self.dtls_upstream_roots.clone().unwrap_or_else(RootCertStore::empty),
-			server_name: up.server_name.clone().unwrap_or_else(|| target_host.to_string()),
-			insecure_skip_verify: up.insecure_skip_verify,
-			extended_master_secret: dtls::config::ExtendedMasterSecretType::Require,
-			..Default::default()
-		}
 	}
 
 	/// Server name to verify on the backend's TLS certificate.
@@ -1615,36 +1555,38 @@ mod tests {
 	#[test]
 	fn dtls_keys_of_each_type_load_and_match_their_certificate() {
 		// #432: P-384 besides P-256 and Ed25519 (RSA: rcgen with ring cannot make one)
-		use dtls::crypto::CryptoPrivateKeyKind;
-		for (alg, want) in [(&rcgen::PKCS_ECDSA_P256_SHA256, "p256"), (&rcgen::PKCS_ECDSA_P384_SHA384, "p384"), (&rcgen::PKCS_ED25519, "ed25519")] {
+		use dtls13::codec::SignatureScheme;
+		for (alg, want) in [
+			(&rcgen::PKCS_ECDSA_P256_SHA256, SignatureScheme::ECDSA_SECP256R1_SHA256),
+			(&rcgen::PKCS_ECDSA_P384_SHA384, SignatureScheme::ECDSA_SECP384R1_SHA384),
+			(&rcgen::PKCS_ED25519, SignatureScheme::ED25519),
+		] {
 			let key = rcgen::KeyPair::generate_for(alg).unwrap();
-			let loaded = dtls_private_key(&key.serialize_der()).unwrap();
-			let kind = match loaded.kind {
-				CryptoPrivateKeyKind::Ecdsa256(_) => "p256",
-				CryptoPrivateKeyKind::Ecdsa384(_) => "p384",
-				CryptoPrivateKeyKind::Ed25519(_) => "ed25519",
-				CryptoPrivateKeyKind::Rsa256(_) => "rsa",
-			};
-			assert_eq!(kind, want);
-			assert_eq!(loaded.serialized_der, key.serialize_der());
-			// the leaf check of dtls_certificate: the public key as the certificate holds it
 			let cert = rcgen::CertificateParams::new(vec!["a.test".to_string()]).unwrap().self_signed(&key).unwrap();
 			let chain = vec![cert.der().clone()];
 			let der = PrivateKeyDer::Pkcs8(key.serialize_der().into());
 			let built = dtls_certificate(&chain, &der, "c.pem", "k.pem").unwrap();
-			assert_eq!(built.private_key, loaded, "{want}");
+			assert_eq!(built.scheme(), want);
+			assert_eq!(built.chain(), chain.as_slice());
 			// and not another key of the same type
 			let other = PrivateKeyDer::Pkcs8(rcgen::KeyPair::generate_for(alg).unwrap().serialize_der().into());
 			let e = dtls_certificate(&chain, &other, "c.pem", "k.pem").unwrap_err();
-			assert!(e.message.contains("does not belong to"), "{want}: {}", e.message);
+			assert!(e.message.contains("does not belong to"), "{want:?}: {}", e.message);
 		}
-		let e = dtls_private_key(b"not a key").map(|_| ()).unwrap_err();
-		assert!(e.contains("ECDSA P-256, ECDSA P-384 or Ed25519"), "{e}");
+		let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+		let cert = rcgen::CertificateParams::new(vec!["a.test".to_string()]).unwrap().self_signed(&key).unwrap();
+		let e = dtls_certificate(&[cert.der().clone()], &PrivateKeyDer::Pkcs8(b"not a key".to_vec().into()), "c.pem", "k.pem").unwrap_err();
+		assert!(e.message.contains("ECDSA P-256, ECDSA P-384 or Ed25519"), "{}", e.message);
+		// a key in another form than PKCS#8
+		let sec1 = PrivateKeyDer::Sec1(key.serialize_der().into());
+		let e = dtls_certificate(&[cert.der().clone()], &sec1, "c.pem", "k.pem").unwrap_err();
+		assert!(e.message.contains("PKCS#8"), "{}", e.message);
 		// #433: an RSA key is told apart, with what to use instead
-		let rsa = rustls::pki_types::PrivateKeyDer::from_pem_file(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/dtls-rsa/rsa2048.key")).unwrap();
-		let PrivateKeyDer::Pkcs8(rsa) = rsa else { panic!("the fixture is PKCS#8") };
-		let e = dtls_private_key(rsa.secret_pkcs8_der()).map(|_| ()).unwrap_err();
-		assert!(e.contains("cannot use an RSA key") && e.contains("TLS over TCP"), "{e}");
+		let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/dtls-rsa");
+		let rsa = PrivateKeyDer::from_pem_file(format!("{dir}/rsa2048.key")).unwrap();
+		let rsa_cert = CertificateDer::from_pem_file(format!("{dir}/rsa2048.pem")).unwrap();
+		let e = dtls_certificate(&[rsa_cert], &rsa, "c.pem", "k.pem").unwrap_err();
+		assert!(e.message.contains("cannot use an RSA key") && e.message.contains("TLS over TCP"), "{}", e.message);
 	}
 
 	#[test]

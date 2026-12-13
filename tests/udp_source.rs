@@ -16,12 +16,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Buf;
-use dtls::config::{Config, ExtendedMasterSecretType};
-use dtls::conn::DTLSConn;
 use reqwest::StatusCode;
 use serde_json::{json, Value};
 use tokio::net::{TcpListener, UdpSocket};
-use webrtc_util::conn::Conn;
 
 use common::pki::{Issued, Pki};
 use common::*;
@@ -123,29 +120,19 @@ async fn dtls_handshakes_with_the_address_sent_to() {
 	let cert = pki.server("front", &["media.test"]);
 	let h = harness().await;
 	let backend = udp_backend("D:").await;
-	// both DTLS engines (#442)
-	for engine in ["webrtc", "dtls13"] {
+	// dtls13, left out and as the deprecated `webrtc` (v0.5.3, #442)
+	for engine in ["dtls13", "webrtc"] {
 		let port = create(&h, "0.0.0.0", |p| {
 			let mut r = rule("udp", p, backend);
 			r["tls"] = json!({"mode": "terminate", "dtls_engine": engine, "certificates": [{"cert_file": cert.cert_file, "key_file": cert.key_file}]});
 			r
 		}, false)
 		.await;
-		let conn: Arc<dyn Conn + Send + Sync> = Arc::new(connected(SocketAddr::new(TO, port)).await);
-		let config = Config {
-			roots_cas: pki.roots(),
-			server_name: "media.test".into(),
-			extended_master_secret: ExtendedMasterSecretType::Require,
-			..Default::default()
-		};
-		let c = tokio::time::timeout(Duration::from_secs(5), DTLSConn::new(conn, config, true, None))
+		let sock = connected(SocketAddr::new(TO, port)).await;
+		let mut c = common::dtls::Client::connect(sock, common::dtls::Options::new(&pki, "media.test"), Duration::from_secs(5))
 			.await
-			.expect("DTLS handshake timed out: replies came from another address")
-			.unwrap();
-		c.write(b"a", None).await.unwrap();
-		let mut buf = vec![0u8; 1500];
-		let n = tokio::time::timeout(Duration::from_secs(3), c.read(&mut buf, None)).await.unwrap().unwrap();
-		assert_eq!(&buf[..n], b"D:a", "{engine}");
+			.expect("DTLS handshake (it times out when replies come from another address)");
+		assert_eq!(c.roundtrip(b"a").await.unwrap(), b"D:a", "{engine}");
 	}
 }
 

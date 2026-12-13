@@ -21,7 +21,6 @@
 
 mod common;
 
-use std::collections::HashMap;
 use std::fs;
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -33,13 +32,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dtls::config::{Config as DtlsConfig, ExtendedMasterSecretType};
-use dtls::conn::DTLSConn;
 use reqwest::StatusCode;
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
-use webrtc_util::conn::Conn;
 
 use common::pki::{Issued, Pki};
 use common::*;
@@ -1408,115 +1404,12 @@ const FROM_QUIC: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
 const FROM_DTLS: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 3);
 const FROM_HOSTILE: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 4);
 
-/// A DTLS echo server: `tag` + each datagram. Not `dtls::listener`: it never
-/// forgets a peer address, and rproxy's upstream ports come round again under
-/// the load, so a new session would land in a finished connection. Nor in one still
-/// waiting for its handshake: a client that sent only a ClientHello (an attack) and
-/// went away leaves one for 15 s while rproxy lets its session (and the port) go
-/// after 5 s. The crate keeps the random of the first ClientHello, so a new client
-/// there would get a ServerKeyExchange signed over another random. A first
-/// ClientHello (no cookie) with a new random starts a new connection.
+/// A DTLS echo server: `tag` + each datagram (dtls13, `common::dtls`). It keeps nothing for a
+/// ClientHello without a cookie, and a new association from an address with a connection replaces
+/// it once it brings its cookie back: rproxy's upstream ports come round again under the load, and a
+/// new session there is a new connection.
 async fn dtls_backend(issued: &Issued, tag: &'static str) -> SocketAddr {
-	let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
-	let addr = sock.local_addr().unwrap();
-	let config =
-		DtlsConfig { certificates: vec![issued.dtls()], extended_master_secret: ExtendedMasterSecretType::Require, ..Default::default() };
-	tokio::spawn(async move {
-		// each peer's connection, and the random of the ClientHello that opened it
-		let mut peers: HashMap<SocketAddr, (Feed, Option<Vec<u8>>)> = HashMap::new();
-		let mut buf = vec![0u8; 65536];
-		while let Ok((n, peer)) = sock.recv_from(&mut buf).await {
-			let random = first_hello_random(&buf[..n]);
-			let (tx, opened_by) = peers.entry(peer).or_insert_with(|| (tokio::sync::mpsc::channel(1).0, None));
-			// a peer whose connection ended starts a new one, and so does a new client
-			if tx.is_closed() || random.as_ref().is_some_and(|r| opened_by.as_ref() != Some(r)) {
-				let (new_tx, rx) = tokio::sync::mpsc::channel(64);
-				// the old connection, if any, sees its peer gone and ends
-				*tx = new_tx;
-				*opened_by = random;
-				let pc = Arc::new(PeerConn { sock: sock.clone(), peer, rx: tokio::sync::Mutex::new(rx) });
-				let config = config.clone();
-				tokio::spawn(async move {
-					let conn: Arc<dyn Conn + Send + Sync> = pc.clone();
-					if let Ok(Ok(c)) = tokio::time::timeout(Duration::from_secs(15), DTLSConn::new(conn, config, false, None)).await {
-						let mut buf = vec![0u8; 1500];
-						while let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(5), c.read(&mut buf, None)).await {
-							if c.write(&[tag.as_bytes(), &buf[..n]].concat(), None).await.is_err() {
-								break;
-							}
-						}
-						let _ = c.close().await;
-					}
-					// done with this peer either way
-					let _ = pc.close().await;
-				});
-			}
-			let _ = tx.try_send(buf[..n].to_vec());
-		}
-	});
-	addr
-}
-
-/// What feeds one connection of `dtls_backend` its datagrams.
-type Feed = tokio::sync::mpsc::Sender<Vec<u8>>;
-
-/// The random of a first ClientHello (epoch 0, no cookie, the fragment at offset 0).
-fn first_hello_random(d: &[u8]) -> Option<Vec<u8>> {
-	// record header 13 bytes, handshake header 12, client_version 2, random 32, session_id
-	let first = d.len() > 60 && d[0] == 0x16 && d[3..5] == [0, 0] && d[13] == 1 && d[19..22] == [0, 0, 0];
-	let cookie = first.then(|| d.get(60 + d[59] as usize)).flatten();
-	(cookie == Some(&0)).then(|| d[27..59].to_vec())
-}
-
-/// One peer of `dtls_backend`'s socket.
-struct PeerConn {
-	sock: Arc<UdpSocket>,
-	peer: SocketAddr,
-	rx: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Vec<u8>>>,
-}
-
-#[async_trait::async_trait]
-impl Conn for PeerConn {
-	async fn connect(&self, _: SocketAddr) -> webrtc_util::Result<()> {
-		Ok(())
-	}
-
-	async fn recv(&self, buf: &mut [u8]) -> webrtc_util::Result<usize> {
-		let closed = || webrtc_util::Error::from(std::io::Error::from(std::io::ErrorKind::ConnectionAborted));
-		let d = self.rx.lock().await.recv().await.ok_or_else(closed)?;
-		let n = d.len().min(buf.len());
-		buf[..n].copy_from_slice(&d[..n]);
-		Ok(n)
-	}
-
-	async fn recv_from(&self, buf: &mut [u8]) -> webrtc_util::Result<(usize, SocketAddr)> {
-		Ok((self.recv(buf).await?, self.peer))
-	}
-
-	async fn send(&self, buf: &[u8]) -> webrtc_util::Result<usize> {
-		Ok(self.sock.send_to(buf, self.peer).await?)
-	}
-
-	async fn send_to(&self, buf: &[u8], _: SocketAddr) -> webrtc_util::Result<usize> {
-		self.send(buf).await
-	}
-
-	fn local_addr(&self) -> webrtc_util::Result<SocketAddr> {
-		Ok(self.sock.local_addr()?)
-	}
-
-	fn remote_addr(&self) -> Option<SocketAddr> {
-		Some(self.peer)
-	}
-
-	async fn close(&self) -> webrtc_util::Result<()> {
-		self.rx.lock().await.close();
-		Ok(())
-	}
-
-	fn as_any(&self) -> &(dyn std::any::Any + Send + Sync) {
-		self
-	}
+	common::dtls::echo_server(issued, tag).await
 }
 
 async fn dtls_echo(pki: &Pki, port: u16, name: &str, msg: &[u8]) -> Result<Vec<u8>, String> {
@@ -1526,26 +1419,16 @@ async fn dtls_echo(pki: &Pki, port: u16, name: &str, msg: &[u8]) -> Result<Vec<u
 
 async fn dtls_echo_on(sock: UdpSocket, pki: &Pki, port: u16, name: &str, msg: &[u8]) -> Result<Vec<u8>, String> {
 	sock.connect(("127.0.0.1", port)).await.map_err(err("connect"))?;
-	let conn: Arc<dyn Conn + Send + Sync> = Arc::new(sock);
-	let config = DtlsConfig {
-		roots_cas: pki.roots(),
-		server_name: name.to_string(),
-		extended_master_secret: ExtendedMasterSecretType::Require,
-		..Default::default()
-	};
 	// UDP under the flood loses datagrams; a lost flight costs a retransmission
-	let c = tokio::time::timeout(Duration::from_secs(10), DTLSConn::new(conn, config, true, None))
+	let mut c = common::dtls::Client::connect(sock, common::dtls::Options::new(pki, name), Duration::from_secs(10))
 		.await
-		.map_err(|_| format!("DTLS handshake for {name} timed out"))?
 		.map_err(|e| format!("DTLS handshake for {name}: {e}"))?;
 	// application data is not retransmitted by DTLS: resend until the echo comes back
-	let mut buf = vec![0u8; 1500];
 	for _ in 0..5 {
-		c.write(msg, None).await.map_err(err("DTLS write"))?;
-		if let Ok(got) = tokio::time::timeout(Duration::from_secs(1), c.read(&mut buf, None)).await {
-			let n = got.map_err(err("DTLS read"))?;
-			let _ = c.close().await;
-			return Ok(buf[..n].to_vec());
+		c.send(msg).await.map_err(err("DTLS write"))?;
+		if let Ok(got) = c.recv(Duration::from_secs(1)).await {
+			c.close().await;
+			return Ok(got);
 		}
 	}
 	Err(format!("no DTLS reply from {name}"))
@@ -1562,26 +1445,10 @@ async fn captured_quic_initial(pki: &Pki, name: &str) -> Vec<u8> {
 	buf
 }
 
-/// The first datagram a real DTLS client sends (its ClientHello).
+/// The first datagram a real DTLS client sends: a whole ClientHello (dtls13's, offering DTLS 1.2;
+/// one offering 1.3 sends an X25519MLKEM768 share in more than one datagram).
 async fn captured_dtls_hello(pki: &Pki, name: &str) -> Vec<u8> {
-	let sink = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-	let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-	sock.connect(sink.local_addr().unwrap()).await.unwrap();
-	let conn: Arc<dyn Conn + Send + Sync> = Arc::new(sock);
-	let config = DtlsConfig {
-		roots_cas: pki.roots(),
-		server_name: name.to_string(),
-		extended_master_secret: ExtendedMasterSecretType::Require,
-		..Default::default()
-	};
-	let client = tokio::spawn(async move {
-		let _ = DTLSConn::new(conn, config, true, None).await;
-	});
-	let mut buf = vec![0u8; 65536];
-	let n = tokio::time::timeout(Duration::from_secs(5), sink.recv(&mut buf)).await.unwrap().unwrap();
-	client.abort();
-	buf.truncate(n);
-	buf
+	common::dtls::first_hello(common::dtls::Options::new(pki, name).versions(&[dtls13::codec::DtlsVersion::Dtls12])).await
 }
 
 /// Sends `datagrams` from one new socket, reads a little, and goes away.
@@ -1597,9 +1464,9 @@ async fn burst(port: u16, datagrams: Vec<Vec<u8>>, r: &mut Rng) -> Result<(), St
 	Ok(())
 }
 
-/// A client that sent only a ClientHello and went away leaves `dtls_backend` a
-/// connection waiting for the rest; a new client from the same address (rproxy's
-/// upstream port, free again once the abandoned session ended) is a new connection.
+/// A client that sent only a ClientHello and went away leaves `dtls_backend` nothing (a
+/// HelloVerifyRequest answers it); a new client from the same address (rproxy's upstream port,
+/// free again once the abandoned session ended) gets its connection.
 #[tokio::test]
 async fn dtls_backend_takes_a_new_hello_as_a_new_connection() {
 	let pki = Pki::new("hostile-dtls-backend");
@@ -1607,13 +1474,12 @@ async fn dtls_backend_takes_a_new_hello_as_a_new_connection() {
 	let dtls = dtls_backend(&behind, "D:").await;
 	let hello = captured_dtls_hello(&pki, "d.test").await;
 	let sock = UdpSocket::bind((FROM_DTLS, 0)).await.unwrap();
-	let from = sock.local_addr().unwrap();
 	sock.send_to(&hello, dtls).await.unwrap();
 	let mut buf = vec![0u8; 65536];
-	// the HelloVerifyRequest: the backend holds a connection for `from` now
+	// the HelloVerifyRequest
 	tokio::time::timeout(Duration::from_secs(5), sock.recv(&mut buf)).await.unwrap().unwrap();
-	drop(sock);
-	let sock = UdpSocket::bind(from).await.unwrap();
+	// a new client on the same address and port: the same socket, kept (closing it and binding its
+	// address again raced the other tests' ephemeral ports on 127.0.0.3 and wildcard sockets)
 	let got = dtls_echo_on(sock, &pki, dtls.port(), "d.test", b"again").await.unwrap();
 	assert_eq!(got, b"D:again");
 }
@@ -1634,8 +1500,9 @@ async fn udp_survives_hostile_traffic() {
 		{"server_name": "q.test", "remote_addr": "127.0.0.1", "remote_port": quic.port()},
 		{"server_name": "d.test", "remote_addr": "127.0.0.1", "remote_port": dtls.port()},
 	]});
+	// `webrtc`: deprecated from v0.5.3, it runs dtls13 (#442)
 	rules[2]["tls"] = json!({"mode": "terminate", "dtls_engine": "webrtc", "certificates": [{"cert_file": front.cert_file, "key_file": front.key_file}]});
-	// the same with dtls13 (#442; left out: the default from v0.5.0)
+	// left out: dtls13, the default
 	rules[3]["tls"] = json!({"mode": "terminate", "certificates": [{"cert_file": front.cert_file, "key_file": front.key_file}]});
 	let s = Server::start("udp", rules).await;
 
