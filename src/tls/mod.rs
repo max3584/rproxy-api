@@ -3,7 +3,6 @@
 pub mod certstore;
 pub mod chain;
 pub mod config;
-pub mod dtls;
 pub mod dtls13;
 pub mod named;
 pub mod sni;
@@ -106,28 +105,12 @@ pub fn client_crypto_provider(k: KeyExchange) -> rustls::crypto::CryptoProvider 
 /// The cipher suites are the provider's defaults, the same names as with *ring*
 /// (`tls.options.cipher_suites` narrows them, `config::server_crypto`).
 ///
-/// The first call also makes it the process default ([`install_default_provider`]).
+/// rustls' process default is not installed: everything rproxy builds names this
+/// provider (`builder_with_provider`). Up to v0.5.2 it was (`install_default_provider`),
+/// because the webrtc-rs `dtls` crate built its verifiers with the default and turned on
+/// rustls' `ring` feature next to `aws_lc_rs` (#196); that crate is gone (#442).
 pub fn crypto_provider() -> rustls::crypto::CryptoProvider {
-	install_default_provider();
-	provider()
-}
-
-fn provider() -> rustls::crypto::CryptoProvider {
 	rustls::crypto::CryptoProvider { kx_groups: KX_GROUPS.to_vec(), ..rustls::crypto::aws_lc_rs::default_provider() }
-}
-
-/// Installs [`crypto_provider`] as rustls' process default, once. The `dtls`
-/// crate builds its certificate verifiers with rustls' default provider, and
-/// rustls cannot pick one by itself here: the `dtls` crate turns on rustls'
-/// `ring` feature, ours turns on `aws_lc_rs`, and with both rustls panics
-/// instead of choosing (found in #196). `main` calls it at start; it also runs
-/// on the first [`crypto_provider`] call, before any DTLS rule is built (tests).
-pub fn install_default_provider() {
-	static ONCE: std::sync::Once = std::sync::Once::new();
-	ONCE.call_once(|| {
-		// an error means another default is installed already; the dtls crate then uses that
-		let _ = provider().install_default();
-	});
 }
 
 #[cfg(test)]
@@ -182,16 +165,13 @@ mod tests {
 		assert!(bad.to_string().contains("expected `post_quantum` or `classic`"), "{bad}");
 	}
 
-	/// The process default is ours, so the dtls crate's verifiers (rustls' default provider)
-	/// do not panic over the two providers the build has.
+	/// rustls is built with one provider (aws-lc-rs) only, so a library that uses rustls'
+	/// process default gets aws-lc-rs instead of a panic. A dependency that turns on rustls'
+	/// `ring` feature again (as the webrtc-rs `dtls` crate did up to v0.5.2, #196) fails here.
 	#[test]
-	fn the_process_default_is_installed() {
-		install_default_provider();
-		let default = rustls::crypto::CryptoProvider::get_default().expect("installed");
-		let groups: Vec<rustls::NamedGroup> = default.kx_groups.iter().map(|g| g.name()).collect();
-		assert_eq!(groups, crypto_provider().kx_groups.iter().map(|g| g.name()).collect::<Vec<_>>());
-		// the dtls crate's way of building a verifier
-		let roots = std::sync::Arc::new(rustls::RootCertStore::empty());
-		assert!(rustls::client::WebPkiServerVerifier::builder(roots).build().is_err(), "no roots: an error, not a panic");
+	fn rustls_has_one_provider_built_in() {
+		// rustls' own way of choosing the default (the one call here that does not name a provider)
+		let config = rustls::ClientConfig::builder();
+		assert!(config.crypto_provider().cipher_suites.iter().any(|s| format!("{:?}", s.suite()) == "TLS13_AES_256_GCM_SHA384"));
 	}
 }

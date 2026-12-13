@@ -1,12 +1,13 @@
-//! DTLS termination with dtls13 (#442, `tls.dtls_engine: dtls13`): the server settings of a
-//! rule, its certificates by server name, client certificates checked by the same verifier as
-//! the webrtc engine and TLS, and the stateless acceptor of a receive loop (cookies bound to
-//! the client's address and port, #383). The sessions are driven in `l4::udp::dtls13`.
+//! DTLS termination with dtls13 (#442; the only DTLS implementation from v0.5.3, whatever
+//! `tls.dtls_engine` says): the server settings of a rule, its certificates by server name,
+//! client certificates checked by the same verifier as TLS, and the stateless acceptor of a
+//! receive loop (cookies bound to the client's address and port, #383). The sessions are driven
+//! in `l4::udp::dtls13`.
 //!
 //! Only what rproxy decides is set here; the rest stays at dtls13's defaults (versions DTLS 1.3
 //! and 1.2, X25519MLKEM768 first, the suites, timers and limits).
 //!
-//! The DTLS client towards the backends (`tls.upstream.dtls_engine: dtls13`, v0.5.2) is set up
+//! The DTLS client towards the backends (`tls.upstream.tls`, v0.5.2; the default from v0.5.3) is set up
 //! here too (`client_config`): the backend's chain checked by the same rustls verifier as TCP
 //! re-encryption (`tls.upstream.ca_file`, else the Mozilla roots), or by none with
 //! `insecure_skip_verify` (the server's signature is still checked); the key exchange of
@@ -24,13 +25,12 @@ use dtls13::codec::{DtlsVersion, NamedGroup, SignatureScheme};
 use dtls13::cookie::{CookieConfig, CookieKeys, CookieSecret};
 use dtls13::crypto::{CryptoProvider, SUPPORTED_SCHEMES};
 use dtls13::server::{Acceptor, ChooseConfig, CookiePolicy, PoolConfig, ServerConfig, DEFAULT_POOL_BYTES};
-use rustls::pki_types::PrivateKeyDer;
 
 use crate::error::ApiError;
-use crate::tls::config::{name_matches, ClientAuth, ClientAuthMode, KeyedCert, Upstream};
+use crate::tls::config::{name_matches, ClientAuth, ClientAuthMode, Upstream};
 use crate::tls::KeyExchange;
 
-/// The handshake must be through within this (the webrtc engine's `HANDSHAKE_TIMEOUT` too).
+/// The handshake must be through within this (as up to v0.5.2 with the webrtc-rs engine).
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The smallest pool of fragmented ClientHellos an acceptor gets when a port range shares
@@ -88,29 +88,20 @@ pub fn provider() -> Arc<dyn CryptoProvider> {
 /// handshake fails and the client has to start a new one.
 static COOKIE_SEED: LazyLock<Option<CookieSecret>> = LazyLock::new(|| CookieSecret::generate(&*provider()).ok());
 
-/// The dtls13 settings of a udp `terminate` rule: `certs` (unexpired, in the rule's order)
-/// chosen by server name, the client certificates of `tls.client_auth` checked in the
-/// handshake by `verifier` (the one the webrtc engine uses after its handshake, which the
-/// session also runs after this one: `TlsRuntime::verify_dtls_client_chain`).
+/// The dtls13 settings of a udp `terminate` rule: `certs` (the names each is for, and the
+/// certificate with its key, `KeyedCert::dtls`; unexpired, in the rule's order) chosen by
+/// server name, the client certificates of `tls.client_auth` checked in the handshake by
+/// `verifier` (the one TLS uses, which the session also runs after the handshake:
+/// `TlsRuntime::verify_dtls_client_chain`).
 /// `client_cas` are the roots of `client_auth.ca_file`, whose subjects are sent as
 /// certificate_authorities (as rustls's verifier does for TCP).
 pub fn server_config(
 	auth: &ClientAuth,
 	verifier: Option<Arc<dyn rustls::server::danger::ClientCertVerifier>>,
 	client_cas: &[rustls::pki_types::CertificateDer<'static>],
-	certs: &[&KeyedCert],
+	keys: Vec<(Vec<String>, Arc<CertifiedKey>)>,
 ) -> Result<Arc<ServerConfig>, ApiError> {
 	let provider = provider();
-	let mut keys = Vec::with_capacity(certs.len());
-	for c in certs {
-		// `KeyedCert::dtls` has refused the keys DTLS cannot use (not PKCS#8, RSA) already
-		let PrivateKeyDer::Pkcs8(key) = &c.key else {
-			return Err(ApiError::tls_config("DTLS needs a PKCS#8 key"));
-		};
-		let key = CertifiedKey::from_der(c.chain.clone(), dtls13::crypto::PrivateKeyDer::Pkcs8(key.secret_pkcs8_der()), &*provider)
-			.map_err(|e| ApiError::tls_config(format!("DTLS (dtls13): {e}")))?;
-		keys.push((c.names.clone(), Arc::new(key)));
-	}
 	let mut builder = ServerConfig::builder_with_provider(provider.clone())
 		.with_cert_resolver(Arc::new(ByServerName { keys }))
 		.with_handshake_timeout(HANDSHAKE_TIMEOUT);
@@ -140,15 +131,15 @@ pub const CLIENT_VERSIONS: &[DtlsVersion] = &[DtlsVersion::Dtls13, DtlsVersion::
 /// `tls.upstream.tls` and `dtls_engine: dtls13`: `roots` (`ca_file`, else the Mozilla roots)
 /// checked by rustls's verifier for the connection's name, or nothing with
 /// `insecure_skip_verify` (`danger::AcceptAnyServerCert`: the backend still proves it holds the
-/// key of the certificate it sends); `cert` presented when the backend asks for one; the key
+/// key of the certificate it sends); `cert` (`KeyedCert::dtls` of `cert_file`) presented when
+/// the backend asks for one; the key
 /// exchange of `up.key_exchange` (else `global.tls_client.key_exchange`); the handshake within
 /// `HANDSHAKE_TIMEOUT`. No idle timeout of its own: the session's `udp_idle` ends it.
-pub fn client_config(up: &Upstream, roots: rustls::RootCertStore, cert: Option<&KeyedCert>) -> Result<Arc<ClientConfig>, ApiError> {
+pub fn client_config(up: &Upstream, roots: rustls::RootCertStore, cert: Option<Arc<CertifiedKey>>) -> Result<Arc<ClientConfig>, ApiError> {
 	let provider = provider();
 	let verifier: Arc<dyn ServerCertVerifier> = if up.insecure_skip_verify {
 		Arc::new(dtls13::client::danger::AcceptAnyServerCert::new(provider.clone()))
 	} else {
-		crate::tls::install_default_provider();
 		let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::new(crate::tls::crypto_provider()))
 			.build()
 			.map_err(|e| ApiError::tls_config(format!("upstream ca_file: {e}")))?;
@@ -164,14 +155,8 @@ pub fn client_config(up: &Upstream, roots: rustls::RootCertStore, cert: Option<&
 		.with_groups(groups)
 		.with_handshake_timeout(HANDSHAKE_TIMEOUT)
 		.with_idle_timeout(None);
-	if let Some(c) = cert {
-		// `KeyedCert::dtls` has refused the keys DTLS cannot use (not PKCS#8, RSA) already
-		let PrivateKeyDer::Pkcs8(key) = &c.key else {
-			return Err(ApiError::tls_config("DTLS needs a PKCS#8 key"));
-		};
-		let key = CertifiedKey::from_der(c.chain.clone(), dtls13::crypto::PrivateKeyDer::Pkcs8(key.secret_pkcs8_der()), &*provider)
-			.map_err(|e| ApiError::tls_config(format!("upstream (dtls13): {e}")))?;
-		builder = builder.with_client_cert(Arc::new(key));
+	if let Some(key) = cert {
+		builder = builder.with_client_cert(key);
 	}
 	builder.build().map(Arc::new).map_err(|e| ApiError::tls_config(format!("upstream DTLS (dtls13): {e}")))
 }

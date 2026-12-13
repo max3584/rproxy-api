@@ -32,12 +32,11 @@ impl Issued {
 		[vec![self.der()], self.intermediates.clone()].concat()
 	}
 
-	/// The same certificate for the dtls crate.
-	pub fn dtls(&self) -> dtls::crypto::Certificate {
-		dtls::crypto::Certificate {
-			certificate: self.full_chain(),
-			private_key: rproxy_api::tls::config::dtls_private_key(&self.key.serialize_der()).unwrap(),
-		}
+	/// The same certificate and key for a dtls13 client or server (`common::dtls`).
+	pub fn dtls(&self) -> std::sync::Arc<dtls13::cert::CertifiedKey> {
+		let provider = rproxy_api::tls::dtls13::provider();
+		let key = self.key.serialize_der();
+		std::sync::Arc::new(dtls13::cert::CertifiedKey::from_der(self.full_chain(), dtls13::crypto::PrivateKeyDer::Pkcs8(&key), &*provider).unwrap())
 	}
 }
 
@@ -63,8 +62,6 @@ impl Pki {
 	/// A PKI whose keys (CA and certificates) are all of `alg`, e.g. `PKCS_ECDSA_P384_SHA384`.
 	pub fn with_alg(tag: &str, alg: &'static rcgen::SignatureAlgorithm) -> Pki {
 		rproxy_api::net::files::private_umask();
-		// as `main` does: the dtls crate's verifiers use rustls' default provider (tls/mod.rs)
-		rproxy_api::tls::install_default_provider();
 		let dir = std::env::temp_dir().join(format!("rproxy-pki-{tag}-{}", std::process::id()));
 		std::fs::create_dir_all(&dir).unwrap();
 		let ca_key = KeyPair::generate_for(alg).unwrap();
@@ -194,6 +191,11 @@ impl Pki {
 	/// A client certificate with DNS names (subjectAltName).
 	pub fn client_with_names(&self, name: &str, cn: &str, sans: &[&str]) -> Issued {
 		self.issue(name, cn, sans, true)
+	}
+
+	/// The root as DER (dtls13's verifier takes certificates).
+	pub fn ca_certs(&self) -> Vec<CertificateDer<'static>> {
+		vec![self.ca.der().clone()]
 	}
 
 	pub fn roots(&self) -> RootCertStore {

@@ -73,14 +73,6 @@ assets = [
 # crates/rproxy-dpdk (#261): pure Rust without its `ffi` feature, so its tests run in the normal CI
 [workspace]
 members = ["crates/rproxy-dpdk", "crates/rproxy-traefik"]
-# the patched dtls crate (below) is a dependency, not a member: its own tests run with
-# `cargo test --manifest-path vendor/dtls/Cargo.toml`
-exclude = ["vendor/dtls"]
-
-# dtls 0.17.3 with ECDSA P-384 server keys (#432; vendor/dtls/RPROXY_PATCH.md).
-# Remove when webrtc-rs releases it.
-[patch.crates-io]
-dtls = { path = "vendor/dtls" }
 
 [package.metadata.cargo-machete]
 # md-5 is used as `md5` (src/l7/middleware/auth.rs, htpasswd APR1)
@@ -117,7 +109,7 @@ axum-server = { version = "0.9.0", features = ["tls-rustls-no-provider"] }
 # the client certificate of the control API reaches the requests as an extension (control/hardening.rs)
 tower-layer = "0.3.3"
 # the TLS stack (rustls, tokio-rustls, quinn) uses aws-lc-rs: X25519MLKEM768 (#439, src/tls/mod.rs).
-# ring stays for what is not TLS (minisign, OIDC, the DTLS keys, QUIC Initial in udp_sni, ACME)
+# ring stays for what is not TLS (minisign, OIDC, QUIC Initial in udp_sni, ACME)
 rustls = { version = "0.23.45", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
@@ -128,16 +120,14 @@ socket2 = { version = "0.6.5", features = ["all"] }
 sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "mysql"] }
 clap = { version = "4.6.7", features = ["derive", "env"] }
 dotenvy = "0.15.7"
-dtls = "0.17.2"
-webrtc-util = { version = "0.17.2", default-features = false, features = ["conn"] }
-# DTLS termination with dtls13 (#442, opt-in per rule: `tls.dtls_engine: dtls13`): DTLS 1.3 and 1.2,
-# X25519MLKEM768, stateless cookies (#383). Sans-I/O, driven by l4/udp.rs. Not on crates.io yet: a pinned git
-# revision (deny.toml `sources.allow-git`)
+# DTLS (#442): the termination of udp `terminate` rules and the client towards their DTLS backends
+# (`tls.dtls_engine`, `tls.upstream.dtls_engine`): DTLS 1.3 and 1.2, X25519MLKEM768, stateless cookies (#383).
+# The only DTLS implementation from v0.5.3 (webrtc-rs `dtls` removed). Sans-I/O, driven by l4/udp.rs. Not on
+# crates.io yet: a pinned git revision (deny.toml `sources.allow-git`)
 dtls13 = { version = "0.0.0", git = "https://github.com/max3584/dtls13", rev = "32abec712676b3d9d76024fba134ae14663faa13", default-features = false, features = ["server", "client", "aws-lc-rs", "webpki", "mlkem", "dtls12"] }
 tokio-rustls = { version = "0.26.5", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
 webpki-roots = "1.0.9"
 x509-parser = { version = "0.18.1", features = ["verify"] }
-async-trait = "0.1.92"
 if-addrs = "0.16"
 serde-saphyr = { version = "2.0.0", default-features = false, features = ["deserialize"] }
 regex = "1.13.1"
@@ -180,7 +170,7 @@ criterion = { version = "0.8.2", default-features = false, features = ["cargo_be
 reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
 # paused time in the unit tests of the cache (#340)
 tokio = { version = "1.53.1", features = ["test-util"] }
-# a DTLS 1.3 client (and 1.2, sans-I/O) for tests/dtls.rs against the dtls13 engine (#442); MIT OR Apache-2.0
+# a DTLS 1.3 and 1.2 client (sans-I/O) of another implementation than dtls13, for the DTLS tests (#442); MIT OR Apache-2.0
 dimpl = { version = "0.9.0", default-features = false, features = ["aws-lc-rs"] }
 
 # criterion benchmarks (docs/TESTING.md); CI compares a PR with its merge base (.github/workflows/bench.yml)

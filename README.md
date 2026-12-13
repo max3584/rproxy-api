@@ -316,7 +316,7 @@ curl --unix-socket /run/rproxy/api.sock -H "Authorization: Bearer $ADMIN_TOKEN" 
 |---|---|
 | `tls.mode: passthrough`（既定） | 暗号化されたまま流す |
 | `tls.mode: sni` | ClientHello のサーバ名で転送先を振り分ける（復号しない。tcp は TLS、udp は DTLS と QUIC（HTTP/3 など）。docs/API.md の「UDP のサーバ名での振り分け」） |
-| `tls.mode: terminate` | rproxy で TLS（tcp）/ DTLS（udp）を終端する。SNI での証明書の選択、mTLS（`client_auth`）、ALPN、転送先への再暗号化（`upstream`）に対応。DTLS は v0.5.0 から既定で dtls13（DTLS 1.3 と 1.2・X25519MLKEM768・状態を持たない cookie）。v0.4 までの webrtc-rs の DTLS 1.2 は `tls.dtls_engine: webrtc` と書いたときだけ（docs/API.md の「DTLS の実装（`dtls_engine`）」）。転送先への DTLS は既定で webrtc-rs、v0.5.2 から `upstream.dtls_engine: dtls13` で dtls13（DTLS 1.3 と 1.2）のクライアントにできる（docs/API.md の「転送先への DTLS の実装」）。`tls.routes` の `passthrough: true` の名前だけは終端せずにそのまま流せる（L7 のルールと同じポートでも） |
+| `tls.mode: terminate` | rproxy で TLS（tcp）/ DTLS（udp）を終端する。SNI での証明書の選択、mTLS（`client_auth`）、ALPN、転送先への再暗号化（`upstream`）に対応。DTLS は dtls13（DTLS 1.3 と 1.2・X25519MLKEM768・状態を持たない cookie）で、終端も転送先への再暗号化も同じ（v0.5.3 から。v0.4 までの webrtc-rs の DTLS 1.2 は外し、`dtls_engine: webrtc` と書いた設定は読めて dtls13 で動く。docs/API.md の「DTLS の実装（`dtls_engine`）」「転送先への DTLS の実装」）。`tls.routes` の `passthrough: true` の名前だけは終端せずにそのまま流せる（L7 のルールと同じポートでも） |
 | `starttls: smtp / imap / pop3` | STARTTLS の手前の平文のやり取りに rproxy が答え、TLS を終端する |
 | `listen_port_end` | ポート範囲をまとめて転送する（RTP、TURN のリレー、WebRTC のメディア、FTP のパッシブモード） |
 
@@ -427,6 +427,7 @@ setcap cap_net_bind_service,cap_net_admin+ep ./target/release/rproxy-api
 | `rule.protected_file` | 戻したルール（DB・組の保存・照合・引き継ぎ）が、API のルールなら断るファイル（証明書のストア・ACME の保存先・秘密・`/proc` など）を指している（`rule`・`field`・`phase`。パスは出さない。v0.4.17、#319） |
 | `rule.overlay` / `rule.overlay.persist` / `restore.overlays` | 固定ルールに重ねる分（v0.4.23、#397）：置いた・外した（`action`・`token`）、効かない（`warn`、`reason`・`error`。ルールはファイルの分だけで動く）、ファイルの名前に負けて外した項目がある / `rproxy_rule_overlays` に書いた / 起動・引き継ぎで戻した（`overlays`） |
 | `rule.shared_file` | 戻したルール（DB・組の保存・引き継ぎ）のうち、持ち主（トークン・組・設定ファイル）の違うルールが同じ鍵・秘密のファイルを指している（`rule`・`field`・`other_rule`・`other_field`・`phase`。パスは出さない。組み合わせごとに 1 回。API の新しいルールでは `409 file_in_use`。v0.4.18、#323） |
+| `rule.deprecated` | 非推奨の値を書いたルールが動き始めた（起動・作成・作り直し・`tls` を変える `PATCH`）。`rule`・`field`（`tls.dtls_engine` / `tls.upstream.dtls_engine`）・`value`（`webrtc`）・`runs`（代わりに動く実装、`dtls13`）。v0.5.3 で webrtc-rs の DTLS の実装を外したため、`webrtc` は読めるが dtls13 で動く（docs/API.md の「webrtc の実装を外した（v0.5.3）」）。`warn` |
 | `http.health` / `http.breaker` | ヘルスチェックで転送先が down / up になった（`service`、`server`、`up`）、`circuit_breaker` が開いた・閉じた（`middleware`、`state`） |
 | `http.mirror` | `mirror` ミドルウェアの写しの結果（debug。`middleware`、`service`、`backend`、`status`、失敗なら `error`）。クライアントの応答には影響しない |
 | `crowdsec.sync` / `crowdsec.error` | CrowdSec の LAPI から判定を取得した（`added`、`deleted`、`decisions`）/ 取得できない・AppSec に問い合わせできない（それまでの判定を使い続ける） |

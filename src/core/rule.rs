@@ -278,21 +278,31 @@ pub struct Features {
 	/// and a service's `tls`, and `global.tls_client.key_exchange`: the key exchange where
 	/// rproxy is the TLS client; X25519MLKEM768 by default (#439)
 	pub tls_key_exchange: bool,
-	/// Values of `tls.dtls_engine` (a udp `terminate` rule's DTLS implementation): `webrtc`
-	/// and `dtls13` (DTLS 1.3 and 1.2, X25519MLKEM768, stateless cookies; #442)
+	/// Values of `tls.dtls_engine` (a udp `terminate` rule's DTLS implementation) to choose
+	/// from: `dtls13` (DTLS 1.3 and 1.2, X25519MLKEM768, stateless cookies; #442). `webrtc`
+	/// up to v0.5.2; from v0.5.3 it is in `dtls_engines_deprecated` instead
 	pub dtls_engines: &'static [&'static str],
 	/// The `tls.dtls_engine` of a rule that leaves it out: `dtls13` (from v0.5.0; `webrtc`
-	/// only when written)
+	/// only when written, up to v0.5.2)
 	pub dtls_engine_default: &'static str,
 	/// Values of `tls.upstream.dtls_engine` (the DTLS implementation towards the backend of a
-	/// udp `terminate` rule with `upstream.tls`): `webrtc` and `dtls13` (v0.5.2)
+	/// udp `terminate` rule with `upstream.tls`) to choose from: `dtls13` (v0.5.2; `webrtc`
+	/// too up to v0.5.2)
 	pub dtls_upstream_engines: &'static [&'static str],
-	/// The `tls.upstream.dtls_engine` of a rule that leaves it out: `webrtc` (v0.5.2)
+	/// The `tls.upstream.dtls_engine` of a rule that leaves it out: `dtls13` from v0.5.3
+	/// (`webrtc` in v0.5.2)
 	pub dtls_upstream_engine_default: &'static str,
+	/// Values of `tls.dtls_engine` and `tls.upstream.dtls_engine` that are still read (and
+	/// shown as written) but deprecated: they run the default (`dtls13`), with a warning
+	/// (`rule.deprecated`). `webrtc` from v0.5.3 (the webrtc-rs `dtls` crate is gone)
+	pub dtls_engines_deprecated: &'static [&'static str],
 }
 
-/// Every name of `Features::dtls_engines`.
-const DTLS_ENGINES: &[&str] = &["webrtc", "dtls13"];
+/// Every name of `Features::dtls_engines` and `Features::dtls_upstream_engines`.
+const DTLS_ENGINES: &[&str] = &["dtls13"];
+
+/// Every name of `Features::dtls_engines_deprecated` (`DtlsEngine::DEPRECATED`).
+const DTLS_ENGINES_DEPRECATED: &[&str] = &["webrtc"];
 
 /// `Features::dtls_engine_default`: what a rule without `tls.dtls_engine` runs.
 const DTLS_ENGINE_DEFAULT: &str = crate::tls::config::DtlsEngine::DEFAULT.as_str();
@@ -384,6 +394,7 @@ impl Features {
 		dtls_engine_default: DTLS_ENGINE_DEFAULT,
 		dtls_upstream_engines: DTLS_ENGINES,
 		dtls_upstream_engine_default: DTLS_UPSTREAM_ENGINE_DEFAULT,
+		dtls_engines_deprecated: DTLS_ENGINES_DEPRECATED,
 	};
 
 	/// Everything the settings can describe; for registering a startup rule
@@ -452,6 +463,7 @@ impl Features {
 		dtls_engine_default: DTLS_ENGINE_DEFAULT,
 		dtls_upstream_engines: DTLS_ENGINES,
 		dtls_upstream_engine_default: DTLS_UPSTREAM_ENGINE_DEFAULT,
+		dtls_engines_deprecated: DTLS_ENGINES_DEPRECATED,
 	};
 
 	/// The first setting in `tls` / `http` that this build cannot run.
@@ -512,10 +524,12 @@ impl Features {
 		if !self.tls_key_exchange && (tls.upstream.key_exchange.is_some() || route_kx || service_kx) {
 			return missing("key_exchange of the TLS towards the backends");
 		}
-		if let Some(engine) = tls.dtls_engine.map(|e| e.as_str()).filter(|e| !self.dtls_engines.contains(e)) {
+		// a deprecated value still loads (it runs the default, v0.5.3)
+		let known = |e: &&str, list: &[&str]| list.contains(e) || self.dtls_engines_deprecated.contains(e);
+		if let Some(engine) = tls.dtls_engine.map(|e| e.as_str()).filter(|e| !known(e, self.dtls_engines)) {
 			return missing(&format!("tls.dtls_engine {engine}"));
 		}
-		if let Some(engine) = tls.upstream.dtls_engine.map(|e| e.as_str()).filter(|e| !self.dtls_upstream_engines.contains(e)) {
+		if let Some(engine) = tls.upstream.dtls_engine.map(|e| e.as_str()).filter(|e| !known(e, self.dtls_upstream_engines)) {
 			return missing(&format!("tls.upstream.dtls_engine {engine}"));
 		}
 		let mode = serde_json::to_value(tls.client_auth.mode).ok();
@@ -1443,6 +1457,35 @@ impl RuleView {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// v0.5.3: `features` lists the DTLS values to choose (`dtls13`) apart from the deprecated
+	/// ones (`webrtc`, `DtlsEngine::DEPRECATED`), and both still pass the check of this build
+	#[test]
+	fn deprecated_dtls_engines_still_load() {
+		use crate::tls::config::DtlsEngine;
+		let names: Vec<&str> = DtlsEngine::DEPRECATED.iter().map(|e| e.as_str()).collect();
+		assert_eq!(Features::CURRENT.dtls_engines_deprecated, names.as_slice());
+		assert_eq!(Features::CURRENT.dtls_engines, ["dtls13"]);
+		assert_eq!(Features::CURRENT.dtls_upstream_engines, ["dtls13"]);
+		assert_eq!((Features::CURRENT.dtls_engine_default, Features::CURRENT.dtls_upstream_engine_default), ("dtls13", "dtls13"));
+		for engine in ["webrtc", "dtls13"] {
+			let tls: TlsSpec = serde_json::from_value(serde_json::json!({
+				"mode": "terminate", "dtls_engine": engine, "upstream": {"tls": true, "dtls_engine": engine}
+			}))
+			.unwrap();
+			assert!(Features::CURRENT.check(&tls, None).is_ok(), "{engine}");
+			let deprecated = tls.deprecated_dtls_engines();
+			let fields: Vec<&str> = deprecated.iter().map(|(f, _)| *f).collect();
+			if engine == "webrtc" {
+				assert_eq!(fields, ["tls.dtls_engine", "tls.upstream.dtls_engine"]);
+			} else {
+				assert!(fields.is_empty());
+			}
+			// shown as written
+			assert_eq!(serde_json::to_value(&tls).unwrap()["dtls_engine"], engine);
+			assert_eq!(tls.dtls_engine.map(DtlsEngine::effective), Some(DtlsEngine::Dtls13));
+		}
+	}
 
 	/// #327: a PATCH over a stored body that did not validate: the fields it has, the
 	/// targets as a whole, `{}` removing `proxy_protocol`.

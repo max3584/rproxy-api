@@ -1,4 +1,4 @@
-//! DTLS termination with dtls13 (`tls.dtls_engine: dtls13`, #442), on the shard's socket.
+//! DTLS termination with dtls13 (#442; every udp `terminate` rule from v0.5.3), on the shard's socket.
 //!
 //! The receive loop (`serve`) keeps one stateless `Acceptor` per shard (`Front`). A ClientHello
 //! from an address without a session gets a HelloRetryRequest (DTLS 1.3) or HelloVerifyRequest
@@ -17,7 +17,7 @@
 //! The session task builds and drives its connection (sans-I/O): datagrams in, `poll_transmit` out of the
 //! shard's socket from the address the client sent to, `poll_timeout` for the retransmissions,
 //! and, once the handshake is through, the same backend, idle time (`udp_idle`), `bandwidth`,
-//! statistics and logs as the webrtc engine's sessions (`dtls_session`).
+//! statistics and logs as the plain sessions (`udp::dtls_backend` for the backend, plain or DTLS).
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -261,7 +261,7 @@ struct Io {
 	/// One datagram out: room for the largest record (`MAX_RECORD_LEN`). Application data goes as
 	/// one record of up to what the protocol allows (the client's `record_size_limit`, else 2^14
 	/// bytes), not cut to the MTU of the handshake's flights, so a backend's datagram reaches the
-	/// client whole as with the webrtc engine; a larger one is dropped, counted.
+	/// client whole (as with the webrtc-rs engine up to v0.5.2); a larger one is dropped, counted.
 	out: Vec<u8>,
 	/// Datagrams the socket could not take at once, sent after the lock is given back.
 	held: Vec<Vec<u8>>,
@@ -386,7 +386,7 @@ pub(super) async fn sleep_until_opt(t: Option<Instant>) {
 
 /// One client's dtls13 session: its handshake (a session not replied to until it is through,
 /// evicted first at the caps; dtls13 ends it after `tls::dtls13::HANDSHAKE_TIMEOUT`), the client
-/// certificate checked as the webrtc engine does, then the backend and the relay.
+/// certificate checked as TLS does (`TlsRuntime::verify_dtls_client_chain`), then the backend and the relay.
 #[allow(clippy::too_many_arguments)]
 async fn session(
 	peer: Peer,

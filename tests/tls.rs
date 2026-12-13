@@ -682,7 +682,7 @@ async fn upstream_key_exchange_decides_what_the_backend_is_offered() {
 
 /// An ECDSA P-521 `key_file` (#439): aws-lc-rs signs with it (`ecdsa_secp521r1_sha512`), so TCP
 /// TLS takes it (refused with `tls_config` up to v0.4.24, with ring); DTLS still refuses it
-/// (`dtls_private_key`: the dtls crate signs with P-256, P-384 and Ed25519 only).
+/// (dtls13 signs with P-256, P-384 and Ed25519 only, as the webrtc-rs crate did up to v0.5.2).
 #[tokio::test]
 async fn a_p521_key_loads_for_tcp_tls_but_not_for_dtls() {
 	let pki = Pki::new("p521");
@@ -710,8 +710,8 @@ async fn a_p521_key_loads_for_tcp_tls_but_not_for_dtls() {
 	let n = tokio::time::timeout(Duration::from_secs(3), s.read(&mut buf)).await.unwrap().unwrap();
 	assert_eq!(&buf[..n], b"P:hi");
 
-	// both DTLS engines (#442)
-	for engine in ["webrtc", "dtls13"] {
+	// dtls13, and the deprecated `webrtc` that runs it (v0.5.3, #442)
+	for engine in ["dtls13", "webrtc"] {
 		let mut dtls = rule("udp", free_udp_port(), udp_backend("U:").await);
 		dtls["tls"] = json!({"mode": "terminate", "dtls_engine": engine, "certificates": files});
 		let (status, v) = h.post(dtls).await;

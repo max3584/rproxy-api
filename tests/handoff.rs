@@ -14,7 +14,6 @@ use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -444,29 +443,16 @@ async fn api_rules_and_http_counters_carry_over() {
 	let _ = fs::remove_dir_all(dir);
 }
 
-/// A webrtc-rs DTLS 1.2 client of the server on `port`.
-async fn webrtc_client(pki: &Pki, port: u16) -> dtls::conn::DTLSConn {
+/// A DTLS 1.2 client (dtls13's) of the server on `port`, checking its chain.
+async fn dtls12_client(pki: &Pki, port: u16) -> common::dtls::Client {
 	let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
 	sock.connect(("127.0.0.1", port)).await.unwrap();
-	let conn: Arc<dyn webrtc_util::conn::Conn + Send + Sync> = Arc::new(sock);
-	let config = dtls::config::Config {
-		roots_cas: pki.roots(),
-		server_name: "media.test".into(),
-		extended_master_secret: dtls::config::ExtendedMasterSecretType::Require,
-		..Default::default()
-	};
-	tokio::time::timeout(Duration::from_secs(5), dtls::conn::DTLSConn::new(conn, config, true, None)).await.unwrap().unwrap()
+	let options = common::dtls::Options::new(pki, "media.test").versions(&[dtls13::codec::DtlsVersion::Dtls12]);
+	common::dtls::Client::connect(sock, options, Duration::from_secs(5)).await.unwrap()
 }
 
-async fn webrtc_roundtrip(c: &dtls::conn::DTLSConn, msg: &str) -> String {
-	c.write(msg.as_bytes(), None).await.unwrap();
-	let mut buf = vec![0u8; 1500];
-	let n = tokio::time::timeout(Duration::from_secs(3), c.read(&mut buf, None)).await.unwrap().unwrap();
-	String::from_utf8_lossy(&buf[..n]).into_owned()
-}
-
-/// The DTLS sessions the old process terminates (both engines) end with close_notify as soon as
-/// it has handed over: the clients' datagrams reach the new process, which has no session for
+/// The DTLS sessions the old process terminates (a rule leaving `dtls_engine` out and one with the
+/// deprecated `webrtc`, which runs dtls13 from v0.5.3) end with close_notify as soon as it has handed over: the clients' datagrams reach the new process, which has no session for
 /// them, and the old sessions would otherwise look alive to the clients until `udp_idle` (30 s).
 /// A client then connects again, from the same socket, to the new process; the old process,
 /// with nothing else open, ends long before its drain.
@@ -506,8 +492,8 @@ async fn dtls_sessions_end_with_close_notify_on_a_handoff() {
 	}
 	let mut c = Dimpl::connect(dtls13_port, Offer::Dtls13).await.unwrap();
 	assert_eq!(c.roundtrip("a").await, "D:a");
-	let w = webrtc_client(&pki, webrtc_port).await;
-	assert_eq!(webrtc_roundtrip(&w, "b").await, "D:b");
+	let mut w = dtls12_client(&pki, webrtc_port).await;
+	assert_eq!(w.roundtrip(b"b").await.unwrap(), b"D:b");
 
 	signal(old, libc::SIGUSR2);
 	let ready = wait_event(&log, "handoff.ready", 1).await;
@@ -517,9 +503,7 @@ async fn dtls_sessions_end_with_close_notify_on_a_handoff() {
 
 	// close_notify to both clients, at once (not after udp_idle)
 	c.pump(Duration::from_secs(5), |c| c.closed).await.unwrap_or_else(|e| panic!("no close_notify: {e}\n{}", fs::read_to_string(&log).unwrap_or_default()));
-	let mut buf = vec![0u8; 1500];
-	let read = tokio::time::timeout(Duration::from_secs(5), w.read(&mut buf, None)).await;
-	assert!(matches!(read, Ok(Err(_))), "the webrtc session is closed: {read:?}");
+	assert!(w.ended_within(Duration::from_secs(5)).await, "the session of the webrtc rule is closed");
 	assert!(handed.elapsed() < Duration::from_secs(5), "{:?}", handed.elapsed());
 	let closed = || lines(&log).into_iter().filter(|l| l["event"] == "conn.close" && l["reason"] == "handed over").count();
 	wait_until("the sessions' conn.close", &log, || closed() == 2).await;
@@ -527,8 +511,8 @@ async fn dtls_sessions_end_with_close_notify_on_a_handoff() {
 	// a new handshake from the same socket reaches the new process
 	let mut again = Dimpl::connect_on(c.sock, Offer::Dtls13).await.unwrap();
 	assert_eq!(again.roundtrip("c").await, "D:c");
-	let w2 = webrtc_client(&pki, webrtc_port).await;
-	assert_eq!(webrtc_roundtrip(&w2, "d").await, "D:d");
+	let mut w2 = dtls12_client(&pki, webrtc_port).await;
+	assert_eq!(w2.roundtrip(b"d").await.unwrap(), b"D:d");
 
 	// the old process had nothing else open: it ends now, not after the 60 s drain
 	let deadline = Instant::now() + Duration::from_secs(15);

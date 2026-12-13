@@ -8,7 +8,7 @@ English: [DESIGN-v0.5.md](en/DESIGN-v0.5.md)
 
 ## 1. v0.5.0 で変わること
 
-- udp の `terminate` のルールで `tls.dtls_engine` を省略したときの実装が `dtls13`（[max3584/dtls13](https://github.com/max3584/dtls13)。DTLS 1.3 と 1.2、X25519MLKEM768、状態を持たない cookie）になる。v0.4 までの webrtc-rs の DTLS 1.2 は `dtls_engine: webrtc` と書いたときだけ（#452、DESIGN-v0.4.x.md の 28.1）。
+- udp の `terminate` のルールで `tls.dtls_engine` を省略したときの実装が `dtls13`（[max3584/dtls13](https://github.com/max3584/dtls13)。DTLS 1.3 と 1.2、X25519MLKEM768、状態を持たない cookie）になる。v0.4 までの webrtc-rs の DTLS 1.2 は `dtls_engine: webrtc` と書いたときだけ（#452、DESIGN-v0.4.x.md の 28.1。v0.5.3 で外した：7.）。
 - `tls.dtls_engine`（#450）と、`GET /capabilities` の `features.dtls_engines`・`features.dtls_engine_default` も v0.5.0 で出す（master に入ったのは v0.4.25 の後で、v0.4 のパッチでは出していない）。
 - ほかの設定・制御 API・DB・引き継ぎの状態の形は v0.4.25 と同じ。保存したルールは書いた値だけを持つので、移行は要らない（28.1 の「形」）。
 
@@ -23,7 +23,7 @@ docs/RELEASING.md の「v0.4.0 の後」の決まり：形を足すだけなら�
 
 - **v0.4.x から v0.5.0 への更新は再起動**。引き継ぎ（handoff）は同じマイナーの中だけで、新しいプロセスが major.minor の違いで断る（docs/UPGRADE.md）。.deb の `postinst` は restart する。つながっている接続・セッションは切れる。
 - **コンテナの自動更新**（`rproxy-api launch`）は同じ X.Y の中だけを追うので、v0.4.x のイメージは v0.5.0 に上がらない（イメージを v0.5 にする）。v0.5 に上げた後の自動の戻しも v0.5 の中だけ。
-- 前の動き（webrtc-rs の DTLS 1.2）を続けるとき・v0.4.x に戻すとき（`dtls_engine: webrtc` を書く時期、戻す前に外す）は、28.1 の「やめ方」と docs/API.md の「DTLS の実装（`dtls_engine`）」。
+- v0.4.x に戻すとき（戻す前に `dtls_engine` を外す）は、28.1 の「やめ方」と docs/API.md の「DTLS の実装（`dtls_engine`）」。前の動き（webrtc-rs の DTLS 1.2）を `dtls_engine: webrtc` で続けられたのは v0.5.2 まで（7.）。
 
 ## 4. v0.5.x の進め方
 
@@ -41,4 +41,16 @@ v0.5.0 の後も v0.4.0 の後と同じ決まり（docs/RELEASING.md）：形を
 
 形を足す（省略したときの動きは v0.5.1 と同じ）：
 
-- 転送先への DTLS（udp の `terminate` の `upstream.tls`）で dtls13 のクライアント（DTLS 1.3 と 1.2、X25519MLKEM768）を選べる `tls.upstream.dtls_engine`（`webrtc` / `dtls13`、省略は `webrtc`）と、`GET /capabilities` の `features.dtls_upstream_engines`・`features.dtls_upstream_engine_default`。オーナーの決定（2026-12-12）でオプトイン。既定を dtls13 にして webrtc を外すのは後のマイナー（v0.6.0）で、急がない。細かいことは DESIGN-v0.4.x.md の 28.2。
+- 転送先への DTLS（udp の `terminate` の `upstream.tls`）で dtls13 のクライアント（DTLS 1.3 と 1.2、X25519MLKEM768）を選べる `tls.upstream.dtls_engine`（`webrtc` / `dtls13`、省略は `webrtc`）と、`GET /capabilities` の `features.dtls_upstream_engines`・`features.dtls_upstream_engine_default`。オーナーの決定（2026-12-12）でオプトイン。既定を dtls13 にして webrtc を外すのは後のマイナー（v0.6.0）の予定だったが、2026-12-13 のオーナーの決定で v0.5.3 に前倒しした（7.）。細かいことは DESIGN-v0.4.x.md の 28.2。
+
+## 7. v0.5.3：webrtc-rs の DTLS を外す
+
+> **決めた設計（2026-12-13、オーナーの決定）**。webrtc-rs の `dtls`（取り込んで手を入れた `vendor/dtls`、#432）を外し、DTLS は終端も転送先への再暗号化も dtls13 だけにする。v0.6.0 ではなく **v0.5.x のパッチ**で出す（dtls13 への切り替えの作業を v0.5.x にまとめ、リリースノートを一続きにするため）。#442 を閉じる。細かいことは DESIGN-v0.4.x.md の 28.3。
+
+- **理由**：DTLS の実装を 1 つにして、試験・Interop・保守を絞る。取り込んだクレート（上流の PR を待つ `vendor/dtls`・`[patch.crates-io]`）と、それに付いてきた依存の勧告の例外（`deny.toml` の RUSTSEC-2026-0441・RUSTSEC-2026-0620）をなくす。dtls13 は v0.5.0 から終端の既定、v0.5.2 からクライアントもあり、`webrtc` を選ぶ理由がなくなった。
+- **形は変えない（足すだけ）**：`tls.dtls_engine`・`tls.upstream.dtls_engine` の `webrtc` は**非推奨の値**として残し、設定ファイル・DB の行・引き継ぎの状態・API のどれでも読める。表示（`GET /rules`）も書いたとおり。動くのは dtls13（`DtlsEngine::effective`）。そのルールが動き始めるたびに `warn` の `rule.deprecated`（`field`・`value`・`runs`）、`--check-config`・`--check` は項目ごとに警告。引き継ぎの状態の形は変えない（v0.5.2 とのあいだで双方向に引き継げる）。
+- **`GET /capabilities`**：`features.dtls_engines`・`dtls_upstream_engines` は選べる値として `["dtls13"]`（`webrtc` を外す。UI が選択肢に出さないように）。足す印 `features.dtls_engines_deprecated: ["webrtc"]` が「読めるが非推奨で既定の実装で動く値」。UI は `features.dtls_engines` にない今の値を選択肢に残すので（`dtlsEngineChoices`）、`webrtc` と書いたルールはそのまま保存できる。rproxy-gateway は `features` の DTLS の印を読まない。
+- **変更（既定の切り替え）**：`tls.upstream.dtls_engine` の既定（`features.dtls_upstream_engine_default`）が `webrtc` から `dtls13` になる。省略したルールの転送先への DTLS は、webrtc-rs（DTLS 1.2、古典的な鍵交換）から dtls13（DTLS 1.3 と 1.2、既定で X25519MLKEM768 を先に）に変わる。RELEASING.md の決まりでは既定の切り替えは次のマイナーだが、webrtc の実装を外すと既定も dtls13 になるほかなく、オーナーが v0.5.x に入れると決めた（パッチの例外）。ClientHello を 1 つのデータグラムでしか受けない転送先は `key_exchange: classic` で今までどおりつながる（DTLS 1.2 だけの転送先は 1.2 で）。リリースノートの「変更」に書く。
+- **外すもの**：`vendor/dtls`、直下と `fuzz/` の `[patch.crates-io]`、依存の `dtls`・`webrtc-util`・`async-trait`、`src/tls/dtls.rs`（`SessionConn`・`opens_handshake`・`hellos_are_safe`。udp の `sni` の ClientHello の読み取りは `tls::sni`・`tls::udp_sni` の自前のもので、共有していない）、`l4/udp.rs` の webrtc のセッション（`dtls_session`、5 秒の cookie の待ち）と `Upstream::Dtls`、`TlsRuntime` の `dtls_server_config`・`dtls_client_config`、`tls::install_default_provider`（rustls の `ring` の機能を入れていたのは `dtls` だけで、rustls は aws-lc-rs だけで組まれる。`cargo tree -e features -i rustls` で確かめた）、`dtls_private_key`（DTLS の鍵の確かめは dtls13 の `CertifiedKey::from_der`、`KeyedCert::dtls`）。
+- **鍵**：受ける鍵は変えない（PKCS#8 の ECDSA P-256・P-384・Ed25519、RSA は #433 の文で断る）。確かめが dtls13 になるので、keyUsage に `digitalSignature` のない証明書は `webrtc` と書いたルールでも `tls_config`（既定の `dtls13` と同じ）。
+- **試験**：webrtc-rs のクライアント・サーバを使っていた試験は、dtls13 のクライアントと DTLS の転送先（`tests/common/dtls.rs`）、dimpl、rproxy 自身の終端に移した。webrtc の実装だけの動きの試験（`dtls_sessions_start_with_a_client_hello_and_need_a_second`、`tls::dtls` の単体テスト）は外した。interop の `dtls.sh`・`media.sh` は `webrtc` と書いたルールが dtls13 で動くこと（と警告）を確かめる。webrtc-rs を相互接続の相手として dev-dependency に残すことはしない（DTLS 1.2 の別の実装との相互接続は dimpl・OpenSSL・coturn・ブラウザ（`webrtc.sh`）で確かめている）。

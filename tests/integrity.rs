@@ -470,48 +470,31 @@ async fn udp_datagrams_arrive_unchanged_once_and_in_order() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn dtls_records_arrive_unchanged_once_and_in_order() {
-	use dtls::config::{Config, ExtendedMasterSecretType};
-	use dtls::conn::DTLSConn;
-	use webrtc_util::conn::Conn;
-
 	let pki = Pki::new("integrity-dtls");
 	let cert: Issued = pki.server("front", &["media.test"]);
 	let h = harness().await;
-	// both DTLS engines (#442)
-	for engine in ["webrtc", "dtls13"] {
+	// dtls13, left out and as the deprecated `webrtc` (v0.5.3, #442)
+	for engine in ["dtls13", "webrtc"] {
 		let port = free_udp_port();
 		let mut r = rule("udp", port, udp_echo().await);
 		r["tls"] = json!({"mode": "terminate", "dtls_engine": engine, "certificates": [{"cert_file": cert.cert_file, "key_file": cert.key_file}]});
 		let (status, v) = h.post(r).await;
 		assert_eq!(status, StatusCode::CREATED, "{v}");
 
-		let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-		sock.connect(("127.0.0.1", port)).await.unwrap();
-		let conn: Arc<dyn Conn + Send + Sync> = Arc::new(sock);
-		let config = Config {
-			roots_cas: pki.roots(),
-			server_name: "media.test".into(),
-			extended_master_secret: ExtendedMasterSecretType::Require,
-			..Default::default()
-		};
-		let c = Arc::new(DTLSConn::new(conn, config, true, None).await.unwrap());
-		let (c1, c2) = (c.clone(), c.clone());
+		let c = common::dtls::connect(&pki, port, "media.test", None).await.unwrap();
+		let (to_send, received) = c.into_channels();
+		let received = Arc::new(tokio::sync::Mutex::new(received));
 		let sizes = [1, 100, 1000, 1200, 4000, 8000];
 		numbered(
 			move |d| {
-				let c = c1.clone();
+				let to_send = to_send.clone();
 				Box::pin(async move {
-					c.write(&d, None).await.unwrap();
+					to_send.send(d).await.unwrap();
 				})
 			},
 			move || {
-				let c = c2.clone();
-				Box::pin(async move {
-					let mut buf = vec![0u8; 16_384];
-					let n = c.read(&mut buf, None).await.unwrap();
-					buf.truncate(n);
-					buf
-				})
+				let received = received.clone();
+				Box::pin(async move { received.lock().await.recv().await.unwrap() })
 			},
 			&sizes,
 			case_bytes() / 8,

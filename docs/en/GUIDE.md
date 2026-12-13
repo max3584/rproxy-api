@@ -595,7 +595,7 @@ DTLS is TLS over UDP. In a `protocol: udp` rule, `mode: terminate` makes rproxy 
 
 DTLS keys must be PKCS#8 (the file starts with `-----BEGIN PRIVATE KEY-----`) ECDSA P-256, ECDSA P-384 (from v0.4.24) or Ed25519. DTLS cannot use RSA keys, and such a rule is refused when it is made (TLS over TCP takes them). WebRTC media (DTLS-SRTP) cannot be terminated, because its certificate is tied to the fingerprint in the SDP. Pass it through as is.
 
-When the target expects DTLS, `tls: true` in `upstream` sends it DTLS again (re-encryption). The implementation rproxy is the DTLS client with is webrtc-rs (DTLS 1.2) by default, as before. From v0.5.2, `dtls_engine: dtls13` makes it the dtls13 client, with DTLS 1.3 (1.2 with a target that has only that) and the post-quantum key exchange X25519MLKEM768. The target's certificate is checked with `ca_file` and `server_name` (see "The DTLS implementation towards the backend" in docs/en/API.md).
+When the target expects DTLS, `tls: true` in `upstream` sends it DTLS again (re-encryption). rproxy is the dtls13 client (the default from v0.5.3; in v0.5.2 only with `dtls_engine: dtls13`, and webrtc-rs DTLS 1.2 when left out), with DTLS 1.3 (1.2 with a target that has only that) and the post-quantum key exchange X25519MLKEM768. The target's certificate is checked with `ca_file` and `server_name` (see "The DTLS implementation towards the backend" in docs/en/API.md).
 
 ```yaml
   - protocol: udp
@@ -609,12 +609,12 @@ When the target expects DTLS, `tls: true` in `upstream` sends it DTLS again (re-
         - {cert_file: /etc/rproxy/tls/coap.pem, key_file: /etc/rproxy/tls/coap.key}
       upstream:
         tls: true
-        dtls_engine: dtls13            # left out: webrtc (DTLS 1.2)
+        dtls_engine: dtls13            # the same when left out (from v0.5.3; left out meant webrtc in v0.5.2)
         server_name: coap-back.internal
         ca_file: /etc/rproxy/tls/back-ca.pem
 ```
 
-When the target takes a ClientHello in one datagram only (OpenSSL's `-listen` and the like), `key_exchange: classic` keeps the ClientHello small.
+When the target takes a ClientHello in one datagram only (OpenSSL's `-listen` and the like), `key_exchange: classic` keeps the ClientHello small. Rules that used `upstream.tls: true` before v0.5.3 without writing `dtls_engine` move from webrtc-rs (DTLS 1.2, classical key exchange) to dtls13 when upgraded to v0.5.3, so for such a target write `key_exchange: classic` before the upgrade (rules with `dtls_engine: webrtc` run dtls13 too, with a `rule.deprecated` warning).
 
 ### 4.5 STARTTLS (mail)
 

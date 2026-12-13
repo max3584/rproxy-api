@@ -13,9 +13,6 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio_rustls::TlsConnector;
-use dtls::config::{Config, ExtendedMasterSecretType};
-use dtls::conn::DTLSConn;
-use webrtc_util::conn::Conn;
 
 use common::pki::{Issued, Pki};
 use common::*;
@@ -230,15 +227,15 @@ async fn dtls_serves_a_shuffled_chain() {
 	let (l, i2, i1) = (server.der(), server.intermediates[0].clone(), server.intermediates[1].clone());
 	let file = pki.write("dtls-any.pem", &pem_of(&[&i1, &l, &i2]));
 	let h = harness().await;
-	// both DTLS engines (#442)
-	for engine in ["webrtc", "dtls13"] {
+	// dtls13, left out and as the deprecated `webrtc` (v0.5.3, #442)
+	for engine in ["dtls13", "webrtc"] {
 		let port = free_udp_port();
 		let mut body = rule("udp", port, udp_backend("E:").await);
 		body["tls"] = json!({"mode": "terminate", "dtls_engine": engine, "certificates": [cert(&file, None, &server.key_file)]});
 		assert_eq!(h.post(body).await.0, StatusCode::CREATED);
 		// the client trusts only the root: it verifies only with leaf → intermediate 2 → intermediate 1
-		let c = dtls_client(&pki, port, None).await.unwrap_or_else(|e| panic!("{engine}: {e}"));
-		assert!(dtls_echo(&c).await, "{engine}");
+		let mut c = dtls_client(&pki, port, None).await.unwrap_or_else(|e| panic!("{engine}: {e}"));
+		assert!(dtls_echo(&mut c).await, "{engine}");
 	}
 }
 
@@ -291,31 +288,21 @@ async fn mtls_with_multi_tier_client_certificates() {
 	}
 }
 
-async fn dtls_client(pki: &Pki, port: u16, cert: Option<dtls::crypto::Certificate>) -> Result<DTLSConn, String> {
+/// A DTLS client (dtls13's) checking the chain under `pki`'s root, presenting `cert` when asked.
+async fn dtls_client(pki: &Pki, port: u16, cert: Option<std::sync::Arc<dtls13::cert::CertifiedKey>>) -> Result<common::dtls::Client, String> {
 	let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
 	sock.connect(("127.0.0.1", port)).await.unwrap();
-	let conn: Arc<dyn Conn + Send + Sync> = Arc::new(sock);
-	let config = Config {
-		roots_cas: pki.roots(),
-		server_name: "media.test".into(),
-		certificates: cert.into_iter().collect(),
-		extended_master_secret: ExtendedMasterSecretType::Require,
-		..Default::default()
-	};
-	tokio::time::timeout(Duration::from_secs(5), DTLSConn::new(conn, config, true, None))
-		.await
-		.map_err(|_| "timeout".to_string())?
-		.map_err(|e| e.to_string())
+	let mut options = common::dtls::Options::new(pki, "media.test");
+	if let Some(key) = cert {
+		options = options.with_key(key);
+	}
+	common::dtls::Client::connect(sock, options, Duration::from_secs(5)).await
 }
 
 /// Sends a datagram and reports whether the echo came back (the session is
 /// dropped right after the handshake when the chain does not verify).
-async fn dtls_echo(c: &DTLSConn) -> bool {
-	if c.write(b"ping", None).await.is_err() {
-		return false;
-	}
-	let mut buf = vec![0u8; 64];
-	matches!(tokio::time::timeout(Duration::from_millis(800), c.read(&mut buf, None)).await, Ok(Ok(n)) if &buf[..n] == b"E:ping")
+async fn dtls_echo(c: &mut common::dtls::Client) -> bool {
+	c.echo("ping").await == "E:ping"
 }
 
 #[tokio::test]
@@ -324,8 +311,8 @@ async fn dtls_mtls_with_multi_tier_client_certificates() {
 	let server = pki.server("front", &["media.test"]);
 	let alice = pki.client("alice", "alice");
 	let h = harness().await;
-	// both DTLS engines (#442)
-	for engine in ["webrtc", "dtls13"] {
+	// dtls13, and the deprecated `webrtc` that runs it (v0.5.3, #442)
+	for engine in ["dtls13", "webrtc"] {
 		dtls_mtls_chains(&h, &pki, &server, &alice, engine).await;
 	}
 }
@@ -345,25 +332,26 @@ async fn dtls_mtls_chains(h: &Harness, pki: &Pki, server: &Issued, alice: &Issue
 	body["tls"] = rule_with(None);
 	assert_eq!(h.post(body).await.0, StatusCode::CREATED);
 	// the server's own chain lets the client verify it; the client's full chain verifies against the root
-	let c = dtls_client(pki, port, Some(alice.dtls())).await.unwrap_or_else(|e| panic!("{engine}: {e}"));
-	assert!(dtls_echo(&c).await, "{engine}: full client chain");
-	// leaf only: the handshake completes, but rproxy drops the session before forwarding anything
-	let leaf_only = dtls::crypto::Certificate {
-		certificate: vec![alice.der()],
-		private_key: rproxy_api::tls::config::dtls_private_key(&alice.key.serialize_der()).unwrap(),
-	};
-	if let Ok(c) = dtls_client(pki, port, Some(leaf_only.clone())).await {
-		assert!(!dtls_echo(&c).await, "{engine}: leaf only must not be forwarded");
+	let mut c = dtls_client(pki, port, Some(alice.dtls())).await.unwrap_or_else(|e| panic!("{engine}: {e}"));
+	assert!(dtls_echo(&mut c).await, "{engine}: full client chain");
+	// leaf only: refused in the handshake, or at least never forwarded
+	let key = alice.key.serialize_der();
+	let provider = rproxy_api::tls::dtls13::provider();
+	let leaf_only = std::sync::Arc::new(
+		dtls13::cert::CertifiedKey::from_der(vec![alice.der()], dtls13::crypto::PrivateKeyDer::Pkcs8(&key), &*provider).unwrap(),
+	);
+	if let Ok(mut c) = dtls_client(pki, port, Some(leaf_only.clone())).await {
+		assert!(!dtls_echo(&mut c).await, "{engine}: leaf only must not be forwarded");
 	}
 
 	let port = free_udp_port();
 	let mut body = rule("udp", port, backend);
 	body["tls"] = rule_with(pki.chain_file.clone());
 	assert_eq!(h.post(body).await.0, StatusCode::CREATED);
-	let c = dtls_client(pki, port, Some(leaf_only)).await.unwrap_or_else(|e| panic!("{engine}: {e}"));
-	assert!(dtls_echo(&c).await, "{engine}: chain_file fills in the intermediates");
+	let mut c = dtls_client(pki, port, Some(leaf_only)).await.unwrap_or_else(|e| panic!("{engine}: {e}"));
+	assert!(dtls_echo(&mut c).await, "{engine}: chain_file fills in the intermediates");
 	// no certificate: refused in the handshake, or at least never forwarded
-	if let Ok(c) = dtls_client(pki, port, None).await {
-		assert!(!dtls_echo(&c).await, "{engine}: a client without a certificate must not be forwarded");
+	if let Ok(mut c) = dtls_client(pki, port, None).await {
+		assert!(!dtls_echo(&mut c).await, "{engine}: a client without a certificate must not be forwarded");
 	}
 }

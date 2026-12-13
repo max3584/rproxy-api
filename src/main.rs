@@ -604,8 +604,6 @@ fn check_exposure(opts: &Options, addrs: &[IpAddr]) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-	// rustls' process default: the dtls crate's certificate verifiers use it (tls/mod.rs)
-	rproxy_api::tls::install_default_provider();
 	// `--check` reports the mistakes it finds while reading the options too (startup_check)
 	let check_all = startup_check::requested();
 	// a missing .env is fine; a malformed one is reported

@@ -468,3 +468,34 @@ fn key_exchange_values_are_checked() {
 		}
 	}
 }
+
+/// v0.5.3: `tls.dtls_engine: webrtc` and `tls.upstream.dtls_engine: webrtc` (the webrtc-rs DTLS
+/// implementation, removed) still pass, with a warning for each naming the field and dtls13,
+/// which runs instead; dtls13 written or left out has none
+#[test]
+fn the_webrtc_dtls_engine_is_a_deprecation_warning() {
+	let dir = workdir("dtls-webrtc");
+	let file = dir.join("rproxy.yaml");
+	let pki = Pki::new("check-dtls-webrtc");
+	let cert = pki.server("front", &["a.test"]);
+	let rule = |engine: &str, upstream: &str| {
+		format!(
+			"  - {{protocol: udp, listen_addr: 127.0.0.1, listen_port: {}, remote_addr: 127.0.0.1, remote_port: 9, tls: {{mode: terminate, {engine}certificates: [{{cert_file: {}, key_file: {}}}], upstream: {{tls: true, ca_file: {}{upstream}}}}}}}\n",
+			free_udp_port(),
+			cert.cert_file,
+			cert.key_file,
+			pki.ca_file
+		)
+	};
+	fs::write(&file, format!("version: 1\nrules:\n{}", rule("dtls_engine: webrtc, ", ", dtls_engine: webrtc"))).unwrap();
+	let (code, v) = check_json(&dir, &file);
+	assert_eq!(code, 0, "a deprecated value is not an error: {v}");
+	let warnings = messages(&v, "warnings");
+	for field in ["tls.dtls_engine: webrtc is deprecated", "tls.upstream.dtls_engine: webrtc is deprecated"] {
+		assert!(warnings.contains(field) && warnings.contains("runs dtls13"), "{field}: {warnings}");
+	}
+	fs::write(&file, format!("version: 1\nrules:\n{}{}", rule("dtls_engine: dtls13, ", ", dtls_engine: dtls13"), rule("", ""))).unwrap();
+	let (code, v) = check_json(&dir, &file);
+	assert_eq!(code, 0, "{v}");
+	assert!(!messages(&v, "warnings").contains("deprecated"), "{v}");
+}

@@ -595,7 +595,7 @@ DTLS は UDP の上の TLS です。`protocol: udp` のルールで `mode: termi
 
 DTLS の鍵は PKCS#8（ファイルの先頭が `-----BEGIN PRIVATE KEY-----`）の ECDSA P-256・ECDSA P-384（v0.4.24 から）・Ed25519 に限ります。RSA の鍵は DTLS では使えず、ルールを作るときに断られます（TCP の TLS では使えます）。WebRTC のメディア（DTLS-SRTP）は、証明書が SDP のフィンガープリントに結びついているので終端できません。passthrough でそのまま流します。
 
-転送先が DTLS を待っているときは、`upstream` の `tls: true` でもう一度 DTLS にして送れます（再暗号化）。rproxy が DTLS のクライアントになる実装は、今までどおり webrtc-rs（DTLS 1.2）が既定です。v0.5.2 から `dtls_engine: dtls13` と書くと dtls13 のクライアントになり、DTLS 1.3（転送先が 1.2 だけなら 1.2）と耐量子の鍵交換 X25519MLKEM768 を使います。転送先の証明書は `ca_file` と `server_name` で確かめます（詳しくは docs/API.md の「転送先への DTLS の実装」）。
+転送先が DTLS を待っているときは、`upstream` の `tls: true` でもう一度 DTLS にして送れます（再暗号化）。rproxy は dtls13 のクライアントになり（v0.5.3 から既定。v0.5.2 は `dtls_engine: dtls13` と書いたときだけで、省略は webrtc-rs の DTLS 1.2）、DTLS 1.3（転送先が 1.2 だけなら 1.2）と耐量子の鍵交換 X25519MLKEM768 を使います。転送先の証明書は `ca_file` と `server_name` で確かめます（詳しくは docs/API.md の「転送先への DTLS の実装」）。
 
 ```yaml
   - protocol: udp
@@ -609,12 +609,12 @@ DTLS の鍵は PKCS#8（ファイルの先頭が `-----BEGIN PRIVATE KEY-----`�
         - {cert_file: /etc/rproxy/tls/coap.pem, key_file: /etc/rproxy/tls/coap.key}
       upstream:
         tls: true
-        dtls_engine: dtls13            # 省略すると webrtc（DTLS 1.2）
+        dtls_engine: dtls13            # 省略しても同じ（v0.5.3 から。v0.5.2 は省略すると webrtc）
         server_name: coap-back.internal
         ca_file: /etc/rproxy/tls/back-ca.pem
 ```
 
-転送先が ClientHello を 1 つのデータグラムでしか受けないとき（OpenSSL の `-listen` など）は、`key_exchange: classic` で ClientHello を小さくします。
+転送先が ClientHello を 1 つのデータグラムでしか受けないとき（OpenSSL の `-listen` など）は、`key_exchange: classic` で ClientHello を小さくします。v0.5.2 以前から `upstream.tls: true` を使っていて `dtls_engine` を書いていないルールは、v0.5.3 に上げると webrtc-rs（DTLS 1.2、古典的な鍵交換）から dtls13 に替わるので、そのような転送先なら上げる前に `key_exchange: classic` を書いておきます（`dtls_engine: webrtc` と書いたルールも dtls13 で動き、`rule.deprecated` の警告が出ます）。
 
 ### 4.5 STARTTLS（メール）
 
