@@ -219,7 +219,7 @@ UDP のルールを `0.0.0.0` / `::` で待ち受けると、rproxy は受けた
 | `certificates` | `terminate` で必須。`cert_file` はサーバ証明書、`chain_file` は中間 CA の証明書（ルートは入れなくてよい）、`key_file` は秘密鍵。`cert_file` にチェーンを連結しても使える。証明書の順番は問わない（v0.4.24 から。下の「証明書のチェーンの順」）。読み込むときに、鍵と対になる証明書があることを確かめる。複数あれば SNI で選び、どれにも一致しなければ先頭を使う。DTLS の鍵は PKCS#8（`-----BEGIN PRIVATE KEY-----`）の ECDSA P-256・ECDSA P-384（v0.4.24、#432）・Ed25519 に限る。RSA の鍵は DTLS では使えず、ルールを作るときに `tls_config` で断る（v0.4.24、#433。前は作れたがハンドシェイクが必ず失敗した）。TCP の TLS では RSA の鍵も使える |
 | `client_auth` | クライアント証明書の検証（mTLS）。`mode` は `none`（既定）/ `optional`（送られてきたら検証する）/ `required` / `optional_no_verify`（#238。下の「証明書を確かめない `optional_no_verify`」）。`optional` と `required` では `ca_file` が必須。`ca_file` はルート CA（信頼の起点）。`chain_file` はクライアント証明書の中間 CA で、中間 CA を送ってこないクライアントのために、検証の途中経路を補う（信頼の起点にはしない）。TLS と DTLS で同じ規則で検証する |
 | `alpn` | `terminate` でクライアントに提示する ALPN（tcp のみ） |
-| `upstream` | `terminate` の転送先側。`tls: true` で再暗号化する（tcp は TLS、udp は DTLS）。`server_name`（既定は転送先のホスト名）、`ca_file`（既定は Mozilla のルート証明書）、`insecure_skip_verify`（検証しない。テスト用）、`cert_file` / `chain_file` / `key_file`（転送先へのクライアント証明書と、その中間 CA）、`key_exchange`（v0.4.25、#439。転送先へ出す鍵交換：`post_quantum`（X25519MLKEM768 を先に）か `classic`（X25519・P-256・P-384 だけ。大きな ClientHello を扱えない古い転送先・ロードバランサ・TLS を検査する機器のため）。省略は `global.tls_client.key_exchange`。DTLS には効かない。下の「鍵交換」） |
+| `upstream` | `terminate` の転送先側。`tls: true` で再暗号化する（tcp は TLS、udp は DTLS）。`server_name`（既定は転送先のホスト名）、`ca_file`（既定は Mozilla のルート証明書）、`insecure_skip_verify`（検証しない。テスト用）、`cert_file` / `chain_file` / `key_file`（転送先へのクライアント証明書と、その中間 CA）、`key_exchange`（v0.4.25、#439。転送先へ出す鍵交換：`post_quantum`（X25519MLKEM768 を先に）か `classic`（X25519・P-256・P-384 だけ。大きな ClientHello を扱えない古い転送先・ロードバランサ・TLS を検査する機器のため）。省略は `global.tls_client.key_exchange`。DTLS には `dtls_engine: dtls13` のときだけ効く。下の「鍵交換」）、`dtls_engine`（v0.5.2。udp の転送先への DTLS の実装：`webrtc`（既定）か `dtls13`。下の「転送先への DTLS の実装」） |
 | `dtls_engine` | udp の `terminate`（DTLS の終端）の実装（v0.5.0、#442、`features.dtls_engines`）：`dtls13`（既定。DTLS 1.3 と 1.2、X25519MLKEM768、状態を持たない cookie）か `webrtc`（webrtc-rs の `dtls` クレート、DTLS 1.2。v0.4 までの動き）。省略すると `dtls13`（`features.dtls_engine_default`）。表示は書いたときだけで、書いていないルールは既定に従う。tcp のルール・`sni`・`passthrough` には書けない（`tls_config`）。下の「DTLS の実装（`dtls_engine`）」 |
 
 ### 証明書のチェーンの順（v0.4.24）
@@ -270,7 +270,7 @@ v0.5.0 から、udp の DTLS の終端は既定で [dtls13](https://github.com/m
 - **ハンドシェイクの大きさと往復**：X25519MLKEM768 の鍵の共有はクライアントが約 1.2 KB（1216 バイト）、rproxy の ServerHello が 1120 バイトで、ClientHello は 1 つのデータグラムに収まらず断片になることがある。cookie はいつも求めるので、DTLS 1.3 でも HelloRetryRequest の往復が毎回 1 つ入る（DTLS 1.2 の HelloVerifyRequest と同じ数）。大きな UDP や IP の断片を落とす経路・ファイアウォールでは、X25519MLKEM768 を出すクライアントのハンドシェイクが通らないことがある（そのクライアントで古典的な鍵交換にすれば通る）
 - **クライアント証明書の CA の名前**：`client_auth` のあるルールは CertificateRequest に `ca_file` のルートの subject を入れる（`tcp` の TLS と同じ。`webrtc` は空）。クライアントが送る証明書を選ぶ手がかりになる。`ca_file` の CA が多いと CertificateRequest が大きくなる
 - **OpenSSL のクライアント（4.1 の `s_client -dtls1_3` など）で知られていること**：(1) 相手が `record_size_limit` を送らない DTLS 1.3 で 16 KiB ちょうどのレコードを OpenSSL が断る（openssl/openssl#34268、修正の PR は 2026-12 時点で未マージ）。rproxy は上のとおりそのときの上限を 16 KiB − 1 にしているので、転送先からの 16 KiB ちょうどのデータグラムは捨てる（`stats.dropped`）。(2) HelloRetryRequest の後の ServerHello のデータグラムが失われ、同じ flight の後ろが先に届くと、サーバが ACK の後に NewSessionTicket を送らない限り OpenSSL 4.1.1 のクライアントはハンドシェイクを終えない（openssl/openssl#34329）。dtls13 は既定で空の NewSessionTicket（有効期間 0、再開には使えない）を送り、rproxy はそのままにしているので通る（クライアントにはチケットが届くが、セッションの再開はしない）
-- 転送先への DTLS（`upstream.tls`）は今までどおり webrtc-rs の `dtls`（DTLS 1.2。dtls13 にはまだクライアントがない）
+- 転送先への DTLS（`upstream.tls`）は既定で今までどおり webrtc-rs の `dtls`（DTLS 1.2）。v0.5.2 から `upstream.dtls_engine: dtls13` で dtls13 のクライアントにできる（下の「転送先への DTLS の実装」）
 
 ```json
 "client_auth": {"mode": "optional_no_verify", "ca_file": "/etc/rproxy/clients-root.pem"}
@@ -283,6 +283,31 @@ v0.5.0 から、udp の DTLS の終端は既定で [dtls13](https://github.com/m
   - **クライアントが送ってきた `X-Client-Verify`・`X-Forwarded-Client-Cert` は、どのルールでも（`client_auth` のない平文・HTTPS のルール、HTTP/1.1・HTTP/2・HTTP/3、Upgrade、`forward_auth`・`mirror` を含む）、ミドルウェアより前に必ず消す**（Envoy の SANITIZE と同じ。同じ HTTPRoute を mTLS の 443 と平文の 80 に付けても、80 から偽れない）。`mirror` の写しの `X-Forwarded-For`・`X-Real-IP`・`X-Forwarded-*` も、転送先へのリクエストと同じものにする。
   - L4 の終端：`conn.open` のログに `client_cn`・`client_verify`。`source_ip: proxy_v2` なら、PROXY v2 の SSL の TLV の `verify` が 0（確かめた、または証明書なし）か 1（確かめられなかった証明書）。確かめられなかった証明書の CN は TLV（`SSL_CN`）に入れない。
 - **安全上の注意**：このモードは認証にならない。誰でも（証明書なし・偽の証明書で）接続できるので、許すかどうかは転送先が `X-Client-Verify`（または PROXY v2 の `verify`）を見て決めなければならない。転送先へは rproxy を通る経路だけにする（直接つながると、転送先はヘッダが rproxy のものか分からない）。Gateway API も試験や一時的な移行のためのものとしている。認証に使うなら `required`、使えるなら確かめる `optional`。
+
+### 転送先への DTLS の実装（`upstream.dtls_engine`、v0.5.2）
+
+udp の `terminate` で `upstream.tls: true`（転送先へ DTLS で再暗号化する）のとき、rproxy が DTLS のクライアントになる実装を `tls.upstream.dtls_engine` で選べる（v0.5.2、`features.dtls_upstream_engines`）。省略すると今までどおり `webrtc`（webrtc-rs の `dtls`、DTLS 1.2。`features.dtls_upstream_engine_default`）で、今のルールの動きは変わらない。`dtls13` と書くと [dtls13](https://github.com/max3584/dtls13) のクライアントで、DTLS 1.3 と 1.2 を両方出す（転送先が 1.3 を話せば 1.3、1.2 だけなら 1.2）。表示は書いたときだけ。終端の実装（`tls.dtls_engine`）とは別の項目で、どう組み合わせてもよい。tcp のルール・`tls.routes[].upstream`・`upstream.tls` のないルールには書けない（`tls_config`）。稼働中の `PATCH` で替えられ、新しいセッションから効く。v0.5.1 以前の版はこの項目を知らないので、戻す前に外す。
+
+```yaml
+tls:
+  mode: terminate
+  certificates: [{cert_file: /etc/rproxy/media.pem, key_file: /etc/rproxy/media.key}]
+  upstream:
+    tls: true
+    dtls_engine: dtls13          # 省略は webrtc
+    server_name: media-back.internal
+    ca_file: /etc/rproxy/back-ca.pem
+```
+
+`dtls13` のとき：
+
+- **確かめ方**：項目は `webrtc` と同じ。`server_name`（既定は転送先のホスト。DNS 名なら SNI にも送り、IP アドレスなら証明書の IP アドレスの名前と比べる）を `ca_file`（既定は Mozilla のルート）で、TCP の再暗号化と同じ検証（rustls）で確かめる。`insecure_skip_verify` はチェーン・名前・期限を確かめないが、転送先がその証明書の鍵を持つこと（署名）は確かめる
+- **クライアント証明書**：`cert_file`・`key_file`（・`chain_file`）を、転送先が求めたときに出す。鍵は終端と同じく PKCS#8 の ECDSA P-256・P-384・Ed25519（RSA は `tls_config`）。転送先の証明書の鍵も同じ種類だけ
+- **鍵交換**：`key_exchange`（省略は `global.tls_client.key_exchange`）に従う。`post_quantum` は X25519MLKEM768 を先に出し、X25519 の鍵も一緒に送る（ML-KEM のない転送先も往復が増えない）。`classic` は X25519・P-256・P-384 だけ。X25519MLKEM768 の鍵を持つ ClientHello は約 1.4 KB で、2 つのデータグラムに分かれる（ハンドシェイクの MTU は 1200 バイト）。ClientHello を 1 つのデータグラムでしか受けない転送先（OpenSSL の `DTLSv1_listen`、`s_server -listen` など）・大きな UDP を落とす経路には `classic` を使う。`webrtc` には `key_exchange` は効かない
+- **時間**：ハンドシェイクは 10 秒まで（`webrtc` と同じ）。その間もクライアントの側は動き、ルールの停止・引き継ぎではすぐ close_notify で終える。その後は `udp_idle_secs`。転送先が閉じたら（close_notify・失敗）セッションを終える
+- **大きさ**：クライアントのデータグラムは 1 つのレコードで転送先へ送る（ハンドシェイクの MTU では切らない）。1 つのデータグラムで送れるのは、転送先が `record_size_limit` を送ればその値まで、送らなければ DTLS 1.3 で 16 KiB − 1（16,383 バイト）、DTLS 1.2 で 16 KiB（16,384 バイト）まで。超えたデータグラムはそのデータグラムだけ捨てて数え（`stats.dropped`、`debug` の `udp.send_error`）、セッションは続く。UDP の `source_ip: proxy_v2` は `upstream.tls` と組み合わせられない（`unsupported`）ので、PROXY のヘッダの分で減ることはない。ハンドシェイクの間もその後も、転送先からは 1 つのデータグラムを 64 KiB まで読む（`webrtc` は 8 KiB まで）
+- **ソケット**：セッションごとに 1 つ（`webrtc` と同じ。`source_ip: transparent` も同じ）
+- **ログ**：`conn.open` に `upstream_dtls_engine`（`webrtc` / `dtls13`、平文の転送先なら空）・`upstream_dtls_version`（`1.3` / `1.2`）・`upstream_dtls_group`（`dtls13` の鍵交換。`X25519MLKEM768` など、`webrtc` は空）。終端の側の `dtls_engine`・`dtls_version`・`dtls_group` とは別（v0.5.2 から、どちらの終端の実装の `conn.open` にも出る）
 
 ### UDP のサーバ名での振り分け（`tls.mode: sni`、v0.3.8）
 

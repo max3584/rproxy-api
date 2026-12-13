@@ -32,6 +32,7 @@ use crate::net::udpsock::{Batch, Listener, Local, Meta, RecvBuf, BATCH};
 
 /// DTLS termination with dtls13 (`tls.dtls_engine: dtls13`, #442).
 mod dtls13;
+mod dtls13_upstream;
 
 const SESSION_QUEUE: usize = 1024;
 /// The bytes of datagrams one session's queue is sized for (#354): a datagram waits only
@@ -1429,10 +1430,12 @@ fn reply(upstream: &UdpSocket, listener: &Listener, client: SocketAddr, local: O
 	})
 }
 
-/// The backend side of a DTLS session: plain UDP, or DTLS again.
+/// The backend side of a DTLS session: plain UDP, or DTLS again (`tls.upstream.tls`) with the
+/// webrtc engine or dtls13 (`tls.upstream.dtls_engine`, v0.5.2).
 enum Upstream {
 	Plain(Arc<UdpSocket>),
 	Dtls(Box<DTLSConn>),
+	Dtls13(Box<dtls13_upstream::Backend>),
 }
 
 impl Upstream {
@@ -1440,6 +1443,7 @@ impl Upstream {
 		match self {
 			Upstream::Plain(s) => s.send(data).await.map(|_| ()).map_err(|e| e.to_string()),
 			Upstream::Dtls(c) => c.write(data, None).await.map(|_| ()).map_err(|e| e.to_string()),
+			Upstream::Dtls13(c) => c.send(data).await,
 		}
 	}
 
@@ -1448,6 +1452,36 @@ impl Upstream {
 		match self {
 			Upstream::Plain(s) => s.recv(buf).await.map_err(|e| (e.to_string(), (e.kind() == std::io::ErrorKind::ConnectionRefused).then_some(e))),
 			Upstream::Dtls(c) => c.read(buf, None).await.map_err(|e| (e.to_string(), None)),
+			Upstream::Dtls13(c) => c.recv(buf).await.map_err(|e| (e, None)),
+		}
+	}
+
+	/// DTLS towards the backend: a backend that closed (or failed) fails every read from then on.
+	fn is_dtls(&self) -> bool {
+		!matches!(self, Upstream::Plain(_))
+	}
+
+	/// For `conn.open`: the DTLS implementation towards the backend, the version and the key
+	/// exchange group (empty when plain, and the group with webrtc).
+	fn dtls_fields(&self) -> (&'static str, &'static str, &'static str) {
+		match self {
+			Upstream::Plain(_) => ("", "", ""),
+			Upstream::Dtls(_) => ("webrtc", "1.2", ""),
+			Upstream::Dtls13(c) => {
+				let n = c.negotiated();
+				("dtls13", n.version, n.group)
+			}
+		}
+	}
+
+	/// close_notify towards a DTLS backend.
+	async fn close(&self) {
+		match self {
+			Upstream::Plain(_) => {}
+			Upstream::Dtls(c) => {
+				let _ = c.close().await;
+			}
+			Upstream::Dtls13(c) => c.close(),
 		}
 	}
 }
@@ -1529,8 +1563,10 @@ async fn dtls_session(peer: Peer, from_client: mpsc::Receiver<Vec<u8>>, shard: &
 	};
 
 	rt.stats.opened();
+	let (upstream_dtls_engine, upstream_dtls_version, upstream_dtls_group) = upstream.dtls_fields();
 	info!(event = "conn.open", rule = %rt.key, listen = %listen, client = %client, target = %addr, dtls = true,
-		client_cn = client_cn.as_deref().unwrap_or(""), client_verify, upstream_dtls = tls.spec.upstream.tls, proxy_peer = peer_field());
+		client_cn = client_cn.as_deref().unwrap_or(""), client_verify, upstream_dtls = tls.spec.upstream.tls, proxy_peer = peer_field(),
+		upstream_dtls_engine, upstream_dtls_version, upstream_dtls_group);
 
 	let mut idle_rx = rt.udp_idle.clone();
 	let mut idle = *idle_rx.borrow_and_update();
@@ -1577,7 +1613,7 @@ async fn dtls_session(peer: Peer, from_client: mpsc::Receiver<Vec<u8>>, shard: &
 				// (or failed) fails every read from now on: the session ends (#354)
 				Err((e, refused)) => {
 					debug!(event = "udp.recv_error", rule = %rt.key, client = %client, error = %e);
-					if matches!(upstream, Upstream::Dtls(_)) {
+					if upstream.is_dtls() {
 						break "backend closed";
 					}
 					if let Some(refused) = refused {
@@ -1595,9 +1631,7 @@ async fn dtls_session(peer: Peer, from_client: mpsc::Receiver<Vec<u8>>, shard: &
 		}
 	};
 	let _ = dtls.close().await;
-	if let Upstream::Dtls(up) = &upstream {
-		let _ = up.close().await;
-	}
+	upstream.close().await;
 	rt.stats.closed();
 	info!(event = "conn.close", rule = %rt.key, client = %client, target = %addr, dtls = true,
 		rx_bytes, tx_bytes, duration_ms = started.elapsed().as_millis() as u64, reason, proxy_peer = peer_field());
@@ -1605,7 +1639,8 @@ async fn dtls_session(peer: Peer, from_client: mpsc::Receiver<Vec<u8>>, shard: &
 
 /// The backend of a terminated DTLS session (either engine), once the handshake is through:
 /// the first target with addresses and room (`max_connections`, #341), plain or DTLS again
-/// (`tls.upstream.tls`). None: refused or failed, counted and logged.
+/// (`tls.upstream.tls`, with the engine of `tls.upstream.dtls_engine`; a UDP socket of its own
+/// per session either way). None: refused or failed, counted and logged.
 async fn dtls_backend(rt: &Arc<Runtime>, tls: &TlsRuntime, client: SocketAddr, offset: u16) -> Option<(SocketAddr, Upstream, Option<Lease>)> {
 	let target = rt.select(None, offset)?;
 	let mut full = false;
@@ -1630,6 +1665,13 @@ async fn dtls_backend(rt: &Arc<Runtime>, tls: &TlsRuntime, client: SocketAddr, o
 		let socket = Arc::new(source::udp_upstream(addr, rt.bind_as(client)).await.map_err(|e| e.to_string())?);
 		if !tls.spec.upstream.tls {
 			return Ok::<_, String>((addr, Upstream::Plain(socket)));
+		}
+		if let Some(config) = tls.dtls13_upstream_config() {
+			let name = tls.upstream_dtls_name(&chosen.host);
+			let up = tokio::time::timeout(HANDSHAKE_TIMEOUT, dtls13_upstream::Backend::connect(socket, config.clone(), &name))
+				.await
+				.map_err(|_| "backend DTLS handshake timed out".to_string())??;
+			return Ok((addr, Upstream::Dtls13(Box::new(up))));
 		}
 		let conn: Arc<dyn Conn + Send + Sync> = socket;
 		let up = tokio::time::timeout(HANDSHAKE_TIMEOUT, DTLSConn::new(conn, tls.dtls_client_config(&chosen.host), true, None))

@@ -79,7 +79,8 @@ jobs:
   dtls:
     # DTLS termination against OpenSSL's s_client, both engines (tls.dtls_engine, #442): dtls13 with DTLS 1.3
     # (OpenSSL 4.1 is the first with it; no distribution ships it yet, so it is built from the release tarball and
-    # cached) and 1.2, X25519MLKEM768, the cookie exchange, client certificates; webrtc with DTLS 1.2
+    # cached) and 1.2, X25519MLKEM768, the cookie exchange, client certificates; webrtc with DTLS 1.2. And DTLS
+    # towards the backend with dtls13 (tls.upstream.dtls_engine, v0.5.2) against OpenSSL's s_server, 1.3 and 1.2
     name: dtls (OpenSSL 4.1 s_client, DTLS 1.3 and 1.2)
     needs: build
     runs-on: ubuntu-latest

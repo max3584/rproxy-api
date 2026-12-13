@@ -36,3 +36,9 @@ v0.5.0 の後も v0.4.0 の後と同じ決まり（docs/RELEASING.md）：形を
 - 転送先につながるまでのクライアントのデータに上限（`SESSION_QUEUE_BYTES`、#455）。
 - 引き継ぎ（同じマイナーの handoff）で、古いプロセスが終端している DTLS のセッション（両方の実装）は close_notify を送ってすぐ終える。クライアントはすぐに新しいプロセスにつなぎ直す（v0.5.0 までは `udp_idle` まで止まったセッションに見えた。docs/UPGRADE.md）。
 - 断片の ClientHello の記憶は、次の ClientHello を待たずに時間が過ぎたら返す（受信のループのタイマー）。
+
+## 6. v0.5.2
+
+形を足す（省略したときの動きは v0.5.1 と同じ）：
+
+- 転送先への DTLS（udp の `terminate` の `upstream.tls`）で dtls13 のクライアント（DTLS 1.3 と 1.2、X25519MLKEM768）を選べる `tls.upstream.dtls_engine`（`webrtc` / `dtls13`、省略は `webrtc`）と、`GET /capabilities` の `features.dtls_upstream_engines`・`features.dtls_upstream_engine_default`。オーナーの決定（2026-12-12）でオプトイン。既定を dtls13 にして webrtc を外すのは後のマイナー（v0.6.0）で、急がない。細かいことは DESIGN-v0.4.x.md の 28.2。

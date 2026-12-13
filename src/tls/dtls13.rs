@@ -5,20 +5,30 @@
 //!
 //! Only what rproxy decides is set here; the rest stays at dtls13's defaults (versions DTLS 1.3
 //! and 1.2, X25519MLKEM768 first, the suites, timers and limits).
+//!
+//! The DTLS client towards the backends (`tls.upstream.dtls_engine: dtls13`, v0.5.2) is set up
+//! here too (`client_config`): the backend's chain checked by the same rustls verifier as TCP
+//! re-encryption (`tls.upstream.ca_file`, else the Mozilla roots), or by none with
+//! `insecure_skip_verify` (the server's signature is still checked); the key exchange of
+//! `key_exchange` (as TLS, `tls::KX_GROUPS`); DTLS 1.3 and 1.2. Its sessions are driven in
+//! `l4::udp::dtls13_upstream`.
 
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime};
 
 use dtls13::cert::pki_types::{CertificateDer, UnixTime};
+use dtls13::cert::pki_types::ServerName;
 use dtls13::cert::{CertError, CertifiedKey, ClientCertVerified, ClientHelloInfo, DistinguishedNameBuf, OtherError, ResolvesServerCert};
-use dtls13::codec::{DtlsVersion, SignatureScheme};
+use dtls13::client::{ClientConfig, ServerCertVerified, ServerCertVerifier};
+use dtls13::codec::{DtlsVersion, NamedGroup, SignatureScheme};
 use dtls13::cookie::{CookieConfig, CookieKeys, CookieSecret};
 use dtls13::crypto::{CryptoProvider, SUPPORTED_SCHEMES};
 use dtls13::server::{Acceptor, ChooseConfig, CookiePolicy, PoolConfig, ServerConfig, DEFAULT_POOL_BYTES};
 use rustls::pki_types::PrivateKeyDer;
 
 use crate::error::ApiError;
-use crate::tls::config::{name_matches, ClientAuth, ClientAuthMode, KeyedCert};
+use crate::tls::config::{name_matches, ClientAuth, ClientAuthMode, KeyedCert, Upstream};
+use crate::tls::KeyExchange;
 
 /// The handshake must be through within this (the webrtc engine's `HANDSHAKE_TIMEOUT` too).
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -110,6 +120,121 @@ pub fn server_config(
 		builder = builder.with_client_cert_verifier(Arc::new(ClientCerts { inner, mandatory, hints, provider }));
 	}
 	builder.build().map(Arc::new).map_err(|e| ApiError::tls_config(format!("DTLS (dtls13): {e}")))
+}
+
+/// The groups the DTLS client offers a backend (`tls.upstream.dtls_engine: dtls13`), as rproxy's
+/// TLS client does (`tls::KX_GROUPS`): X25519MLKEM768 first, then X25519, P-256, P-384. The first
+/// ClientHello carries a share of X25519MLKEM768 and of X25519 (dtls13's rule for the first key
+/// shares), so a backend without the hybrid group needs no HelloRetryRequest.
+pub const CLIENT_GROUPS: &[NamedGroup] = &[NamedGroup::X25519_MLKEM768, NamedGroup::X25519, NamedGroup::SECP256R1, NamedGroup::SECP384R1];
+
+/// `key_exchange: classic` (`tls::CLASSIC_KX_GROUPS`): no X25519MLKEM768, a ClientHello of one
+/// datagram (for backends that take a ClientHello in one datagram only, OpenSSL's `DTLSv1_listen`).
+pub const CLASSIC_CLIENT_GROUPS: &[NamedGroup] = &[NamedGroup::X25519, NamedGroup::SECP256R1, NamedGroup::SECP384R1];
+
+/// The versions the DTLS client offers a backend: DTLS 1.3, and DTLS 1.2 for a backend that has
+/// only that (one ClientHello offers both; a backend that speaks 1.3 chooses it).
+pub const CLIENT_VERSIONS: &[DtlsVersion] = &[DtlsVersion::Dtls13, DtlsVersion::Dtls12];
+
+/// The dtls13 client settings towards the backends of a udp `terminate` rule with
+/// `tls.upstream.tls` and `dtls_engine: dtls13`: `roots` (`ca_file`, else the Mozilla roots)
+/// checked by rustls's verifier for the connection's name, or nothing with
+/// `insecure_skip_verify` (`danger::AcceptAnyServerCert`: the backend still proves it holds the
+/// key of the certificate it sends); `cert` presented when the backend asks for one; the key
+/// exchange of `up.key_exchange` (else `global.tls_client.key_exchange`); the handshake within
+/// `HANDSHAKE_TIMEOUT`. No idle timeout of its own: the session's `udp_idle` ends it.
+pub fn client_config(up: &Upstream, roots: rustls::RootCertStore, cert: Option<&KeyedCert>) -> Result<Arc<ClientConfig>, ApiError> {
+	let provider = provider();
+	let verifier: Arc<dyn ServerCertVerifier> = if up.insecure_skip_verify {
+		Arc::new(dtls13::client::danger::AcceptAnyServerCert::new(provider.clone()))
+	} else {
+		crate::tls::install_default_provider();
+		let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::new(crate::tls::crypto_provider()))
+			.build()
+			.map_err(|e| ApiError::tls_config(format!("upstream ca_file: {e}")))?;
+		Arc::new(ServerCerts { inner, provider: provider.clone() })
+	};
+	let groups = match crate::tls::client_key_exchange(up.key_exchange) {
+		KeyExchange::PostQuantum => CLIENT_GROUPS,
+		KeyExchange::Classic => CLASSIC_CLIENT_GROUPS,
+	};
+	let mut builder = ClientConfig::builder_with_provider(provider.clone())
+		.with_server_cert_verifier(verifier)
+		.with_versions(CLIENT_VERSIONS)
+		.with_groups(groups)
+		.with_handshake_timeout(HANDSHAKE_TIMEOUT)
+		.with_idle_timeout(None);
+	if let Some(c) = cert {
+		// `KeyedCert::dtls` has refused the keys DTLS cannot use (not PKCS#8, RSA) already
+		let PrivateKeyDer::Pkcs8(key) = &c.key else {
+			return Err(ApiError::tls_config("DTLS needs a PKCS#8 key"));
+		};
+		let key = CertifiedKey::from_der(c.chain.clone(), dtls13::crypto::PrivateKeyDer::Pkcs8(key.secret_pkcs8_der()), &*provider)
+			.map_err(|e| ApiError::tls_config(format!("upstream (dtls13): {e}")))?;
+		builder = builder.with_client_cert(Arc::new(key));
+	}
+	builder.build().map(Arc::new).map_err(|e| ApiError::tls_config(format!("upstream DTLS (dtls13): {e}")))
+}
+
+/// The name a backend's certificate is checked for (`tls.upstream.server_name`, else the target's
+/// host): a DNS name, also sent as server_name, or an IP address, matched against the
+/// certificate's IP address names.
+pub fn server_name(name: &str) -> Result<ServerName<'static>, String> {
+	ServerName::try_from(name.to_string()).map_err(|_| format!("invalid upstream server_name: {name}"))
+}
+
+/// The backend's chain checked by the rustls verifier of TCP re-encryption (the same roots, names
+/// and policies), its signature (CertificateVerify, DTLS 1.2's ServerKeyExchange) by dtls13.
+#[derive(Debug)]
+struct ServerCerts {
+	inner: Arc<rustls::client::WebPkiServerVerifier>,
+	provider: Arc<dyn CryptoProvider>,
+}
+
+impl ServerCertVerifier for ServerCerts {
+	fn verify_server_cert(
+		&self,
+		end_entity: &CertificateDer<'_>,
+		intermediates: &[CertificateDer<'_>],
+		server_name: &ServerName<'_>,
+		now: UnixTime,
+	) -> Result<ServerCertVerified, CertError> {
+		use rustls::client::danger::ServerCertVerifier as _;
+		use rustls::CertificateError as E;
+		match self.inner.verify_server_cert(end_entity, intermediates, server_name, &[], now) {
+			Ok(_) => Ok(ServerCertVerified::assertion()),
+			Err(rustls::Error::InvalidCertificate(E::UnknownIssuer)) => Err(CertError::UnknownIssuer),
+			Err(rustls::Error::InvalidCertificate(E::Expired | E::ExpiredContext { .. })) => Err(CertError::Expired),
+			Err(rustls::Error::InvalidCertificate(E::NotValidYet | E::NotValidYetContext { .. })) => Err(CertError::NotValidYet),
+			Err(rustls::Error::InvalidCertificate(E::Revoked)) => Err(CertError::Revoked),
+			Err(rustls::Error::InvalidCertificate(E::BadSignature)) => Err(CertError::BadChainSignature),
+			Err(rustls::Error::InvalidCertificate(E::NotValidForName | E::NotValidForNameContext { .. })) => Err(CertError::NotValidForName),
+			Err(e) => Err(CertError::Other(OtherError(Arc::new(e)))),
+		}
+	}
+
+	fn verify_signature(
+		&self,
+		version: DtlsVersion,
+		message: &[u8],
+		end_entity: &CertificateDer<'_>,
+		scheme: SignatureScheme,
+		signature: &[u8],
+	) -> Result<(), CertError> {
+		dtls13::cert::verify_signature(
+			self.provider.signature_verifier(),
+			version,
+			SUPPORTED_SCHEMES,
+			end_entity.as_ref(),
+			scheme,
+			message,
+			signature,
+		)
+	}
+
+	fn supported_schemes(&self) -> &[SignatureScheme] {
+		SUPPORTED_SCHEMES
+	}
 }
 
 /// The subject (DER) of a certificate.

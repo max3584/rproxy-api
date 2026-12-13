@@ -284,6 +284,11 @@ pub struct Features {
 	/// The `tls.dtls_engine` of a rule that leaves it out: `dtls13` (from v0.5.0; `webrtc`
 	/// only when written)
 	pub dtls_engine_default: &'static str,
+	/// Values of `tls.upstream.dtls_engine` (the DTLS implementation towards the backend of a
+	/// udp `terminate` rule with `upstream.tls`): `webrtc` and `dtls13` (v0.5.2)
+	pub dtls_upstream_engines: &'static [&'static str],
+	/// The `tls.upstream.dtls_engine` of a rule that leaves it out: `webrtc` (v0.5.2)
+	pub dtls_upstream_engine_default: &'static str,
 }
 
 /// Every name of `Features::dtls_engines`.
@@ -291,6 +296,9 @@ const DTLS_ENGINES: &[&str] = &["webrtc", "dtls13"];
 
 /// `Features::dtls_engine_default`: what a rule without `tls.dtls_engine` runs.
 const DTLS_ENGINE_DEFAULT: &str = crate::tls::config::DtlsEngine::DEFAULT.as_str();
+
+/// `Features::dtls_upstream_engine_default`: what `tls.upstream` without `dtls_engine` runs.
+const DTLS_UPSTREAM_ENGINE_DEFAULT: &str = crate::tls::config::DtlsEngine::UPSTREAM_DEFAULT.as_str();
 
 /// Every name of `Features::forward_auth`.
 const FORWARD_AUTH: &[&str] = &["service", "grpc", "client_request", "allow_status", "forward_body", "all_response_headers"];
@@ -374,6 +382,8 @@ impl Features {
 		tls_key_exchange: true,
 		dtls_engines: DTLS_ENGINES,
 		dtls_engine_default: DTLS_ENGINE_DEFAULT,
+		dtls_upstream_engines: DTLS_ENGINES,
+		dtls_upstream_engine_default: DTLS_UPSTREAM_ENGINE_DEFAULT,
 	};
 
 	/// Everything the settings can describe; for registering a startup rule
@@ -440,6 +450,8 @@ impl Features {
 		tls_key_exchange: true,
 		dtls_engines: DTLS_ENGINES,
 		dtls_engine_default: DTLS_ENGINE_DEFAULT,
+		dtls_upstream_engines: DTLS_ENGINES,
+		dtls_upstream_engine_default: DTLS_UPSTREAM_ENGINE_DEFAULT,
 	};
 
 	/// The first setting in `tls` / `http` that this build cannot run.
@@ -502,6 +514,9 @@ impl Features {
 		}
 		if let Some(engine) = tls.dtls_engine.map(|e| e.as_str()).filter(|e| !self.dtls_engines.contains(e)) {
 			return missing(&format!("tls.dtls_engine {engine}"));
+		}
+		if let Some(engine) = tls.upstream.dtls_engine.map(|e| e.as_str()).filter(|e| !self.dtls_upstream_engines.contains(e)) {
+			return missing(&format!("tls.upstream.dtls_engine {engine}"));
 		}
 		let mode = serde_json::to_value(tls.client_auth.mode).ok();
 		if let Some(m) = mode.as_ref().and_then(|v| v.as_str()).filter(|m| !self.client_auth_modes.contains(m)) {
