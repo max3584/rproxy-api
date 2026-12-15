@@ -63,3 +63,156 @@ No change of shape. dtls13 moves from a pinned git revision (32abec7) to 0.1.0 f
 - On dtls13's side: the library crates became one crate (`dtls13`; the public paths are the same). The public API was trimmed (dtls13 #32) and the internals are behind the `unstable-internals` feature. rproxy builds on the public API alone and does not turn on `unstable-internals` (outside semver).
 - Fixed (fixes in dtls13): in the DTLS 1.2 handshake towards the backend, forged handshake messages could crowd out the real server's flight 4 and fail the handshake (dtls13 #29). In DTLS 1.3 a handshake message out of order is refused with unexpected_message before its body is parsed (found by state-machine learning).
 - Within the same minor, so the upgrade is a live handover.
+
+## 9. Token groups, `updated_by`, `If-Match` on rules, passthrough overlays on http rules (planned for v0.5.5)
+
+> **Design (not implemented)** (2026-12-15, the owner's request). All four only add shape and ship as a v0.5.x patch with no default change (a token without `group`, a client that sends no `If-Match` and an overlay without passthrough routes on an http rule behave exactly as in v0.5.4). Implementation waits for the owner's answers to 9.8, "Questions for the owner".
+
+| Item | Shape | `features` | Default |
+|---|---|---|---|
+| Token groups (9.2) | `group` (one) on each token of the token file | `token_groups` | none (the creating token alone owns, as today) |
+| The token that actually changed (9.3) | `updated_by` and `updated_at` in the rule view (rule sets, overlays and the `rproxy_*` tables have them already) | `rule_etag` | — |
+| Rule `ETag` (9.4) | `ETag` on `GET /rules/{key}` and `etag` in the view; optional `If-Match` on `PATCH` / `DELETE /rules/{key}`; `412 precondition_failed` on a mismatch | `rule_etag` | no `If-Match`: as today |
+| Passthrough overlays on http rules (9.5) | `tls.routes`, all `passthrough: true`, in the overlay of a static `http` rule with `terminate` | `overlay_http_passthrough` | refused today (`tls.routes cannot be added to an http rule`) |
+
+### 9.1 The use case (CloudServer)
+
+- CloudServer has one token per environment (`dev`, `prod`). It has one global IP, so both environments add routes to the same gate rules:
+  - custom domains of its users, in the overlay of the static (settings file) `http` rule on 443 (9.5);
+  - each environment's domains, as `tls.routes` (`PATCH`) of a TLS (`sni`) rule opened through the API.
+- Today the owner of an overlay, a rule or a rule set is the single token that created it (`created_by`, #401); any other token gets `403 not_owner`. `prod` cannot change what `dev` created.
+- With this design: `dev` and `prod` join the same group (say `gate`) and both change the same overlay and rules (9.2). When they change at the same time, `If-Match` gives the later one a `412` and it reads again (overlays today, rules with 9.4). Who changed what stays in `updated_by` and the audit log (9.3).
+
+### 9.2 Groups (`group`)
+
+```yaml
+tokens:
+  - name: cloudserver-dev
+    sha256: 2c26b46b...
+    scopes: [rules:read, rules:write]
+    allow_listen_ports: "443"
+    group: gate                  # v0.5.5: may also change what tokens of the same group created
+  - name: cloudserver-prod
+    sha256: fcde2b2e...
+    scopes: [rules:read, rules:write]
+    allow_listen_ports: "443"
+    group: gate
+```
+
+| Item | Shape | Default |
+|---|---|---|
+| `group` of a token | one group name (`[A-Za-z0-9._-]{1,64}`) | none (in no group) |
+
+- **The owner stays the creating token** (`created_by` for rules and `rproxy_rules`, `owner` for rule sets, `created_by` for overlays). No column stores a group. Whether a token may change something is decided with the token file the request was authenticated with:
+
+  `Principal::may_change(owner)` = `admin` / the owner is this token / **the owning token has the same `group` as this token** (both have one) / `Owner::Restored` with `allow_restored` (as today).
+
+  `Principal` carries its `group` and that version's table "token name → group" (an `Arc`). The check again under the rules lock (#401's `OwnerCheck`: `take_as`, `update_as`, `put_overlay`, a set's `check_owner`) uses the same table, so a reload in the middle cannot change the answer within one request.
+- One group per token (the shape the owner wrote). Several groups would need a way to choose a group when creating, a column to store it and a way to move things. No strong reason for them turned up (someone who works on two environments' sets can have two tokens).
+- A group changes only **whose things a token may change**. What it may do is still decided by the limits of **the token that makes the change**: `scopes`, `allow_listen_ports` (also the current range of a rule changed, M2), `allow_rulesets`, `allow_certs`, `allow_freebind`, `acme:write`. `max_rules` and `max_rulesets` are still counted per creating token (changing another member's rule moves no count). No group-wide limit (question 4 of 9.8).
+- Rule sets and overlays are decided the same way. A set's `allow_rulesets` is checked against the changing token's name prefixes. When a rule has no overlay, any token with `rules:write` and the port may create one, as today (it becomes that token's).
+- **Membership comes only from the token file.** It is read again like the tokens (SIGHUP, `RPROXY_TOKENS_CHECK_SECS`; a version with mistakes is not taken). No API or database changes it. Only whoever can write the token file (root, operations) changes membership; an `admin` token cannot either (it may change everything anyway).
+- Joining, leaving and removing (nothing about ownership is stored, so it always follows the current token file):
+  - When a token joins a group later, what it created before becomes changeable by the group at once (the owner's "created by any token of that group"; question 1 of 9.8).
+  - When it leaves, its things are its own (and `admin`'s) again.
+  - When a token is removed from the file, its things are `admin`'s only even if its group remains (as today: the group of a removed token is not known; question 2 of 9.8). Rotation keeps the name and replaces `sha256`, as today.
+- Secret files (#323, `409 file_in_use`): things of tokens of the same group compare as **one owner** (the same table goes to `protected::Owner::is`). Within a group keys and secrets may be shared; things of other groups and of tokens without a group are refused as today (9.7).
+- Errors: `403 not_owner` as before. The message says "another token's (outside this token's group)" and names neither the other token nor its group.
+- No new endpoint such as `GET /groups` (a group is one field of the token file; nothing needs a list of members through the API).
+- `rproxy-api --check` (`control::auth::check_file`, `entry_problems`): a malformed `group` is an error; `group` on an `admin` token is a note (no effect); a group with a single member is a note. `--check-config` reads only the settings file and does not change.
+- Persistence and handover: nothing added (the group lives in the token file only). No database migration.
+- Going back: v0.5.4 and earlier refuse a whole token file with a field they do not know (`deny_unknown_fields`, as with `allow_restored`), so take `group` out first.
+- Audit (`event: "audit"`): `group` when the changing token has one, and `created_by` (the owner) when the owner is not the changing token.
+
+### 9.3 `updated_by` (the token that actually changed)
+
+`created_by` stays the creating token; `updated_by` is the last token that changed it.
+
+| Where | Today | v0.5.5 |
+|---|---|---|
+| The rule view (`GET /rules`, `GET /rules/{key}`, answers of changes) | `created_by` and `created_at` on `api` rules only | `created_by`, `created_at`, `updated_by`, `updated_at` on `api` rules and on `dynamic` rules made through the API. Not on rules restored from `forward_rules` (creator unknown), static rules or rules of sets (the set has its `updated_by`) |
+| `rproxy_rules` | has `updated_by` and `updated_at` and writes the changing token | unchanged (the view reads them) |
+| Rule sets (view, `rproxy_rule_sets`) | `updated_by`, `updated_at`; the owner is `owner` | unchanged |
+| Overlays (view, `rproxy_rule_overlays`) | `created_by`, `created_at`, `updated_by`, `updated_at` | unchanged |
+| Audit log | `token` (the token that actually changed) | `token` stays (it is the `updated_by`; renaming it would break log readers, and a second field with the same value is not added). Plus `created_by` and `group` of 9.2 |
+| `db/` of the UI repository | — | **no migration** (all three tables have `updated_by` already) |
+
+- The creating and changing tokens and times of `dynamic` rules live in memory (`Registry.owners` widened to key → `{created_by, created_at, updated_by, updated_at}`). `RuleOwner` of the handover state's `owners` gains `created_at`, `updated_by`, `updated_at` (`#[serde(default)]`, additions only; empty and not shown when from an older process). For `api` rules, `persist::Meta` gains `updated_by` and `updated_at` (read from the row), and they reach the handover state in the view's shape.
+- The fields added to the view (`updated_by`, `updated_at`, `etag`) join the list `config::plan::shape` strips (view-only fields of `rule::RuleView`), so the body shape, diffs and rule-set etags do not change.
+- UI: `updated_by?`, `updated_at?` and `etag?` on `RproxyRule` in `components/rproxy.ts`. The "API rules" screen may show them (later).
+
+### 9.4 `ETag` and `If-Match` on rules
+
+- `etag`: `r-` and the first 16 hex digits of the SHA-256 of the canonical JSON of the rule's body shape (`config::plan::shape`, the shape of `POST /rules` = `rproxy_rules.spec`), e.g. `"r-3f2a…"`. State, statistics, owner and times are not in it (the same settings give the same value). Neither stored nor handed over (always made from the body). A restored rule that did not validate (#327) takes it from its stored body.
+- The `ETag` header of `GET /rules/{key}`, `etag` in the view (the list too), and `ETag` on the answers of `POST` and `PATCH`.
+- `If-Match` on `PATCH` / `DELETE /rules/{key}` (dry runs too): **optional**. When given, it is compared with the current `etag` under the rules lock (`update_as`, `take_as`, where the owner is checked), and a mismatch is `412 precondition_failed` (the `code` of rule sets and overlays). `*` means "if the rule exists"; no rule gives `412`. Values are taken quoted or as the view's `etag`, with `W/` and comma lists (read as for rule sets). `If-None-Match` on `PATCH` / `DELETE` is `400` (as for overlays; it means nothing there).
+- Order: `404`, `409 static` / `409 owned` → owner (`403 not_owner`) → `412` → ports, files, limits. A token that is not an owner does not learn whether an `etag` matches.
+- ABA (A → B → A) passes (the body is the same, so the change applies to what was read).
+- Not required of group members (stays optional; question 5 of 9.8). Older clients, the UI and rproxy-gateway send none and behave as today.
+- Static rules get an `ETag` too (`PATCH` stays `409 static`; overlays have their own `ETag`).
+
+### 9.5 Passthrough `tls.routes` in overlays of http rules
+
+- Today: `merge` in `core/overlay.rs` refuses `tls.routes` overlaid on a static `terminate` rule with `http`: `tls.routes cannot be added to an http rule (they would skip its routes)`. A settings file may write `passthrough: true` `tls.routes` on an `http` rule (`rule::check_http_tls` refuses only non-passthrough ones).
+- Wanted: allow an overlay's `tls.routes` when **all** of them are `passthrough: true`. One non-passthrough route keeps the refusal. Rules with `tls.client_auth` stay refused (passthrough skips the client certificate check too).
+
+#### 9.5.1 Checking the claim (what the code does)
+
+- **SNI routing comes before http**: `handle` in `l4/tcp.rs`, for `terminate` with `rt.has_passthrough()`, reads the ClientHello first with `sni::read_client_hello`; when `Runtime::select` returns a passthrough target the connection is relayed at L4 (`relay_hello`). Otherwise the bytes read go through `Prefixed` to `handle_http` → `accept_tls` → `http::serve`. A connection for a passthrough name passes none of the http routes and middlewares (authentication, `ip_allow`, `rate_limit`, the `crowdsec` middleware, the `http.access` log). The rule's `allow_from`, `geoip`, `limits`, `bandwidth` and `proxy_protocol` come earlier in `handle` and still apply.
+- **The overlay's names are matched second**: `Runtime::select` runs `best_match` over the file's routes first (`RouteTarget.overlay` false, at the front) and only then over the overlay's. `merge` drops overlay names the file's `tls.routes` cover (`covers`, `shadowed`).
+- **But "only names the file does not have" holds only for the file's `tls.routes`.** On an `http` rule the file's names are mostly in the `match` of `http.routes` (`Host(...)`) and in its certificates; its `tls.routes` are often empty (and `http.default` answers every other name). `covers` looks at none of those, so allowing passthrough as the code stands would let an overlay's `admin.example`, `**.example` or `*` take TLS connections away before http, even where the file puts authentication middlewares on `Host(admin.example)` (skipping authentication, taking names). **Allowing it as is would not be safe.**
+- The fix (design): only when the overlay has passthrough routes, the file's names are put at the front of `routes` (the file's side) as "the file's terminating routes", whose target is http (`Target.passthrough` false; `tcp.rs` goes down today's http path). `select` looks at the file's side first, so even an overlapping overlay wildcard leaves the file's names to the file (`**.example` overlaid, `admin.example` still goes to http). The file's names are:
+  1. the file's `tls.routes` (as today);
+  2. the names of `Host(...)` in the `match` of each route of `http.routes` (anywhere in the expression, inside `!` too; a route without `Host` has no names);
+  3. the names of the rule's certificates (DNS SANs of `tls.certificates` files, stored certificates and ACME; rebuilt when certificates change on reload or renewal). A name rproxy holds a certificate for counts as a name the file means to terminate.
+  - `HostRegexp` cannot become a list of names, so when the file has a `HostRegexp`, the overlay's passthrough wildcards (`*.`, `**.`) are dropped (`shadowed`, reason `the settings file matches hosts by regexp`); exact names are dropped when the regexp matches them.
+  - `*` (any name) in an overlay is a shape error (`400 invalid`).
+  - Within one overlay, a name both in its own `http.routes` `Host` and in a passthrough route would never reach http (passthrough comes first): a shape error (`409 overlay_conflict`).
+  - Names fully covered by the file's names are dropped as `shadowed`, as today. A wildcard that overlaps some file names is kept, and the view's `shadowed` says those names stay the file's (`reason: the settings file serves some such names`).
+  - When a reload adds names to the file, the file's terminating routes are rebuilt, so the file wins (today's overlay rule "the file first").
+- **Names that are not the file's**: routes without `Host` (paths only) and `http.default` answer any name but name none. A passthrough overlay may take such names (new custom domains). That is the CloudServer use (adding users' domains the file does not know), and the names taken were never named by the file (question 6 of 9.8).
+- **HTTP/3**: after the QUIC handshake, `l7/h3.rs` closes connections whose name `select` sends to a passthrough route (`0x0100`, `passthrough name`). Passthrough is TCP only. The same holds for overlay names (the file's names are the file's terminating routes and are answered over h3). Hence:
+  - Clients that try QUIC for such a name (an HTTPS DNS record with `alpn=h3`, or `Alt-Svc: h3=":443"` sent by the backend behind passthrough in its own responses) are closed and fall back to TCP (a delay; browsers remember that Alt-Svc as broken). rproxy's own `Alt-Svc` goes only on http answers rproxy gives, so never on passthrough names.
+  - The QUIC handshake runs with rproxy's certificate before the close (without a certificate for that name the handshake fails; closed either way).
+  - The behaviour does not change; API.md will say: on an `http3` rule, backends of passthrough names must not advertise h3 on the same port, and HTTPS records of those names must not list h3.
+- **Effect on connections for the file's names**: with passthrough in the overlay, every TCP connection of the rule reads the ClientHello first (`has_passthrough`). The file's names are terminated by rustls from the bytes read (the same path as passthrough routes written in a settings file, which has tests). A broken ClientHello closes with `conn.error` before rustls.
+
+#### 9.5.2 Shape and persistence
+
+- The overlay's shape (`OverlaySpec`) does not change (`tls.routes` exists). Neither does the database (`rproxy_rule_overlays`) nor the handover state.
+- `targets`, `balance` and `source_ip` (#297) of passthrough routes are as in a settings file. A route's `upstream` is not allowed on passthrough (today's validation).
+- No ports are added (the static rule's port). No secret files.
+- Errors: a non-passthrough route → `400 tls_config` (`only passthrough tls.routes can be added to an http rule`); a rule with `client_auth` → today's message; `*` → `400 invalid`; a name also in the overlay's own http → `409 overlay_conflict`.
+- Going back: v0.5.4 and earlier restore such a stored overlay with a shape refusal (`not_applied`, `shape`) and run the file's part only (the overlay is kept: today's rule "if it does not apply, run the file's part").
+
+### 9.6 Compatibility and release
+
+- v0.5.5 (a patch that only adds shape). Three `features`: `token_groups`, `rule_etag`, `overlay_http_passthrough`. No default changes.
+- Tokens without `group` are decided as before. Changes without `If-Match` work as before. Overlays without passthrough are as before.
+- Fields added to the view (`etag`, `updated_by`, `updated_at`; `created_by` and `created_at` on `dynamic` rules) are additions; the UI and rproxy-gateway skip fields they do not know.
+- No database migration. The handover state only gains fields of `RuleOwner` (live upgrades work both ways within the minor).
+- Going back: take `group` out of the token file first. A stored passthrough overlay does not apply on an older version (and is not removed).
+- rproxy-gateway: unaffected (one token, rule sets only, and it already uses `If-Match` on sets).
+- Tests: more in `tests/rule_owners.rs` (change and delete within a group, `not_owner` outside, joining and leaving on a token file reload, removed tokens, secret files within and across groups, rule sets, overlays), `tests/rule_etag.rs` (`ETag`, `412`, `*`, the check under the rules lock, `400` for `If-None-Match`, `updated_by`, handover), `tests/static_overlay.rs` (passthrough on http rules; the file's `Host`, certificate names and `HostRegexp` win; wildcards; HTTP/3 closes; reloads), `tests/check_all.rs` (`--check`).
+
+### 9.7 Security review
+
+- **Membership comes from the token file only**: no token can put itself in a group; only those who can write the token file change membership. A group holds no secret; revocation, rotation, expiry and `client_cert` stay per token. Removing the one stolen token leaves the other members and the group's things (what that token created becomes `admin`'s only).
+- **What a stolen member token can do**: change and delete the rules, rule sets and overlays created by tokens of its group, within its own scopes, ports and file limits (point targets at itself, delete). Name the group's secret files in its own rules (no API reads their contents). It cannot touch other groups' things or things of tokens without a group, change membership, or go past its own ports and limits. The audit's `token` shows what it did.
+- **Secret files of other groups (#323)**: the owner comparison only widens from "the same token" to "the same token or the same group". Keys and secrets named by rules of tokens of another group stay `409 file_in_use`. Sharing within a group serves the owner's request (changing the same gate rules together). Putting tokens in one group also shares their secrets (to be documented).
+- **Tokens that join later**: what they created before becomes the group's when they join (9.2). A token whose earlier things should stay apart is not put in the group (to be documented).
+- **Ports and freebind**: decided by the changing token's limits, so a group widens nothing. A rule made by a member with wide ports cannot be changed by a member with narrow ports (today's M2 check).
+- **Races**: the owner is decided with the token file table of the request's authentication, and again under the rules lock (#401). `If-Match` is compared under the same lock, so a change never overwrites what another member changed between the check and the change.
+- **Passthrough**: as in 9.5.1, the file's terminating routes take the file's names (`tls.routes`, `Host`, certificates) first, so an overlay cannot skip the http routes or their authentication. It takes only names the file does not name; `*` is refused. The rule's `allow_from`, `geoip`, `limits` and `bandwidth` still apply to passthrough connections.
+
+### 9.8 Questions for the owner
+
+> **Waiting for the owner's answers.** Each has the recommended answer.
+
+1. **What a token created before joining a group**: becomes changeable by the group at once? — Recommended: yes (ownership is not stored and the current token file decides; that is the owner's "created by any token of that group", and needs no column or move API).
+2. **What a token removed from the file created**: may the group's members change it? — Recommended: no (`admin` only, as today). Rotate by replacing `sha256` under the same name. If needed later, an advanced field that keeps a removed token's name in its group can be added.
+3. **Who moves a rule between groups?** — Recommended: no move API. The owner stays the creating token and the group comes from the token file (a token without `admin` cannot move anything).
+4. **`max_rules`**: shared by the group, or per token? — Recommended: per token as today (counted against the creating token). No group-wide limit.
+5. **Require `If-Match` of group members?** — Recommended: optional (sending it gives the `412` protection). Requiring it would break today's clients as soon as their token joins a group.
+6. **May a passthrough overlay take names answered only by routes without `Host` and `http.default`?** — Recommended: yes (that is adding custom domains). `*` is refused, and the file's `tls.routes`, `Host` and certificate names stay the file's.
+7. **Do certificate names count as the file's names?** — Recommended: yes (rproxy holds certificates for names it means to terminate; otherwise names with certificates could be taken as passthrough).
