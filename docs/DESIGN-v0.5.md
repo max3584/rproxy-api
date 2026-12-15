@@ -63,3 +63,156 @@ v0.5.0 の後も v0.4.0 の後と同じ決まり（docs/RELEASING.md）：形を
 - dtls13 の側の変更：ライブラリのクレートが 1 つ（`dtls13`）になった（公開のパスは同じ）。公開の API を絞り（dtls13 #32）、中身は機能 `unstable-internals` の後ろになった。rproxy は公開の API だけで組め、`unstable-internals` は入れない（semver の外）。
 - 直したもの（dtls13 の修正）：転送先への DTLS 1.2 のハンドシェイクで、偽のハンドシェイクのメッセージが本物のサーバの flight 4 を押しのけてハンドシェイクを失敗させることがあった（dtls13 #29）。DTLS 1.3 で順番の違うハンドシェイクのメッセージは、本体を読む前に unexpected_message で断る（状態機械の学習で見つかったもの）。
 - 同じマイナーなので引き継ぎ（handoff）で上げられる。
+
+## 9. トークンのグループ・`updated_by`・ルールの `If-Match`・http のルールに重ねる passthrough（v0.5.5 の予定）
+
+> **設計（決定済み・未実装）**（2026-12-15、オーナーの求めと決定）。4 つとも形を足すだけの v0.5.x のパッチで、既定は変えない（グループを書かないトークン・`If-Match` を送らないクライアント・passthrough を重ねない重ねる分は v0.5.4 とまったく同じ）。オーナーの決定は 9.8。
+
+| 項目 | 形 | `features` | 既定 |
+|---|---|---|---|
+| トークンのグループ（9.2） | トークンファイルの各トークンに `group`（1 つ） | `token_groups` | なし（持ち主は作ったトークンだけ、今までどおり） |
+| 実際に変えたトークン（9.3） | ルールの表示に `updated_by`・`updated_at`（組・重ねる分・`rproxy_*` の表にはもうある） | `rule_etag` | — |
+| ルールの `ETag`（9.4） | `GET /rules/{key}` の `ETag` と表示の `etag`、`PATCH` / `DELETE /rules/{key}` の `If-Match`（任意）。合わなければ `412 precondition_failed` | `rule_etag` | `If-Match` なしは今までどおり |
+| http のルールに重ねる passthrough（9.5） | 固定の `http` の `terminate` のルールの重ねる分に、すべて `passthrough: true` の `tls.routes` | `overlay_http_passthrough` | 今は断る（`tls.routes cannot be added to an http rule`） |
+
+### 9.1 使う場面（CloudServer）
+
+- CloudServer は環境ごとにトークンを 1 つ持つ（`dev`・`prod`）。グローバルの IP が 1 つなので、2 つの環境が同じ入口のルールに経路を足す：
+  - 固定ルール（設定ファイル）の 443 の `http` のルールの重ねる分に、利用者の独自ドメイン（9.5）。
+  - API で開いた TLS（`sni`）のルールに、環境ごとのドメインの `tls.routes`（`PATCH`）。
+- 今は重ねる分・ルール・組の持ち主は作った 1 つのトークン（`created_by`、#401）で、ほかのトークンは `403 not_owner`。`dev` が作ったものを `prod` が直せない。
+- この設計で：`dev` と `prod` を同じグループ（例 `gate`）に入れ、どちらも同じ重ねる分・ルールを直す（9.2）。同時に直すときは `If-Match` で後の方が `412` を受けて読み直す（重ねる分は今も、ルールは 9.4）。誰が直したかは `updated_by` と監査に残る（9.3）。
+
+### 9.2 グループ（`group`）
+
+```yaml
+tokens:
+  - name: cloudserver-dev
+    sha256: 2c26b46b...
+    scopes: [rules:read, rules:write]
+    allow_listen_ports: "443"
+    group: gate                  # v0.5.5：同じグループのトークンが作ったものも直せる
+  - name: cloudserver-prod
+    sha256: fcde2b2e...
+    scopes: [rules:read, rules:write]
+    allow_listen_ports: "443"
+    group: gate
+```
+
+| 項目 | 形 | 既定 |
+|---|---|---|
+| トークンの `group` | グループの名前 1 つ（`[A-Za-z0-9._-]{1,64}`） | なし（グループに入らない） |
+
+- **持ち主は今までどおり作ったトークン**（ルール・`rproxy_rules` は `created_by`、組は `owner`、重ねる分は `created_by`）。グループを保存する列は作らない。直せるかは、そのリクエストを認めたときのトークンファイルで判断する：
+
+  `Principal::may_change(owner)` = `admin` ／ 持ち主が自分 ／ **持ち主のトークンが自分と同じ `group`**（どちらにも `group` がある）／ `Owner::Restored` は `allow_restored`（今までどおり）。
+
+  `Principal` に `group` と、その版のトークンファイルの「トークンの名前 → グループ」の表（`Arc`）を持たせる。ルールの表の鍵の中の確かめ（#401 の `OwnerCheck`、`take_as`・`update_as`・`put_overlay`・組の `check_owner`）も同じ表で行うので、読み直しの途中でもリクエストの中で判断がずれない。
+- 1 つのトークンに 1 つのグループ（オーナーの書いた形）。複数にすると、作るときにどのグループのものかを選ぶ口・グループを保存する列・移す口が要る。強い理由は見つからなかった（同じ人が 2 つの環境の組を持つなら、トークンを 2 つにすればよい）。
+- グループで変わるのは **誰のものを直せるか** だけ。何をしてよいかは今までどおり **直すトークン** の制限で決まる：`scopes`、`allow_listen_ports`（変えるルールの今の範囲も、M2）、`allow_rulesets`、`allow_certs`、`allow_freebind`、`acme:write`。`max_rules`・`max_rulesets` は今までどおり作ったトークンごとに数える（ほかのメンバーのものを直しても数は動かない）。グループ全体の上限は作らない（9.8 の決定 4）。
+- 組・重ねる分も同じ判断。組の `allow_rulesets` は直すトークンの名前の先頭で確かめる。重ねる分がなければ、今までどおり `rules:write` とポートのあるトークンなら誰でも作れる（作ったトークンのものになる）。
+- **メンバーはトークンファイルだけで決まる**。読み直しはトークンと同じ（SIGHUP、`RPROXY_TOKENS_CHECK_SECS`。誤りのある版は読まない）。API・DB で変える口は作らない。メンバーを変えられるのはトークンファイルを書ける者（root・運用）だけで、`admin` のトークンも変えられない（`admin` はもともと何でも直せるので困らない）。
+- 入る・抜ける・消すの結果（持ち主を保存しないので、いつも今のトークンファイルのとおり）：
+  - あるトークンが後からグループに入ると、そのトークンが前に作ったものも、すぐにグループで直せるようになる（オーナーの「同じグループのトークンが作ったもの」のとおり。9.8 の決定 1）。
+  - 抜ければ、そのトークンのものは本人（と `admin`）だけに戻る。
+  - トークンをファイルから消すと、そのトークンのものはグループがあっても `admin` だけ（今までどおり。消したトークンのグループは分からない。9.8 の決定 2）。トークンの入れ替えは今までどおり名前を変えずに `sha256` を替える。
+- 秘密のファイル（#323、`409 file_in_use`）：同じグループのトークンのものは **同じ持ち主として** 比べる（`protected::Owner::is` に同じ表を渡す）。グループの中では鍵・秘密を分け合え、ほかのグループ・グループのないトークンのものは今までどおり断る（9.7）。
+- 誤り：`403 not_owner` のまま。文は「ほかのトークン（このトークンのグループの外）のもの」で、相手の名前・グループは出さない。
+- `GET /groups` のような新しい口は作らない（グループはトークンファイルの 1 項目だけで、メンバーの一覧を API で見せる必要がない）。
+- `rproxy-api --check`（`control::auth::check_file`・`entry_problems`）：`group` の名前の形を誤りに、`admin` のトークンの `group` は注（効かない）、メンバーが 1 つだけのグループは注。`--check-config` は設定ファイルだけなので変えない。
+- 保存・引き継ぎ：何も足さない（グループはトークンファイルにだけある）。DB の migration も要らない。
+- 戻すとき：v0.5.4 以前は知らない項目のあるトークンファイルを丸ごと読まない（`deny_unknown_fields`。`allow_restored` と同じ）ので、先に `group` を外す。
+- 監査（`event: "audit"`）：直したトークンに `group` があれば `group`、直したものの持ち主が直したトークンと違えば `created_by`（持ち主）を足す。
+
+### 9.3 `updated_by`（実際に変えたトークン）
+
+`created_by` は作ったトークンのまま、`updated_by` は最後に変えたトークン。
+
+| 置き場所 | 今 | v0.5.5 |
+|---|---|---|
+| ルールの表示（`GET /rules`・`GET /rules/{key}`・変更の答え） | `api` のルールだけ `created_by`・`created_at` | `api` と API で作った `dynamic` のルールに `created_by`・`created_at`・`updated_by`・`updated_at`。`forward_rules` から戻したもの（作ったトークンが分からない）・固定ルール・組のルールには出さない（組のルールは組の `updated_by`） |
+| `rproxy_rules` | `updated_by`・`updated_at` の列があり、変えたトークンを書いている | 変えない（表示で読むだけ） |
+| ルールの組（表示・`rproxy_rule_sets`） | `updated_by`・`updated_at`、持ち主は `owner` | 変えない |
+| 重ねる分（表示・`rproxy_rule_overlays`） | `created_by`・`created_at`・`updated_by`・`updated_at` | 変えない |
+| 監査のログ | `token`（実際に変えたトークン） | `token` のまま（これが `updated_by`。名前を変えるとログを読む側が壊れるので、同じ値の項目は足さない）。9.2 の `created_by`・`group` を足す |
+| UI のリポジトリの `db/` | — | **migration は要らない**（3 つの表に `updated_by` はもうある） |
+
+- `dynamic` のルールの作った・変えたトークンと時刻はメモリ（`Registry.owners` をキー → `{created_by, created_at, updated_by, updated_at}` に広げる）。引き継ぎの状態の `owners` の `RuleOwner` に `created_at`・`updated_by`・`updated_at` を足す（`#[serde(default)]`、足すだけ。古いプロセスからは空、表示しない）。`api` のルールは `persist::Meta` に `updated_by`・`updated_at`（行から読む）を足し、表示の形で引き継ぎの状態に入る。
+- 表示に足す項目（`updated_by`・`updated_at`・`etag`）は `config::plan::shape` の除く一覧（`rule::RuleView` の表示だけの項目）に足す（本文の形・差分・組の etag を変えない）。
+- UI：`components/rproxy.ts` の `RproxyRule` に `updated_by?`・`updated_at?`・`etag?`。「API のルール」の画面に出してよい（後で）。
+
+### 9.4 ルールの `ETag` と `If-Match`
+
+- `etag`：ルールの本文の形（`config::plan::shape`、`POST /rules` の形 = `rproxy_rules.spec`）を正規の JSON にした SHA-256 の先頭 16 桁に `r-` を付けたもの（`"r-3f2a…"`）。状態・統計・持ち主・時刻は入れない（設定が同じなら同じ値）。保存も引き継ぎもしない（毎回本文から作る）。検証に通らなかった戻したルール（#327）は保存されていた本文から。
+- `GET /rules/{key}` の `ETag` ヘッダ、表示（一覧も）の `etag`、`POST` と `PATCH` の答えの `ETag`。
+- `PATCH` / `DELETE /rules/{key}`（`dry_run` も）の `If-Match`：**任意**。あれば、ルールの表の鍵の中（`update_as`・`take_as`、持ち主の確かめと同じところ）で今の `etag` と比べ、違えば `412 precondition_failed`（組・重ねる分と同じ `code`）。`*` は「ルールがあれば」、ルールがなければ `412`。値は引用符つきでも本文の `etag` のままでも、`W/`・カンマ区切りも受ける（組と同じ読み方）。`If-None-Match` は `PATCH` / `DELETE` では `400`（重ねる分と同じく、意味がない）。
+- 判断の順：`404` ・ `409 static` / `409 owned` → 持ち主（`403 not_owner`）→ `412` → ポート・ファイル・上限。持ち主でないトークンに `etag` が合うかを教えない。
+- ABA（A → B → A）は通る（同じ本文なので、読んだときと同じものを変えることになる）。
+- グループのメンバーにも要求しない（任意のまま。9.8 の決定 5）。古いクライアント・UI・rproxy-gateway は送らないので今までどおり。
+- 固定ルールにも `ETag` を付ける（`PATCH` は `409 static` のまま。重ねる分は自分の `ETag` を持つ）。
+
+### 9.5 http のルールに重ねる passthrough の `tls.routes`
+
+- 今：`core/overlay.rs` の `merge` が、`http` のある `terminate` の固定ルールに重ねる `tls.routes` を `tls.routes cannot be added to an http rule (they would skip its routes)` で断る。設定ファイルは `http` のルールに `passthrough: true` の `tls.routes` を書ける（`rule::check_http_tls` は passthrough でないものだけ断る）。
+- 求め：重ねる分の `tls.routes` が **すべて** `passthrough: true` なら通す。passthrough でないものが 1 つでもあれば今までどおり断る。`tls.client_auth` のあるルールは今までどおり断る（passthrough はクライアント証明書の確かめも飛ばす）。
+
+#### 9.5.1 主張の確かめ（コードを読んだ結果）
+
+- **SNI の振り分けは http より先**：`l4/tcp.rs` の `handle` は、`terminate` で `rt.has_passthrough()` なら先に `sni::read_client_hello` で読み、`Runtime::select` が passthrough の宛先を返せばそのまま L4 で流す（`relay_hello`）。ほかは読んだバイトを `Prefixed` で `handle_http` → `accept_tls` → `http::serve` に渡す。passthrough の名前の接続は http のルート・ミドルウェア（認証・`ip_allow`・`rate_limit`・ミドルウェアの `crowdsec`・アクセスログの `http.access`）を一切通らない。ルールの `allow_from`・`geoip`・`limits`・`bandwidth`・`proxy_protocol` は `handle` の前の方なので通る。
+- **重ねる分の名前は 2 番目**：`Runtime::select` はファイルの route（`RouteTarget.overlay` が偽、先頭）を先に `best_match` し、当たらなければ重ねる分の route を見る。`merge` はファイルの `tls.routes` が覆う重ねる分の名前を外す（`covers`、`shadowed`）。
+- **しかし「ファイルの持たない名前だけ」はファイルの `tls.routes` についてだけ成り立つ**。`http` のルールのファイルの名前は、ほとんどが `http.routes` の `match`（`Host(...)`）と証明書にあり、`tls.routes` は空のことが多い（`http.default` は残りのどの名前にも答える）。`covers` はそれらを見ないので、今のまま passthrough を許すと、ファイルが `Host(admin.example)` に認証のミドルウェアを付けていても、重ねる分の `admin.example`・`**.example`・`*` の passthrough がその TLS の接続を http より先に持っていく（認証を飛ばす・名前を取る）。**このまま通すのは安全でない**。
+- 対処（設計）：重ねる分に passthrough があるときだけ、ファイルの名前を「ファイルの終端の route」として `routes` の先頭（ファイルの側）に入れる。宛先は http（`Target.passthrough` が偽、`tcp.rs` は今の http の道へ）。`select` はファイルの側を先に見るので、重ねる分のワイルドカードが重なっても、ファイルの名前はファイルのまま（`**.example` を重ねても `admin.example` は http へ）。ファイルの名前に入れるもの：
+  1. ファイルの `tls.routes`（今までどおり）。
+  2. `http.routes` の各ルートの `match` にある `Host(...)` の名前（式のどこにあっても、`!` の中でも。`Host` を含まないルートは名前を持たない）。
+  3. ルールの証明書の名前（`tls.certificates` のファイル・保存した証明書・ACME の DNS の SAN。読み直し・更新で証明書が変われば作り直す）。rproxy が証明書を持つ名前は、ファイルが終端するつもりの名前とみなす。
+  - `HostRegexp` は名前の並びにできないので、ファイルに `HostRegexp` があれば、重ねる分の passthrough のワイルドカード（`*.`・`**.`）は外す（`shadowed`、理由 `the settings file matches hosts by regexp`）。名前そのものはその正規表現に当たれば外す。
+  - 重ねる分の `*`（どの名前にも当たる）は形の誤り（`400 invalid`）。
+  - 重ねる分の中で、自分の `http.routes` の `Host` と同じ名前を passthrough にもしたら、passthrough が先なので http の方が動かない。形の誤り（`409 overlay_conflict`）にする。
+  - ファイルの名前に覆われて外した名前は今までどおり `shadowed`。ワイルドカードがファイルの名前と一部重なるときは外さず、表示の `shadowed` に「この名前はファイルのまま」（`reason: the settings file serves some such names`）と出す。
+  - ファイルの読み直しで名前が増えれば、ファイルの終端の route も作り直すので、ファイルが勝つ（今の重ねる分の決まり「ファイルが先」のまま）。
+- **ファイルの名前でない名前**：`Host` を持たないルート（パスだけ）と `http.default` は、どの名前にも答えるが、名前を持たない。重ねる分の passthrough はこれらの名前（新しい独自ドメイン）を取れる。これが CloudServer の使い方（ファイルの知らない利用者のドメインを足す）で、取られる名前はもともとファイルが名指ししていない（9.8 の決定 6）。
+- **HTTP/3**：`l7/h3.rs` は QUIC のハンドシェイクの後、`select` が passthrough を返す名前の接続を閉じる（`0x0100`、`passthrough name`）。passthrough は TCP だけ。重ねる分の名前も同じ（ファイルの名前はファイルの終端の route なので h3 で答える）。そのため：
+  - その名前で QUIC を試すクライアント（DNS の HTTPS レコードの `alpn=h3`、passthrough の先の転送先が自分の応答に付けた `Alt-Svc: h3=":443"`）は閉じられ、TCP に戻る（遅れる。ブラウザはその Alt-Svc を壊れたものとして覚える）。rproxy 自身の `Alt-Svc` は rproxy が答える http の応答にだけ付くので、passthrough の名前には付かない。
+  - QUIC のハンドシェイクは rproxy の証明書で行われてから閉じる（その名前の証明書がなければハンドシェイクで失敗する。どちらでも閉じる）。
+  - 動きは変えず、API.md に「http3 のルールで passthrough にする名前は、転送先が同じポートの h3 を広告しないこと・HTTPS レコードに h3 を書かないこと」を書く。
+- **ファイルの名前の接続への影響**：重ねる分に passthrough があると、ルールのすべての TCP の接続が先に ClientHello を読む（`has_passthrough`）。ファイルの名前は読んだバイトから rustls で終端する（設定ファイルに passthrough を書いたときと同じ道で、試験がある）。壊れた ClientHello は rustls より前に `conn.error` で閉じる。
+
+#### 9.5.2 形・保存
+
+- 重ねる分の形（`OverlaySpec`）は変えない（`tls.routes` はもうある）。DB（`rproxy_rule_overlays`）・引き継ぎの状態も変えない。
+- passthrough の route の `targets`・`balance`・`source_ip`（#297）は設定ファイルと同じ。route の `upstream` は passthrough では使えない（今の検証）。
+- ポートは増えない（固定ルールのポートのまま）。秘密のファイルを持たない。
+- 誤り：passthrough でない route → `400 tls_config`（`only passthrough tls.routes can be added to an http rule`）、`client_auth` のルール → 今の文、`*` → `400 invalid`、自分の http と同じ名前 → `409 overlay_conflict`。
+- 戻すとき：v0.5.4 以前は、保存した重ねる分を戻すと形の断り（`not_applied`、`shape`）でファイルの分だけで動く（重ねる分は消さない。今の「効かなければファイルの分だけ」の決まり）。
+
+### 9.6 互換と出し方
+
+- v0.5.5（形を足すだけのパッチ）。`features` に `token_groups`・`rule_etag`・`overlay_http_passthrough` の 3 つ。既定の切り替えはない。
+- `group` を書かないトークンは今までと同じ判断。`If-Match` を送らない変更は今までと同じ。passthrough を重ねない重ねる分は今までと同じ。
+- 表示に足す項目（`etag`・`updated_by`・`updated_at`、`dynamic` のルールの `created_by`・`created_at`）は足すだけ。UI・rproxy-gateway は知らない項目を読み飛ばす。
+- DB の migration は要らない。引き継ぎの状態は `RuleOwner` に足すだけ（同じマイナーで両方向に引き継げる）。
+- 戻すとき：トークンファイルの `group` を先に外す。保存した passthrough の重ねる分は古い版で効かない（消えない）。
+- rproxy-gateway：変わらない（1 つのトークン、組だけ、`If-Match` は組で今も使う）。
+- 試験：`tests/rule_owners.rs` に続けて（同じグループの直す・消す、グループの外の `not_owner`、トークンファイルの読み直しで入る・抜ける、消したトークン、秘密のファイルのグループの間・中、組・重ねる分）、`tests/rule_etag.rs`（`ETag`、`412`、`*`、ルールの表の鍵の中の確かめ、`If-None-Match` の `400`、`updated_by`、引き継ぎ）、`tests/static_overlay.rs`（http のルールの passthrough、ファイルの `Host`・証明書の名前・`HostRegexp` が勝つ、ワイルドカード、HTTP/3 で閉じる、読み直し）、`tests/check_all.rs`（`--check`）。
+
+### 9.7 セキュリティの見直し
+
+- **メンバーはトークンファイルからだけ**：トークンが自分をグループに入れる道はない。変えられるのはトークンファイルを書ける者だけ。グループは秘密を持たず、取り消し・入れ替え・期限・`client_cert` はトークンごとのまま。盗まれたトークン 1 つだけを消せば、ほかのメンバーとグループのもの（そのトークンが作ったものは `admin` だけに戻る）は残る。
+- **盗まれたメンバーのトークンでできること**：同じグループのトークンが作ったルール・組・重ねる分を、そのトークンのスコープ・ポート・ファイルの制限の中で、直す・消す（宛先を自分に向ける・消す）。グループの秘密のファイルを自分のルールで指す（中身を API で読む口はない）。できないこと：ほかのグループ・グループのないトークンのもの、メンバーを変える、自分のポート・上限を超える。監査の `token` で何をしたか分かる。
+- **ほかのグループの秘密のファイル（#323）**：持ち主の比べ方を「同じトークン」から「同じトークンか同じグループ」に広げるだけ。グループの違うトークンのルールが指す鍵・秘密は `409 file_in_use` のまま。グループの中で分け合えるのは、オーナーの求め（同じ入口のルールを一緒に直す）のため。グループに入れることが、秘密を分け合うことでもある（文書に書く）。
+- **後から入るトークン**：入れた時点で前に作ったものもグループのものになる（9.2）。前に作ったものを分けたくないトークンはグループに入れない（文書に書く）。
+- **ポート・freebind**：直すトークンの制限で判断するので、グループで広がらない。ポートの広いメンバーが作ったルールは、ポートの狭いメンバーには直せない（今の M2 の確かめ）。
+- **競合**：持ち主の判断は、リクエストを認めたときのトークンファイルの表で、ルールの表の鍵の中でもう一度（#401）。`If-Match` も同じ鍵の中で比べるので、確かめてから変えるまでの間にほかのメンバーが変えたものを上書きしない。
+- **passthrough**：9.5.1 のとおり、ファイルの名前（`tls.routes`・`Host`・証明書）はファイルの終端の route が先に取るので、重ねる分は http のルート・認証を飛ばせない。取れるのはファイルが名指ししない名前だけ。`*` は断る。passthrough の接続にもルールの `allow_from`・`geoip`・`limits`・`bandwidth` は効く。
+
+### 9.8 決定（2026-12-15、オーナー）
+
+> 9.8 の問いにオーナーが答えた。どれも推した答えのとおり。
+
+1. **後からグループに入ったトークンが前に作ったもの**：すぐにグループで直せるようになる。今のトークンファイルで判断し、持ち主のグループは保存しない。
+2. **ファイルから消したトークンが作ったもの**：グループのメンバーは直せない（`admin` だけ、今までどおり。持ち主が分かっているルールなので `allow_restored` も効かない）。入れ替えは名前を変えずに `sha256` を替える。
+3. **グループの間でルールを移す口**：作らない（`admin` でないトークンは移せない）。
+4. **`max_rules`**：トークンごとのまま（作ったトークンに数える）。グループ全体の上限は作らない。
+5. **`If-Match`**：グループのメンバーにも任意。合わなければ `412 precondition_failed`。
+6. **`Host` を持たないルート・`http.default` だけが答える名前**：重ねる分の passthrough が取ってよい。`*` は断り、ファイルの `tls.routes`・`Host`・証明書の名前はファイルのまま。
+7. **証明書の名前**：ファイルの名前に数える。
