@@ -7,14 +7,17 @@ on:
     types: [opened, reopened]
 
 permissions:
-  issues: write
-  pull-requests: write
+  contents: read
 
 jobs:
   assign:
     if: github.event.pull_request.milestone == null && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     container: alpine:3.25
+    permissions:
+      # the PR's milestone (set through the issues API)
+      issues: write
+      pull-requests: write
     steps:
       - name: packages
         run: apk add --no-cache github-cli

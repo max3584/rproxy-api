@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 # 走っているものは最後まで（gh-pages の push の途中で止めない）。待っている古いものは新しいものに
 # 置き換わるが、新しいものほど新しい master を載せるので失うものはない
@@ -32,13 +32,19 @@ jobs:
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     container: alpine:3.25
+    permissions:
+      # git push of gh-pages (config/)
+      contents: write
     steps:
       - name: packages
         run: |
           apk add --no-cache bash git
           # the workspace belongs to the runner's user, not to root in the container
           git config --global --add safe.directory '*'
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # the token stays in .git/config: scripts/publish-config-page.sh pushes gh-pages with it
+          persist-credentials: true
       # 古い実行（やり直し・遅れて動いたもの）は載せない：このコミットがまだ master の先頭のときだけ。
       # 先頭が進んでいれば、その push の実行が新しいものを載せる
       - name: still master's head
