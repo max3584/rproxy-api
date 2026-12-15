@@ -313,6 +313,24 @@ impl Matcher {
 		}
 	}
 
+	/// The names of every `Host(...)` in the expression (anywhere, under `!` too) into `names`,
+	/// and its `HostRegexp`s into `regexps` (an overlay's passthrough names, v0.5.5). `Header` /
+	/// `HeaderRegexp` on the `Host` header (HTTP/1.1's, matched as a header) count too.
+	pub fn hosts(&self, names: &mut Vec<String>, regexps: &mut Vec<Regex>) {
+		match self {
+			Matcher::And(a, b) | Matcher::Or(a, b) => {
+				a.hosts(names, regexps);
+				b.hosts(names, regexps);
+			}
+			Matcher::Not(a) => a.hosts(names, regexps),
+			Matcher::Host(hosts) => names.extend(hosts.iter().cloned()),
+			Matcher::HostRegexp(re) => regexps.push(re.clone()),
+			Matcher::Header(name, value) if name.eq_ignore_ascii_case("host") => names.push(lower(strip_port(value)).into_owned()),
+			Matcher::HeaderRegexp(name, re) if name.eq_ignore_ascii_case("host") => regexps.push(re.clone()),
+			_ => {}
+		}
+	}
+
 	pub fn matches(&self, r: &RequestInfo) -> bool {
 		match self {
 			Matcher::And(a, b) => a.matches(r) && b.matches(r),
@@ -382,6 +400,25 @@ mod tests {
 		] {
 			Matcher::parse(src).unwrap_or_else(|e| panic!("{src}: {e}"));
 		}
+	}
+
+	#[test]
+	fn hosts_are_found_anywhere_in_the_expression() {
+		let m = Matcher::parse("(Host(`A.test`, `*.b.test`) || PathPrefix(`/x`)) && !Host(`c.test`) && !HostRegexp(`^d`)").unwrap();
+		let (mut names, mut regexps) = (vec![], vec![]);
+		m.hosts(&mut names, &mut regexps);
+		assert_eq!(names, ["a.test", "*.b.test", "c.test"]);
+		assert_eq!(regexps.len(), 1);
+		let (mut names, mut regexps) = (vec![], vec![]);
+		Matcher::parse("PathPrefix(`/`) && Header(`X-Host`, `x.test`)").unwrap().hosts(&mut names, &mut regexps);
+		assert!(names.is_empty() && regexps.is_empty());
+		// the Host header matched as a header (HTTP/1.1)
+		let (mut names, mut regexps) = (vec![], vec![]);
+		Matcher::parse("Header(`HOST`, `Admin.test:443`) || HeaderRegexp(`host`, `^e`) || Header(`Host`, `b.test`)")
+			.unwrap()
+			.hosts(&mut names, &mut regexps);
+		assert_eq!(names, ["admin.test", "b.test"]);
+		assert_eq!(regexps.len(), 1);
 	}
 
 	#[test]

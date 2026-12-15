@@ -267,6 +267,11 @@ pub struct Features {
 	/// `tls.routes` added through the API on a static rule's listener, tried after the file's
 	/// (the file wins on names); stored in `rproxy_rule_overlays` (#397)
 	pub static_overlay: bool,
+	/// An overlay on a static `http` rule with `terminate` takes `tls.routes` that are all
+	/// `passthrough: true` (v0.5.5, docs/DESIGN-v0.5.md 9.5): names relayed as raw TLS before
+	/// http; the names the settings file serves (`tls.routes`, `Host(...)`, its certificates)
+	/// stay the file's, `*` is refused, wildcards are refused with a `HostRegexp` in the file
+	pub overlay_http_passthrough: bool,
 	/// A token other than `admin` changes and deletes only the rules and overlays it made
 	/// (`403 not_owner`); rules whose creator is not known only with the token's
 	/// `allow_restored` (#401)
@@ -394,6 +399,7 @@ impl Features {
 		global_api_geoip: true,
 		global_api_acme: true,
 		static_overlay: true,
+		overlay_http_passthrough: true,
 		rule_owners: true,
 		token_groups: true,
 		rule_etag: true,
@@ -465,6 +471,7 @@ impl Features {
 		global_api_geoip: true,
 		global_api_acme: true,
 		static_overlay: true,
+		overlay_http_passthrough: true,
 		rule_owners: true,
 		token_groups: true,
 		rule_etag: true,

@@ -55,7 +55,7 @@ impl OverlaySpec {
 		self.http.as_ref().filter(|h| !h.is_empty())
 	}
 
-	fn tls_routes(&self) -> &[Route] {
+	pub(crate) fn tls_routes(&self) -> &[Route] {
 		self.tls.as_ref().map(|t| t.routes.as_slice()).unwrap_or_default()
 	}
 
@@ -82,6 +82,10 @@ impl OverlaySpec {
 			alone.check_names()?;
 		}
 		for r in self.tls_routes() {
+			// every name: the settings file's names would go too (docs/DESIGN-v0.5.md 9.5.1)
+			if r.patterns().iter().any(|p| p == "*") {
+				return Err(ApiError::invalid("tls.routes: * (every name) cannot be added; an overlay's routes name the server names they add"));
+			}
 			if r.upstream.is_some() {
 				return Err(ApiError::invalid(format!(
 					"tls.routes {}: an overlay's route takes no upstream (the rule's is used)",
@@ -179,6 +183,10 @@ pub struct Shadowed {
 	pub kind: String,
 	pub name: String,
 	pub reason: String,
+	/// Kept, but some of its names stay the settings file's (a passthrough wildcard over a name
+	/// the file serves on an http rule, v0.5.5): shown with the others, not counted as left out.
+	#[serde(skip)]
+	pub partly: bool,
 }
 
 /// Why an overlay does not apply.
@@ -234,7 +242,82 @@ pub struct Merged {
 	pub spec: RuleSpec,
 	/// Where the overlay's `tls.routes` start (the file's count).
 	pub tls_from: usize,
+	/// Left out (and, `partly`, kept with some names the file's).
 	pub shadowed: Vec<Shadowed>,
+	/// An http rule with the overlay's passthrough `tls.routes` (v0.5.5): the names the settings
+	/// file serves (`FileNames::names`), which stay the file's whatever the overlay's routes match
+	/// (`Runtime::select`, with the names of the rule's certificates).
+	pub file_names: Option<Vec<String>>,
+}
+
+impl Merged {
+	/// The items left out (a `PUT` with any is `409 overlay_conflict`).
+	pub fn left_out(&self) -> impl Iterator<Item = &Shadowed> {
+		self.shadowed.iter().filter(|s| !s.partly)
+	}
+
+	/// The names of the rule's certificates (`TlsRuntime::names`) are the file's too, on an http
+	/// rule with the overlay's passthrough routes (v0.5.5, owner decision 7): an overlay's name
+	/// under one is left out (`Runtime::select` gives the connection to http whatever the routes
+	/// say), a wildcard over one is kept with the note. Read once the certificates are.
+	pub fn certificates(&mut self, certs: &[String]) {
+		if self.file_names.is_none() {
+			return;
+		}
+		let from = self.tls_from.min(self.spec.tls.routes.len());
+		let patterns: Vec<String> = self.spec.tls.routes[from..].iter().flat_map(|r| r.patterns()).collect();
+		for p in patterns {
+			if self.shadowed.iter().any(|s| s.kind == "tls_route" && s.name == p) {
+				continue;
+			}
+			if let Some(by) = certs.iter().find(|c| covers(c, &p)) {
+				let why = format!("a certificate of the settings file's rule covers this name ({by})");
+				self.shadowed.push(Shadowed::new("tls_route", &p, why));
+			} else if certs.iter().any(|c| covers(&p, c)) {
+				self.shadowed.push(Shadowed { partly: true, ..Shadowed::new("tls_route", &p, SOME_SUCH_NAMES.into()) });
+			}
+		}
+	}
+}
+
+impl Shadowed {
+	fn new(kind: &str, name: &str, reason: String) -> Shadowed {
+		Shadowed { kind: kind.into(), name: name.into(), reason, partly: false }
+	}
+}
+
+/// The note on an overlay's passthrough wildcard over names the settings file serves.
+const SOME_SUCH_NAMES: &str = "the settings file serves some such names";
+
+/// What the settings file's http rule names (v0.5.5, docs/DESIGN-v0.5.md 9.5.1): the server
+/// names an overlay's passthrough `tls.routes` cannot take from it.
+#[derive(Debug, Default)]
+pub struct FileNames {
+	/// The `Host(...)` names of its routes (anywhere in `match`) and the domains of its ACME
+	/// certificates, in lower case. The names of its other certificates are read with them
+	/// (`TlsRuntime::names`, `Merged::certificates`).
+	pub names: Vec<String>,
+	/// Its `HostRegexp`s: no list of names; an overlay's wildcard is left out, a name they match too.
+	pub regexps: Vec<regex::Regex>,
+}
+
+impl FileNames {
+	pub fn of(file: &RuleSpec) -> FileNames {
+		let mut out = FileNames::default();
+		if let Some(h) = &file.http {
+			for r in &h.routes {
+				if let Ok(m) = crate::l7::matcher::Matcher::parse(&r.rule) {
+					m.hosts(&mut out.names, &mut out.regexps);
+				}
+			}
+		}
+		for c in file.tls.certificates.iter().filter(|c| c.acme.is_some()) {
+			out.names.extend(c.domains.iter().map(|d| d.to_ascii_lowercase()));
+		}
+		out.names.sort();
+		out.names.dedup();
+		out
+	}
 }
 
 fn shape(message: impl Into<String>) -> (Reason, ApiError) {
@@ -270,7 +353,7 @@ fn covers(file: &str, p: &str) -> bool {
 pub fn merge(file: &RuleSpec, overlay: &OverlaySpec, features: &Features) -> Result<Merged, (Reason, ApiError)> {
 	let mut spec = file.clone();
 	let mut shadowed = vec![];
-	let mut shadow = |kind: &str, name: &str, reason: String| shadowed.push(Shadowed { kind: kind.into(), name: name.into(), reason });
+	let mut shadow = |kind: &str, name: &str, reason: String| shadowed.push(Shadowed::new(kind, name, reason));
 	if let Some(ov) = overlay.http_part() {
 		let Some(f) = &file.http else {
 			return Err(shape("the static rule has no http; routes, services and middlewares need an http rule"));
@@ -338,22 +421,37 @@ pub fn merge(file: &RuleSpec, overlay: &OverlaySpec, features: &Features) -> Res
 		spec.http = Some(merged);
 	}
 	let tls_from = file.tls.routes.len();
+	let mut file_names = None;
 	if !overlay.tls_routes().is_empty() {
 		match file.tls.mode {
 			TlsMode::Sni => {}
-			TlsMode::Terminate if file.http.is_some() => {
-				return Err(shape("tls.routes cannot be added to an http rule (they would skip its routes); add http.routes"));
-			}
 			TlsMode::Terminate if file.tls.client_auth.mode != ClientAuthMode::None => {
 				return Err(shape("tls.routes cannot be added to a rule with client_auth (they would skip the client check)"));
+			}
+			TlsMode::Terminate if file.http.is_some() => {
+				// v0.5.5: passthrough ones only (relayed before http; the others would skip its routes)
+				if let Some(r) = overlay.tls_routes().iter().find(|r| !r.passthrough) {
+					return Err((
+						Reason::Shape,
+						ApiError::tls_config(format!(
+							"tls.routes {}: tls.routes cannot be added to an http rule unless passthrough: only passthrough tls.routes can be added to an http rule (the others would skip its routes; add http.routes)",
+							r.label()
+						)),
+					));
+				}
 			}
 			TlsMode::Terminate => {}
 			_ => return Err(shape("tls.routes need a static rule with tls mode sni (or terminate without http and client_auth)")),
 		}
+		// an http rule: the names the file serves stay its own (docs/DESIGN-v0.5.md 9.5.1)
+		let names = file.http.as_ref().map(|_| FileNames::of(file));
 		let taken: Vec<String> = file.tls.routes.iter().flat_map(|r| r.patterns()).collect();
+		let mut added: Vec<String> = vec![];
+		let mut notes = vec![];
 		for r in overlay.tls_routes() {
 			let mut kept = vec![];
 			for p in r.patterns() {
+				let wildcard = p.starts_with("*.") || p.starts_with("**.");
 				if let Some(by) = taken.iter().find(|f| covers(f, &p)) {
 					let why = if *by == p {
 						"the settings file routes this name".to_string()
@@ -361,7 +459,25 @@ pub fn merge(file: &RuleSpec, overlay: &OverlaySpec, features: &Features) -> Res
 						format!("the settings file routes every such name ({by})")
 					};
 					shadow("tls_route", &p, why);
+				} else if let Some(by) = names.as_ref().and_then(|n| n.names.iter().find(|f| covers(f, &p))) {
+					let why = if *by == p {
+						"the settings file serves this name (Host or certificate)".to_string()
+					} else {
+						format!("the settings file serves every such name ({by})")
+					};
+					shadow("tls_route", &p, why);
+				} else if names.as_ref().is_some_and(|n| !n.regexps.is_empty() && (wildcard || n.regexps.iter().any(|x| x.is_match(&p)))) {
+					let why = if wildcard {
+						"the settings file matches hosts by regexp"
+					} else {
+						"the settings file matches this name by regexp (HostRegexp)"
+					};
+					shadow("tls_route", &p, why.into());
 				} else if !kept.contains(&p) {
+					if wildcard && names.as_ref().is_some_and(|n| n.names.iter().any(|f| covers(&p, f))) && !added.contains(&p) {
+						notes.push(Shadowed { partly: true, ..Shadowed::new("tls_route", &p, SOME_SUCH_NAMES.into()) });
+					}
+					added.push(p.clone());
 					kept.push(p);
 				}
 			}
@@ -375,11 +491,32 @@ pub fn merge(file: &RuleSpec, overlay: &OverlaySpec, features: &Features) -> Res
 			}
 			spec.tls.routes.push(route);
 		}
+		shadowed.extend(notes);
+		if let Some(names) = names {
+			// the overlay's own http routes for a name it passes through would never be reached
+			let mut own = vec![];
+			for r in spec.http.iter().flat_map(|h| h.routes.iter().skip(h.overlay.as_ref().map_or(usize::MAX, |m| m.first_route))) {
+				if let Ok(m) = crate::l7::matcher::Matcher::parse(&r.rule) {
+					let mut hosts = vec![];
+					m.hosts(&mut hosts, &mut vec![]);
+					own.extend(hosts.into_iter().map(|h| (r.name.clone(), h)));
+				}
+			}
+			if let Some((route, host, p)) = own.iter().find_map(|(route, h)| added.iter().find(|p| covers(p, h)).map(|p| (route, h, p))) {
+				return Err((
+					Reason::Invalid,
+					ApiError::overlay_conflict(format!(
+						"the overlay's route {route:?} matches Host({host}), which its passthrough tls.routes name {p} takes first (it would never be reached)"
+					)),
+				));
+			}
+			file_names = Some(names.names);
+		}
 		crate::tls::config::validate_range(spec.key.protocol, &spec.tls, spec.starttls, spec.port_count)
 			.map_err(|e| (Reason::Invalid, e))?;
 	}
 	features.check(&spec.tls, spec.http.as_ref()).map_err(|e| (Reason::Invalid, e))?;
-	Ok(Merged { spec, tls_from, shadowed })
+	Ok(Merged { spec, tls_from, shadowed, file_names })
 }
 
 /// What a `PUT` / `DELETE` of an overlay does (the answer of a dry run, `action` of the audit).
@@ -492,7 +629,7 @@ impl Overlay {
 			Status::Applied { shadowed } => shadowed.as_slice(),
 			Status::NotApplied { .. } => &[],
 		};
-		let gone = |kind: &str, name: &str| shadowed.iter().any(|s| s.kind == kind && s.name == name);
+		let gone = |kind: &str, name: &str| shadowed.iter().any(|s| !s.partly && s.kind == kind && s.name == name);
 		let applied = state == "applied";
 		OverlaySummary {
 			state,
@@ -507,7 +644,7 @@ impl Overlay {
 			} else {
 				0
 			},
-			shadowed: shadowed.len(),
+			shadowed: shadowed.iter().filter(|s| !s.partly).count(),
 		}
 	}
 }
@@ -602,6 +739,106 @@ mod tests {
 		assert_eq!(m.shadowed.len(), 2);
 		let terminate_http = http_rule();
 		assert_eq!(merge(&terminate_http, &ov, &Features::CURRENT).unwrap_err().0, Reason::Shape);
+	}
+
+	/// A 443 http rule: `admin.example` behind its authentication, `Host`-less `/health`,
+	/// `http.default`, an ACME certificate for `acme.example`.
+	fn https_rule(extra_match: Option<&str>) -> RuleSpec {
+		let mut routes = vec![
+			serde_json::json!({"name": "admin", "match": "Host(`Admin.example`) && PathPrefix(`/`)", "service": "app", "middlewares": ["auth"]}),
+			serde_json::json!({"name": "health", "match": "PathPrefix(`/health`)", "service": "app"}),
+		];
+		if let Some(m) = extra_match {
+			routes.push(serde_json::json!({"name": "extra", "match": m, "service": "app"}));
+		}
+		rule(serde_json::json!({
+			"protocol": "tcp", "listen_addr": "127.0.0.1", "listen_port": 8443,
+			"tls": {"mode": "terminate", "certificates": [
+				{"cert_file": "/nonexistent/c.pem", "key_file": "/nonexistent/k.pem"},
+				{"acme": "le", "domains": ["acme.example"]}
+			]},
+			"http": {
+				"routes": routes,
+				"default": {"status": 404},
+				"services": {"app": {"servers": [{"url": "http://127.0.0.1:1"}]}},
+				"middlewares": {"auth": {"ip_allow": {"source_range": ["10.0.0.0/8"]}}}
+			}
+		}))
+	}
+
+	fn passthrough(names: &[&str]) -> OverlaySpec {
+		overlay(serde_json::json!({"tls": {"routes": [
+			{"server_names": names, "remote_addr": "127.0.0.1", "remote_port": 9, "passthrough": true}
+		]}}))
+	}
+
+	fn left_out(m: &Merged) -> Vec<String> {
+		m.left_out().map(|s| s.name.clone()).collect()
+	}
+
+	#[test]
+	fn http_rules_take_passthrough_names_the_file_does_not_serve() {
+		let file = https_rule(None);
+		let m = merge(&file, &passthrough(&["custom.test", "**.tenant.test"]), &Features::CURRENT).unwrap();
+		assert!(m.shadowed.is_empty(), "{:?}", m.shadowed);
+		assert_eq!(m.spec.tls.routes.len(), 1);
+		assert_eq!(m.file_names.as_deref(), Some(["acme.example".to_string(), "admin.example".to_string()].as_slice()));
+		// the file's Host and ACME names are its own; a wildcard over them is kept, with the note
+		let m = merge(&file, &passthrough(&["ADMIN.example", "acme.example", "**.example", "ok.test"]), &Features::CURRENT).unwrap();
+		assert_eq!(left_out(&m), ["admin.example", "acme.example"]);
+		assert_eq!(m.spec.tls.routes[0].server_names, ["**.example", "ok.test"]);
+		let note = m.shadowed.iter().find(|s| s.partly).unwrap();
+		assert_eq!((note.name.as_str(), note.reason.as_str()), ("**.example", SOME_SUCH_NAMES));
+		// a file's wildcard Host covers the overlay's names under it
+		let m = merge(&https_rule(Some("Host(`*.app.test`)")), &passthrough(&["x.app.test", "y.test"]), &Features::CURRENT).unwrap();
+		assert_eq!(left_out(&m), ["x.app.test"]);
+		// the certificates' names, once read
+		let mut m = merge(&file, &passthrough(&["cert.test", "*.wild.test", "**.other.test", "free.test"]), &Features::CURRENT).unwrap();
+		m.certificates(&["cert.test".into(), "*.wild.test".into(), "a.other.test".into()]);
+		assert_eq!(left_out(&m), ["cert.test", "*.wild.test"]);
+		assert!(m.shadowed.iter().any(|s| s.partly && s.name == "**.other.test"));
+	}
+
+	#[test]
+	fn host_headers_are_the_files_names_too() {
+		let file = https_rule(Some("Header(`Host`, `hdr.test`) && PathPrefix(`/`)"));
+		let m = merge(&file, &passthrough(&["hdr.test", "custom.test"]), &Features::CURRENT).unwrap();
+		assert_eq!(left_out(&m), ["hdr.test"]);
+		let file = https_rule(Some("HeaderRegexp(`host`, `^h[.]test$`)"));
+		let m = merge(&file, &passthrough(&["**.other.test", "h.test", "custom.test"]), &Features::CURRENT).unwrap();
+		assert_eq!(left_out(&m), ["**.other.test", "h.test"]);
+	}
+
+	#[test]
+	fn http_rules_with_a_host_regexp_keep_wildcards_and_matching_names() {
+		let file = https_rule(Some("HostRegexp(`^[a-z]+[.]rx[.]test$`)"));
+		let m = merge(&file, &passthrough(&["*.other.test", "**.x.test", "a.rx.test", "custom.test"]), &Features::CURRENT).unwrap();
+		assert_eq!(left_out(&m), ["*.other.test", "**.x.test", "a.rx.test"]);
+		assert_eq!(m.spec.tls.routes[0].server_names, ["custom.test"]);
+		assert!(m.shadowed[0].reason.contains("regexp"), "{:?}", m.shadowed);
+	}
+
+	#[test]
+	fn http_rules_refuse_other_tls_routes_and_their_own_hosts() {
+		let file = https_rule(None);
+		let plain = overlay(serde_json::json!({"tls": {"routes": [
+			{"server_name": "a.test", "remote_addr": "127.0.0.1", "remote_port": 9, "passthrough": true},
+			{"server_name": "b.test", "remote_addr": "127.0.0.1", "remote_port": 9}
+		]}}));
+		let (reason, e) = merge(&file, &plain, &Features::CURRENT).unwrap_err();
+		assert_eq!((reason, e.code), (Reason::Shape, "tls_config"));
+		assert!(e.message.contains("only passthrough tls.routes can be added to an http rule"), "{}", e.message);
+		let mut own = passthrough(&["**.mine.test"]);
+		own.http = Some(OverlayHttp {
+			routes: vec![serde_json::from_value(serde_json::json!({"name": "mine", "match": "Host(`a.mine.test`)", "service": "app"})).unwrap()],
+			..Default::default()
+		});
+		let (_, e) = merge(&file, &own, &Features::CURRENT).unwrap_err();
+		assert_eq!(e.code, "overlay_conflict", "{}", e.message);
+		assert!(passthrough(&["*"]).check().is_err_and(|e| e.code == "invalid"));
+		let mut auth = file.clone();
+		auth.tls.client_auth.mode = ClientAuthMode::Required;
+		assert!(merge(&auth, &passthrough(&["a.test"]), &Features::CURRENT).unwrap_err().1.message.contains("client_auth"));
 	}
 
 	#[test]

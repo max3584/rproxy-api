@@ -66,7 +66,7 @@ No change of shape. dtls13 moves from a pinned git revision (32abec7) to 0.1.0 f
 
 ## 9. Token groups, `updated_by`, `If-Match` on rules, passthrough overlays on http rules (planned for v0.5.5)
 
-> **Design (decided, not implemented)** (2026-12-15, the owner's request and decisions). All four only add shape and ship as a v0.5.x patch with no default change (a token without `group`, a client that sends no `If-Match` and an overlay without passthrough routes on an http rule behave exactly as in v0.5.4). The owner's decisions are in 9.8.
+> **Design (decided, implemented in v0.5.5)** (2026-12-15, the owner's request and decisions; the implementation of 9.2–9.4 is in 9.9, of 9.5 in 9.5.3). All four only add shape and ship as a v0.5.x patch with no default change (a token without `group`, a client that sends no `If-Match` and an overlay without passthrough routes on an http rule behave exactly as in v0.5.4). The owner's decisions are in 9.8.
 
 | Item | Shape | `features` | Default |
 |---|---|---|---|
@@ -153,6 +153,8 @@ tokens:
 
 ### 9.5 Passthrough `tls.routes` in overlays of http rules
 
+> **Implemented (v0.5.5, `features.overlay_http_passthrough`).** Changes made in the implementation are in 9.5.3. Documented in API.md ("Overlays on a static rule's listener") and the GUIDE's 17.5. Tests: `tests/static_overlay.rs` (passthrough on http rules; the file's `Host`, `tls.routes` and certificate names; wildcards; `HostRegexp`; `*`; non-passthrough routes; reloads; dry runs), `tests/http3.rs` (closed over HTTP/3) and the unit tests of `core::overlay`.
+
 - Today: `merge` in `core/overlay.rs` refuses `tls.routes` overlaid on a static `terminate` rule with `http`: `tls.routes cannot be added to an http rule (they would skip its routes)`. A settings file may write `passthrough: true` `tls.routes` on an `http` rule (`rule::check_http_tls` refuses only non-passthrough ones).
 - Wanted: allow an overlay's `tls.routes` when **all** of them are `passthrough: true`. One non-passthrough route keeps the refusal. Rules with `tls.client_auth` stay refused (passthrough skips the client certificate check too).
 
@@ -184,6 +186,16 @@ tokens:
 - No ports are added (the static rule's port). No secret files.
 - Errors: a non-passthrough route → `400 tls_config` (`only passthrough tls.routes can be added to an http rule`); a rule with `client_auth` → today's message; `*` → `400 invalid`; a name also in the overlay's own http → `409 overlay_conflict`.
 - Going back: v0.5.4 and earlier restore such a stored overlay with a shape refusal (`not_applied`, `shape`) and run the file's part only (the overlay is kept: today's rule "if it does not apply, run the file's part").
+
+#### 9.5.3 Changes from the design in the implementation
+
+- **The file-terminated routes**: not routes at the head of `routes`, but `Routes.file_names` in `Runtime.routes` (the file's `Host(...)` names, also of ``Header(`Host`, …)`` and ``HeaderRegexp(`Host`, …)``, which match HTTP/1.1's `Host` as a header, and ACME `domains`, `overlay::FileNames`) and `TlsRuntime.names` (the DNS names of the certificates read). When a name matches no file route but an overlay route, `Runtime::select` takes the way it takes without a route (http) if the name matches either. The behaviour is the design's "the file's side is looked at first"; route indexes (`stats.tls_routes`, `route_upstreams`) do not shift, and certificate names follow renewals (ACME, SIGHUP) per connection. `file_names` is held only by http rules whose overlay has `tls.routes` (`select` does not change for other rules). It is replaced in the same value as the routes (`Routes`, one `Arc`), so whenever `select` looks at an overlay's routes it sees the names guarding them from the same version (no window where an overlay removed or `not_applied` loses its names first; when the names change, `apply_as` replaces the routes too). Certificate names are read per connection from `TlsRuntime` (a rebuild swaps TLS before the routes).
+- **Names left out**: names covered by the file's `tls.routes`, `Host`s, ACME `domains` or `HostRegexp` are left out by `merge` (as before). Names covered by a certificate's names are added to `shadowed` once the certificates are read (`Merged::certificates`), and `PUT` and dry runs answer `409 overlay_conflict`. On a reload the route stays, but `select` sends its names to http, which is the same as leaving it out. The `shadowed` view is made when the rule is built (a reload, an overlay change, a restart): when a certificate renewal alone adds names, connections become the file's at once and the view shows it at the next build.
+- **Wildcards that overlap in part**: `Shadowed` gets a `partly` that is not shown, to tell them from items left out (no `PUT` refusal, not counted in the rule view's `overlay.shadowed` or `tls_routes`, logged at `info`). `GET …/overlay` lists them in `shadowed` with the design's `reason`. Partial overlaps with certificate names too.
+- **Reloads**: when only the file's `http` changes, the `tls.routes` are installed again if the overlay has any (`apply_as`; so that a route left out by a new `Host` goes, and passthrough routes of an overlay that no longer applies do not stay).
+- **The error for a non-passthrough route** carries both today's `tls.routes cannot be added to an http rule` and the design's `only passthrough tls.routes can be added to an http rule`, naming the route; on a reload it is `not_applied` (`shape`). Rules with `client_auth` are refused first, with or without http (today's message).
+- **Overlap with the overlay's own `Host`**: `409 overlay_conflict` only when a passthrough name takes **all** of that `Host`'s names (`covers`). Passing through one name inside its own ``Host(`**.x`)`` is allowed, since only some names become unreachable.
+- **`*`**: `400 invalid` from `OverlaySpec::check` (first in `PUT`, dry runs too), also for overlays on sni rules and rules without http (`*` was already a malformed `tls.routes` name).
 
 ### 9.6 Compatibility and release
 
@@ -219,7 +231,7 @@ tokens:
 
 ### 9.9 As implemented (9.2 to 9.4, v0.5.5)
 
-> **9.2 (groups), 9.3 (`updated_by`) and 9.4 (a rule's `ETag` and `If-Match`) are implemented** (`features.token_groups`, `rule_etag`). 9.5 (passthrough overlays on http rules) is another PR. Where the implementation departs from the design, and what it decided:
+> **9.2 (groups), 9.3 (`updated_by`) and 9.4 (a rule's `ETag` and `If-Match`) are implemented** (`features.token_groups`, `rule_etag`). 9.5 (passthrough overlays on http rules) was implemented in another PR (9.5.3). Where the implementation departs from the design, and what it decided:
 
 - **The owner decision**: `Principal` has `group` and the token file version's table "name → group" (`Arc`). `Principal::same_owner` (itself, or the same group) is used by `may_change`, the comparison of secret files (`rule_files::owners`), overlays (`may_change` of `Registry::put_overlay` / `delete_overlay`) and rule sets (`PutOptions::group`, `take_ruleset`). The `group` of an `admin` token is dropped when the file is read (it is not in the table): what `admin` made stays `admin`'s alone, which is 9.2's "no effect" made concrete.
 - **Under the rules lock**: `Registry::update_checked` and `take_checked` take a `ChangeCheck { owner, if_match, by, base }` (the owner, then `If-Match`; `update_as` and `take_as` stay, without `if_match`). The etag for `If-Match` is made from the rule under the lock (from the stored body for a restored rule that did not validate).

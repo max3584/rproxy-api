@@ -66,7 +66,7 @@ v0.5.0 の後も v0.4.0 の後と同じ決まり（docs/RELEASING.md）：形を
 
 ## 9. トークンのグループ・`updated_by`・ルールの `If-Match`・http のルールに重ねる passthrough（v0.5.5 の予定）
 
-> **設計（決定済み・未実装）**（2026-12-15、オーナーの求めと決定）。4 つとも形を足すだけの v0.5.x のパッチで、既定は変えない（グループを書かないトークン・`If-Match` を送らないクライアント・passthrough を重ねない重ねる分は v0.5.4 とまったく同じ）。オーナーの決定は 9.8。
+> **設計（決定済み・実装済み、v0.5.5）**（2026-12-15、オーナーの求めと決定。9.2〜9.4 の実装は 9.9、9.5 は 9.5.3）。4 つとも形を足すだけの v0.5.x のパッチで、既定は変えない（グループを書かないトークン・`If-Match` を送らないクライアント・passthrough を重ねない重ねる分は v0.5.4 とまったく同じ）。オーナーの決定は 9.8。
 
 | 項目 | 形 | `features` | 既定 |
 |---|---|---|---|
@@ -153,6 +153,8 @@ tokens:
 
 ### 9.5 http のルールに重ねる passthrough の `tls.routes`
 
+> **実装済み（v0.5.5、`features.overlay_http_passthrough`）**。実装で変えたところは 9.5.3。文書は API.md の「固定ルールの待ち受けに重ねる分」、GUIDE の 17.5。試験は `tests/static_overlay.rs`（http のルールの passthrough、ファイルの `Host`・`tls.routes`・証明書の名前・ワイルドカード、`HostRegexp`、`*`、passthrough でない route、読み直し、dry run）と `tests/http3.rs`（HTTP/3 で閉じる）、`core::overlay` の単体テスト。
+
 - 今：`core/overlay.rs` の `merge` が、`http` のある `terminate` の固定ルールに重ねる `tls.routes` を `tls.routes cannot be added to an http rule (they would skip its routes)` で断る。設定ファイルは `http` のルールに `passthrough: true` の `tls.routes` を書ける（`rule::check_http_tls` は passthrough でないものだけ断る）。
 - 求め：重ねる分の `tls.routes` が **すべて** `passthrough: true` なら通す。passthrough でないものが 1 つでもあれば今までどおり断る。`tls.client_auth` のあるルールは今までどおり断る（passthrough はクライアント証明書の確かめも飛ばす）。
 
@@ -184,6 +186,16 @@ tokens:
 - ポートは増えない（固定ルールのポートのまま）。秘密のファイルを持たない。
 - 誤り：passthrough でない route → `400 tls_config`（`only passthrough tls.routes can be added to an http rule`）、`client_auth` のルール → 今の文、`*` → `400 invalid`、自分の http と同じ名前 → `409 overlay_conflict`。
 - 戻すとき：v0.5.4 以前は、保存した重ねる分を戻すと形の断り（`not_applied`、`shape`）でファイルの分だけで動く（重ねる分は消さない。今の「効かなければファイルの分だけ」の決まり）。
+
+#### 9.5.3 実装での設計との違い
+
+- **ファイルの終端の route**：`routes` の先頭に route として入れず、`Runtime.routes` の `Routes.file_names`（ファイルの `Host(...)` の名前（`Header(`Host`, …)`・`HeaderRegexp(`Host`, …)` も。HTTP/1.1 の `Host` をヘッダとして見るもの）と ACME の `domains`、`overlay::FileNames`）と `TlsRuntime.names`（読んだ証明書の DNS の名前）にした。`Runtime::select` は、ファイルの route に当たらず重ねる分の route に当たった名前が、このどちらかに当たれば、route がないときと同じ道（http）にする。動きは設計の「ファイルの側を先に見る」と同じで、route の番号（`stats.tls_routes`・`route_upstreams`）がずれず、証明書の名前は更新（ACME・SIGHUP）の後も接続ごとに今の証明書で決まる。`file_names` は http のルールで重ねる分に `tls.routes` があるときだけ持つ（ほかのルールの `select` は変わらない）。`file_names` は route と同じ値（`Routes`、1 つの `Arc`）で入れ替えるので、`select` が重ねる分の route を見るときは、必ずそれを守る名前も同じ版のものを見る（重ねる分の削除・`not_applied` で名前だけが先に消える間はない。名前が変われば `apply_as` が route も入れ替える）。証明書の名前は `TlsRuntime` から接続ごとに読む（ルールの組み直しでは TLS を route より先に入れ替える）。
+- **外した名前**：ファイルの `tls.routes`・`Host`・ACME の `domains`・`HostRegexp` に覆われた名前は `merge` で外す（今までどおり）。証明書の名前に覆われた名前は証明書を読んでから（`Merged::certificates`）`shadowed` に足し、`PUT`・dry run は `409 overlay_conflict`。読み直しでは route を外さずに残すが、`select` が http に回すので外したのと同じ。`shadowed` の表示はルールを組み直したとき（読み直し・重ねる分の変更・再起動）に作るので、証明書の更新だけで名前が増えたときは、接続は直ちにファイルのものになり、表示は次に組み直したときに出る。
+- **一部重なるワイルドカード**：`Shadowed` に表示しない `partly` を足し、外したものと分けた（`PUT` は断らない、ルールの表示の `overlay.shadowed` の数・`tls_routes` の数に入れない、ログは `info`）。`GET …/overlay` の `shadowed` には設計の `reason` で出る。証明書の名前との一部の重なりも同じ。
+- **読み直し**：ファイルの `http` だけが変わったときも、重ねる分に `tls.routes` があれば `tls.routes` を組み直す（`apply_as`。`Host` が増えて外れた名前の route を外すため。効かなくなった重ねる分の passthrough が残らないようにも）。
+- **passthrough でない route の誤り**：文は今の `tls.routes cannot be added to an http rule` と設計の `only passthrough tls.routes can be added to an http rule` の両方を含み、どの route かを書く。読み直しでは `not_applied`（`shape`）。`client_auth` のルールは http のあるなしにかかわらず先に断る（今の文）。
+- **自分の `Host` との重なり**：passthrough の名前がその `Host` の名前を **すべて** 取るとき（`covers`）だけ `409 overlay_conflict`。自分の `Host(`**.x`)` の中の 1 つの名前を passthrough にするのは、届かない名前が一部なので通す。
+- **`*`**：`OverlaySpec::check`（`PUT` の最初、dry run も）で `400 invalid`。sni・http のないルールの重ねる分でも同じ（もともと `*` は `tls.routes` の名前の形の誤り）。
 
 ### 9.6 互換と出し方
 
@@ -219,7 +231,7 @@ tokens:
 
 ### 9.9 実装（9.2〜9.4、v0.5.5）
 
-> **9.2（グループ）・9.3（`updated_by`）・9.4（ルールの `ETag`・`If-Match`）は実装済み**（`features.token_groups`・`rule_etag`）。9.5（http のルールに重ねる passthrough）は別の PR。実装での設計との違いと、決めたこと：
+> **9.2（グループ）・9.3（`updated_by`）・9.4（ルールの `ETag`・`If-Match`）は実装済み**（`features.token_groups`・`rule_etag`）。9.5（http のルールに重ねる passthrough）は別の PR で実装した（9.5.3）。実装での設計との違いと、決めたこと：
 
 - **持ち主の判断**：`Principal` に `group` と、そのトークンファイルの版の「名前 → グループ」の表（`Arc`）。`Principal::same_owner`（自分か、同じグループ）を `may_change`・秘密のファイルの比べ（`rule_files::owners`）・重ねる分（`Registry::put_overlay`・`delete_overlay` の `may_change`）・組（`PutOptions::group`、`take_ruleset`）が使う。`admin` のトークンの `group` は読むときに外す（表に入れない）：`admin` が作ったものは `admin` だけのまま、と 9.2 の「効かない」をそのまま形にした。
 - **ルールの表の鍵の中**：`Registry::update_checked`・`take_checked` に `ChangeCheck { owner, if_match, by, base }` を渡す（持ち主 → `If-Match` の順。`update_as`・`take_as` は `if_match` なしでそのまま）。`If-Match` の `etag` は鍵の中のルールから作る（検証に通らない戻したルールは保存されていた本文から）。

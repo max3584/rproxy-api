@@ -116,6 +116,25 @@ pub struct RouteTarget {
 	pub overlay: bool,
 }
 
+/// A rule's run-time `tls.routes` (`Runtime.routes`, derefs to them) and, on an http rule with
+/// an overlay's passthrough `tls.routes` (v0.5.5, docs/DESIGN-v0.5.md 9.5.1), the names the
+/// settings file serves (`Host(...)`, ACME domains; with the names of the certificates,
+/// `TlsRuntime::names`), which an overlay's route never takes (`Runtime::select`). One value,
+/// replaced as a whole: `select` never sees an overlay's routes without the names that guard
+/// them (an overlay removed, or not applying any more, takes both away at once).
+#[derive(Default)]
+pub struct Routes {
+	pub list: Vec<RouteTarget>,
+	pub file_names: Option<Arc<Vec<String>>>,
+}
+
+impl std::ops::Deref for Routes {
+	type Target = [RouteTarget];
+	fn deref(&self) -> &[RouteTarget] {
+		&self.list
+	}
+}
+
 /// One backend a connection may go to.
 pub struct Candidate {
 	/// The target in its pool (the rule's, or a `tls.routes` one).
@@ -159,7 +178,9 @@ pub struct Runtime {
 	pub pool: RwLock<Arc<Pool>>,
 	/// Bumped when a target goes up or down or the pool is replaced.
 	pub pool_events: Arc<watch::Sender<u64>>,
-	pub routes: RwLock<Arc<Vec<RouteTarget>>>,
+	/// The `tls.routes` with the names they never take from the settings file, swapped as one
+	/// (`Routes`).
+	pub routes: RwLock<Arc<Routes>>,
 	pub tls: RwLock<Arc<TlsRuntime>>,
 	pub allow_from: RwLock<Arc<Vec<Cidr>>>,
 	/// The rule's `proxy_protocol` (#296, udp #312): whose PROXY headers are read; PATCH
@@ -347,6 +368,15 @@ impl Runtime {
 		self.routes.read().unwrap().iter().any(|r| r.passthrough)
 	}
 
+	/// Whether the settings file serves `name` on an http rule with an overlay's passthrough
+	/// routes (`Routes.file_names` of the same snapshot as the routes, the certificates' names):
+	/// it goes to http, as if no route matched.
+	fn file_serves(&self, routes: &Routes, name: &str) -> bool {
+		let Some(names) = &routes.file_names else { return false };
+		let tls = self.tls();
+		best_match([names.as_slice(), tls.names.as_slice()], name).is_some()
+	}
+
 	/// The backend for a connection, by server name when routes are configured.
 	/// None when the name matches no route and the rule rejects unmatched names.
 	pub fn select(&self, server_name: Option<&str>, offset: u16) -> Option<Target> {
@@ -354,8 +384,9 @@ impl Runtime {
 		if let Some(name) = server_name {
 			// the file's routes first, an overlay's (after them, #397) for the names left
 			let file = routes.partition_point(|r| !r.overlay);
-			let found = best_match(routes[..file].iter().map(|r| r.patterns.as_slice()), name)
-				.or_else(|| best_match(routes[file..].iter().map(|r| r.patterns.as_slice()), name).map(|i| i + file));
+			let found = best_match(routes[..file].iter().map(|r| r.patterns.as_slice()), name).or_else(|| {
+				best_match(routes[file..].iter().map(|r| r.patterns.as_slice()), name).map(|i| i + file).filter(|_| !self.file_serves(&routes, name))
+			});
 			if let Some(i) = found {
 				let route = &routes[i];
 				let candidates = route
