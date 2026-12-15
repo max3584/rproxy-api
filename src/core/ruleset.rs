@@ -434,7 +434,7 @@ struct SetState {
 fn check_owner(name: &str, current: Option<&SetState>, by: &str, admin: bool, group: Option<Group<'_>>) -> Result<(), ApiError> {
 	match current {
 		Some(s) if s.owner != by => {
-			let in_group = group.is_some_and(|g| g(&s.owner));
+			let in_group = group.is_some_and(|g| g(&s.owner).is_some());
 			if admin || in_group {
 				return Ok(());
 			}
@@ -448,8 +448,26 @@ fn check_owner(name: &str, current: Option<&SetState>, by: &str, admin: bool, gr
 	}
 }
 
-/// Whether the owner of a set (a token's name) is of the changing token's group (v0.5.5).
-pub type Group<'a> = &'a (dyn Fn(&str) -> bool + Send + Sync);
+/// `max_rules` of a set's owner when a token of its group changes the set (v0.5.5).
+fn check_owner_rules(have: usize, added: usize, max: Option<usize>) -> Result<(), ApiError> {
+	match max {
+		Some(max) if added > 0 && have > max => Err(ApiError::limit(format!(
+			"the rule set's owner may have at most {max} rules (max_rules of the token file); the change would make it {have}"
+		))),
+		_ => Ok(()),
+	}
+}
+
+/// Whether the owner of a set (a token's name) is of the changing token's group (v0.5.5): its
+/// `max_rules` if so, None if not.
+pub type Group<'a> = &'a (dyn Fn(&str) -> Option<Member> + Send + Sync);
+
+/// A token of the changing token's group (v0.5.5).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Member {
+	/// Its `max_rules` (None: only the process's limit).
+	pub max_rules: Option<usize>,
+}
 
 /// Every rule set, by name. Changes to sets run one at a time (`write` is
 /// held through a whole PUT or DELETE); reads do not wait for them.
@@ -642,14 +660,23 @@ impl Registry {
 			kept.map(|c| quota::sockets(&c.spec)).sum::<usize>() + specs.iter().map(|(_, s)| quota::sockets(s)).sum::<usize>() + http01;
 		quota::check_process(rules_after, rules_after.saturating_sub(current.len()), sockets_after, sockets_after.saturating_sub(sockets_before))?;
 		let owner = current_set.map(|s| s.owner.as_str()).or(opts.owner).unwrap_or(opts.by);
-		// the rules are the owner's (v0.5.5: a token of its group changing the set counts them
-		// against its own max_rules, the limits staying the changing token's)
-		if owner == opts.by || (!opts.admin && opts.group.is_some_and(|g| g(owner))) {
+		// the rules are the owner's (v0.5.5: a token of its group changing the set is held to its
+		// own max_rules and to the owner's, the limits being each token's)
+		let member = match (owner == opts.by, opts.admin, opts.group) {
+			(true, _, _) => Some(Member { max_rules: limits.max_rules }),
+			(false, false, Some(g)) => g(owner),
+			_ => None,
+		};
+		if let Some(member) = member {
 			let token = crate::net::protected::Owner::Token(owner.to_string());
 			let mine = |c: &&Current| !ours(c) && self.owner_of(&c.spec) == token;
 			let before = current.values().filter(|c| ours(c)).count();
 			let after = current.values().filter(mine).count() + specs.len();
-			quota::check_token("rules", after, specs.len().saturating_sub(before), limits.max_rules)?;
+			let added = specs.len().saturating_sub(before);
+			quota::check_token("rules", after, added, limits.max_rules)?;
+			if owner != opts.by {
+				check_owner_rules(after, added, member.max_rules)?;
+			}
 		}
 		if current_set.is_none() {
 			let sets = self.rulesets.snapshot();

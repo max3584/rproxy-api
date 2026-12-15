@@ -109,12 +109,12 @@ fn audit_of(principal: &Principal, client: &Client, action: &str, name: &str, ou
 		group = principal.group(), created_by);
 }
 
-/// Whether a set's owner is of the token's group (v0.5.5), noting the owner for the audit; None
+/// Whether a set's owner is of the token's group (v0.5.5; with its `max_rules`), noting the owner for the audit; None
 /// for a token that is neither in a group nor `admin` (the refusal names the owner, as before).
-fn set_group<'a>(principal: &'a Principal, whose: &'a super::api::Whose) -> Option<impl Fn(&str) -> bool + Send + Sync + 'a> {
+fn set_group<'a>(principal: &'a Principal, whose: &'a super::api::Whose) -> Option<impl Fn(&str) -> Option<ruleset::Member> + Send + Sync + 'a> {
 	(principal.group().is_some() || principal.has(crate::control::auth::Scope::Admin)).then_some(move |owner: &str| {
 		whose.note(owner);
-		principal.same_owner(owner)
+		principal.member_max_rules(owner).map(|max_rules| ruleset::Member { max_rules })
 	})
 }
 
@@ -219,8 +219,16 @@ fn set_store(state: &AppState, principal: &Principal, name: &str) -> Option<Arc<
 
 /// Writes the set's row after a `PUT`; `persisted` of the answer.
 async fn persist_set(state: &AppState, principal: &Principal, name: &str) -> Option<bool> {
+	// a token of the owner's group keeps the set as stored or not as it is (v0.5.5): its
+	// `persist` neither widens nor narrows another token's set
+	let others = !principal.has(crate::control::auth::Scope::Admin)
+		&& state.registry.get_ruleset(name).await.is_ok_and(|set| set.owner != principal.name);
+	let store = match others {
+		true => state.registry.persist().filter(|s| state.registry.caps().features.ruleset_persistence && s.knows_set(name)).cloned(),
+		false => set_store(state, principal, name),
+	};
 	// the set is read as it runs when its row is queued (#306)
-	set_store(state, principal, name)?.save_set(&state.registry, name, &principal.name).await
+	store?.save_set(&state.registry, name, &principal.name).await
 }
 
 pub async fn delete(

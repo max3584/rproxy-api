@@ -77,10 +77,11 @@ pub struct Principal {
 	/// `group` of the token file (v0.5.5, docs/DESIGN-v0.5.md 9.2): the token may change and
 	/// delete what the tokens of its group made, too.
 	group: Option<String>,
-	/// The groups of the token file the request was accepted with (token name → group, the
+	/// The groups of the token file the request was accepted with (token name → group and the
+	/// token's `max_rules`, the
 	/// tokens with a group only): the owner checks, also those under the rules lock, judge by
 	/// it, so a reload in between does not change the answer within the request.
-	groups: Arc<HashMap<String, String>>,
+	groups: Arc<HashMap<String, (String, Option<usize>)>>,
 }
 
 impl Principal {
@@ -112,7 +113,16 @@ impl Principal {
 	/// token of the same `group` in the token file the request was accepted with. A token that
 	/// is no longer in the file is no group's.
 	pub fn same_owner(&self, owner: &str) -> bool {
-		owner == self.name || self.group.as_ref().is_some_and(|g| self.groups.get(owner) == Some(g))
+		owner == self.name || self.group.as_ref().is_some_and(|g| self.groups.get(owner).is_some_and(|(o, _)| o == g))
+	}
+
+	/// `max_rules` of `owner` when it is a token of this token's group (v0.5.5): what a change of
+	/// its rule set by this token is held to besides this token's own. None: not of the group.
+	pub fn member_max_rules(&self, owner: &str) -> Option<Option<usize>> {
+		if owner == self.name {
+			return Some(self.max_rules);
+		}
+		self.same_owner(owner).then(|| self.groups.get(owner).and_then(|(_, max)| *max))
 	}
 
 	/// Whether the token may ask for `listen_freebind` (#358): `admin`, `allow_freebind: true`,
@@ -361,8 +371,9 @@ fn with_groups(mut tokens: Vec<Token>) -> Vec<Token> {
 	for t in tokens.iter_mut().filter(|t| t.principal.scopes.contains(&Scope::Admin)) {
 		t.principal.group = None;
 	}
-	let groups: Arc<HashMap<String, String>> =
-		Arc::new(tokens.iter().filter_map(|t| t.principal.group.clone().map(|g| (t.principal.name.clone(), g))).collect());
+	let groups: Arc<HashMap<String, (String, Option<usize>)>> = Arc::new(
+		tokens.iter().filter_map(|t| t.principal.group.clone().map(|g| (t.principal.name.clone(), (g, t.principal.max_rules)))).collect(),
+	);
 	for t in &mut tokens {
 		t.principal.groups = groups.clone();
 	}

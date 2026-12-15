@@ -748,7 +748,12 @@ async fn update(
 			check_update_limits(&state, &key, &req).await?;
 			let _files = super::rule_files::check_update(&state.registry, &principal, &key, &req).await?;
 			let owner = owner_check(&principal, &key, &whose);
-			let check = crate::core::registry::ChangeCheck { owner: Some(&owner), if_match: if_match.as_deref(), by: Some(&principal.name) };
+			let check = crate::core::registry::ChangeCheck {
+				owner: Some(&owner),
+				if_match: if_match.as_deref(),
+				by: Some(&principal.name),
+				..Default::default()
+			};
 			state.registry.update_checked(&key, req, check).await
 		}
 		.await;
@@ -793,7 +798,12 @@ async fn delete(
 			check_rule_if_match(&state, &key, if_match.as_deref()).await?;
 			check_rule_ports(&state, &principal, &key).await?;
 			let owner = owner_check(&principal, &key, &whose);
-			let check = crate::core::registry::ChangeCheck { owner: Some(&owner), if_match: if_match.as_deref(), by: Some(&principal.name) };
+			let check = crate::core::registry::ChangeCheck {
+				owner: Some(&owner),
+				if_match: if_match.as_deref(),
+				by: Some(&principal.name),
+				..Default::default()
+			};
 			state.registry.take_checked(&key, check).await
 		}
 		.await;
@@ -847,6 +857,13 @@ fn overlay_owner<'a>(principal: &'a Principal, whose: &'a Whose) -> impl Fn(&str
 	}
 }
 
+/// Whether the overlay a token puts is stored (#397; v0.5.5: a token of the owner's group keeps
+/// it as it is).
+fn overlay_storing(principal: &Principal) -> crate::core::registry::Storing {
+	use crate::core::registry::Storing;
+	if principal.has(Scope::Admin) { Storing::Admin(principal.persist) } else { Storing::Token(principal.persist) }
+}
+
 /// The ports of an overlay change (#397), looked at by the registry in turn with reloads: the
 /// static rule's whole range, or the key's port once the rule is gone.
 fn overlay_ports(principal: &Principal) -> impl Fn(u16, u16) -> Result<(), ApiError> + Sync + '_ {
@@ -892,7 +909,7 @@ async fn put_overlay(
 		return Ok(Json(
 			state
 				.registry
-				.put_overlay(&key, spec, &principal.name, &may, principal.persist, &ports, if_match.as_deref(), if_none_match.as_deref(), true)
+				.put_overlay(&key, spec, &principal.name, &may, overlay_storing(&principal), &ports, if_match.as_deref(), if_none_match.as_deref(), true)
 				.await?,
 		)
 		.into_response());
@@ -906,7 +923,7 @@ async fn put_overlay(
 			let may = overlay_owner(&principal, &whose);
 			state
 				.registry
-				.put_overlay(&key, spec, &principal.name, &may, principal.persist, &ports, if_match.as_deref(), if_none_match.as_deref(), false)
+				.put_overlay(&key, spec, &principal.name, &may, overlay_storing(&principal), &ports, if_match.as_deref(), if_none_match.as_deref(), false)
 				.await
 		}
 		.await;

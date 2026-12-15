@@ -326,7 +326,8 @@ async fn the_owner_is_checked_again_under_the_rules_lock() {
 }
 
 /// v0.5.5 (`features.token_groups`): `dev` and `prod` are the group `gate`, `narrow` is of the
-/// group too but limited to other ports, `small` too but to one rule, `other` has no group,
+/// group too but limited to other ports, `small` too but to one rule, `capped` too with one rule, `keeper` too with `persist: true`,
+/// `other` has no group,
 /// `root` is `admin`.
 fn write_group_tokens(file: &Path, prod_group: Option<&str>, with_dev: bool) {
 	let mut text = String::from("tokens:\n");
@@ -340,6 +341,8 @@ fn write_group_tokens(file: &Path, prod_group: Option<&str>, with_dev: bool) {
 		sha("narrow")
 	);
 	text += &format!("  - {{name: small, sha256: {}, scopes: [rules:read, rules:write], max_rules: 1, group: gate}}\n", sha("small"));
+	text += &format!("  - {{name: capped, sha256: {}, scopes: [rules:read, rules:write], max_rules: 1, group: gate}}\n", sha("capped"));
+	text += &format!("  - {{name: keeper, sha256: {}, scopes: [rules:read, rules:write], persist: true, group: gate}}\n", sha("keeper"));
 	text += &format!("  - {{name: other, sha256: {}, scopes: [rules:read, rules:write]}}\n", sha("other"));
 	text += &format!("  - {{name: root, sha256: {}, scopes: [admin]}}\n", sha("root"));
 	std::fs::write(file, text).unwrap();
@@ -559,4 +562,75 @@ async fn the_group_features_are_announced() {
 	let h = harness().await;
 	let (_, caps) = h.get("/capabilities").await;
 	assert_eq!((&caps["features"]["token_groups"], &caps["features"]["rule_etag"]), (&json!(true), &json!(true)), "{caps}");
+}
+
+/// A member's PUT of another member's rule set is held to the set owner's `max_rules` as well as
+/// its own (only when it adds rules).
+#[tokio::test]
+async fn a_members_change_keeps_to_the_owners_max_rules() {
+	let (h, dir) = with_groups("group-owner-limit").await;
+	let backend = tcp_backend("C:").await;
+	let (a, b) = (free_port(), free_port());
+	let set = |g: u64, ports: &[u16]| json!({"generation": g, "rules": ports.iter().map(|p| rule("tcp", *p, backend)).collect::<Vec<_>>()});
+	let (status, v) = call(&h, Method::PUT, "/rulesets/capped-set", "capped", Some(set(1, &[a]))).await;
+	assert_eq!(status, StatusCode::OK, "{v}");
+	// prod has no max_rules, but the set's owner (capped) has 1
+	let (status, v) = call(&h, Method::PUT, "/rulesets/capped-set", "prod", Some(set(2, &[a, b]))).await;
+	assert_eq!((status, v["code"].as_str()), (StatusCode::CONFLICT, Some("limit")), "{v}");
+	assert!(v["error"].as_str().unwrap().contains("owner"), "{v}");
+	// a change that adds nothing passes; admin is not held to it
+	let (status, v) = call(&h, Method::PUT, "/rulesets/capped-set", "prod", Some(set(2, &[a]))).await;
+	assert_eq!(status, StatusCode::OK, "{v}");
+	let (status, v) = call(&h, Method::PUT, "/rulesets/capped-set", "root", Some(set(3, &[a, b]))).await;
+	assert_eq!(status, StatusCode::OK, "{v}");
+	assert_eq!(call(&h, Method::DELETE, "/rulesets/capped-set", "root", None).await.0, StatusCode::NO_CONTENT);
+	std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `persist` stays the owner's: a `persist: true` member changing a `persist: false` member's
+/// overlay or rule set does not make it stored, and a `persist: false` member changing a stored
+/// one does not unstore it.
+#[tokio::test]
+async fn a_members_change_keeps_whether_it_is_stored() {
+	let (h, dir) = with_groups("group-persist").await;
+	h.registry.set_persist(Arc::new(Store::memory("n1")));
+	let (a, b) = (http_backend("A").await, http_backend("B").await);
+	let overlay = |prio: u32| {
+		json!({"http": {
+			"routes": [{"name": "extra", "match": "PathPrefix(`/`)", "priority": prio, "service": "b"}],
+			"services": {"b": {"servers": [{"url": format!("http://{b}")}]}}
+		}})
+	};
+	let (dev_port, keeper_port) = (free_port(), free_port());
+	let file = |port: u16| {
+		let v = json!({"protocol": "tcp", "listen_addr": "127.0.0.1", "listen_port": port, "http": {
+			"routes": [{"name": "app", "match": "PathPrefix(`/app`)", "service": "a"}],
+			"services": {"a": {"servers": [{"url": format!("http://{a}")}]}}
+		}});
+		serde_json::from_value::<RuleRequest>(v).unwrap()
+	};
+	h.registry.load_static_labeled(vec![("rule #0".to_string(), file(dev_port)), ("rule #1".to_string(), file(keeper_port))]).await.unwrap();
+	let key = |port: u16| Key { protocol: Protocol::Tcp, listen: format!("127.0.0.1:{port}").parse().unwrap() };
+	let path = |port: u16| format!("/rules/tcp/127.0.0.1/{port}/overlay");
+	let stored = |port: u16| h.registry.overlay(&key(port)).unwrap().stored;
+	assert_eq!(call(&h, Method::PUT, &path(dev_port), "dev", Some(overlay(1))).await.0, StatusCode::CREATED);
+	assert_eq!(call(&h, Method::PUT, &path(dev_port), "keeper", Some(overlay(2))).await.0, StatusCode::OK);
+	assert!(!stored(dev_port), "not widened");
+	assert_eq!(call(&h, Method::PUT, &path(keeper_port), "keeper", Some(overlay(1))).await.0, StatusCode::CREATED);
+	assert_eq!(call(&h, Method::PUT, &path(keeper_port), "dev", Some(overlay(2))).await.0, StatusCode::OK);
+	assert!(stored(keeper_port), "not narrowed");
+
+	// rule sets
+	let backend = tcp_backend("P:").await;
+	let set = |g: u64, port: u16| json!({"generation": g, "rules": [rule("tcp", port, backend)]});
+	let (p1, p2) = (free_port(), free_port());
+	let (_, v) = call(&h, Method::PUT, "/rulesets/dev-set", "dev", Some(set(1, p1))).await;
+	assert!(v.get("persisted").is_none_or(Value::is_null), "{v}");
+	let (status, v) = call(&h, Method::PUT, "/rulesets/dev-set", "keeper", Some(set(2, p1))).await;
+	assert!(status == StatusCode::OK && v.get("persisted").is_none_or(Value::is_null), "not widened: {v}");
+	let (_, v) = call(&h, Method::PUT, "/rulesets/keeper-set", "keeper", Some(set(1, p2))).await;
+	assert_eq!(v["persisted"], true, "{v}");
+	let (_, v) = call(&h, Method::PUT, "/rulesets/keeper-set", "dev", Some(set(2, p2))).await;
+	assert_eq!(v["persisted"], true, "not narrowed: {v}");
+	std::fs::remove_dir_all(dir).unwrap();
 }

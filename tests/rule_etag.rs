@@ -236,7 +236,7 @@ async fn if_match_is_checked_again_under_the_rules_lock() {
 	.await;
 	assert_eq!(status, StatusCode::OK);
 	let req: UpdateRequest = serde_json::from_value(targets(9)).unwrap();
-	let check = ChangeCheck { owner: None, if_match: Some(&read), by: Some("b") };
+	let check = ChangeCheck { if_match: Some(&read), by: Some("b"), ..ChangeCheck::default() };
 	assert_eq!(h.registry.update_checked(&key, req.clone(), check).await.expect_err("refused").code, "precondition_failed");
 	assert_eq!(h.registry.take_checked(&key, check).await.err().expect("refused").code, "precondition_failed");
 	let (_, _, v) = send(&h, Method::GET, &path(port), "a", &[], None).await;
@@ -247,13 +247,13 @@ async fn if_match_is_checked_again_under_the_rules_lock() {
 	);
 	// with the current etag both go through
 	let now = v["etag"].as_str().unwrap().to_string();
-	let check = ChangeCheck { owner: None, if_match: Some(&now), by: Some("b") };
+	let check = ChangeCheck { if_match: Some(&now), by: Some("b"), ..ChangeCheck::default() };
 	let view = h.registry.update_checked(&key, req, check).await.unwrap();
 	assert_eq!(view.updated_by.as_deref(), Some("b"));
-	let check = ChangeCheck { owner: None, if_match: view.etag.as_deref(), by: Some("b") };
+	let check = ChangeCheck { if_match: view.etag.as_deref(), by: Some("b"), ..ChangeCheck::default() };
 	h.registry.stop_taken(h.registry.take_checked(&key, check).await.unwrap(), None).await;
 	// the key is free now: If-Match is 412
-	let check = ChangeCheck { owner: None, if_match: Some("*"), by: None };
+	let check = ChangeCheck { if_match: Some("*"), ..ChangeCheck::default() };
 	assert_eq!(h.registry.take_checked(&key, check).await.err().expect("refused").code, "precondition_failed");
 	std::fs::remove_dir_all(dir).unwrap();
 }
