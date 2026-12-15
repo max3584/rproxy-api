@@ -66,7 +66,7 @@ No change of shape. dtls13 moves from a pinned git revision (32abec7) to 0.1.0 f
 
 ## 9. Token groups, `updated_by`, `If-Match` on rules, passthrough overlays on http rules (planned for v0.5.5)
 
-> **Design (decided, not implemented)** (2026-12-15, the owner's request and decisions). All four only add shape and ship as a v0.5.x patch with no default change (a token without `group`, a client that sends no `If-Match` and an overlay without passthrough routes on an http rule behave exactly as in v0.5.4). The owner's decisions are in 9.8.
+> **Design (decided, implemented in v0.5.5)** (2026-12-15, the owner's request and decisions; the implementation of 9.2–9.4 is in 9.9, of 9.5 in 9.5.3). All four only add shape and ship as a v0.5.x patch with no default change (a token without `group`, a client that sends no `If-Match` and an overlay without passthrough routes on an http rule behave exactly as in v0.5.4). The owner's decisions are in 9.8.
 
 | Item | Shape | `features` | Default |
 |---|---|---|---|
@@ -231,7 +231,7 @@ tokens:
 
 ### 9.9 As implemented (9.2 to 9.4, v0.5.5)
 
-> **9.2 (groups), 9.3 (`updated_by`) and 9.4 (a rule's `ETag` and `If-Match`) are implemented** (`features.token_groups`, `rule_etag`). 9.5 (passthrough overlays on http rules) is another PR. Where the implementation departs from the design, and what it decided:
+> **9.2 (groups), 9.3 (`updated_by`) and 9.4 (a rule's `ETag` and `If-Match`) are implemented** (`features.token_groups`, `rule_etag`). 9.5 (passthrough overlays on http rules) was implemented in another PR (9.5.3). Where the implementation departs from the design, and what it decided:
 
 - **The owner decision**: `Principal` has `group` and the token file version's table "name → group" (`Arc`). `Principal::same_owner` (itself, or the same group) is used by `may_change`, the comparison of secret files (`rule_files::owners`), overlays (`may_change` of `Registry::put_overlay` / `delete_overlay`) and rule sets (`PutOptions::group`, `take_ruleset`). The `group` of an `admin` token is dropped when the file is read (it is not in the table): what `admin` made stays `admin`'s alone, which is 9.2's "no effect" made concrete.
 - **Under the rules lock**: `Registry::update_checked` and `take_checked` take a `ChangeCheck { owner, if_match, by, base }` (the owner, then `If-Match`; `update_as` and `take_as` stay, without `if_match`). The etag for `If-Match` is made from the rule under the lock (from the stored body for a restored rule that did not validate).

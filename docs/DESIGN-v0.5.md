@@ -66,7 +66,7 @@ v0.5.0 の後も v0.4.0 の後と同じ決まり（docs/RELEASING.md）：形を
 
 ## 9. トークンのグループ・`updated_by`・ルールの `If-Match`・http のルールに重ねる passthrough（v0.5.5 の予定）
 
-> **設計（決定済み・未実装）**（2026-12-15、オーナーの求めと決定）。4 つとも形を足すだけの v0.5.x のパッチで、既定は変えない（グループを書かないトークン・`If-Match` を送らないクライアント・passthrough を重ねない重ねる分は v0.5.4 とまったく同じ）。オーナーの決定は 9.8。
+> **設計（決定済み・実装済み、v0.5.5）**（2026-12-15、オーナーの求めと決定。9.2〜9.4 の実装は 9.9、9.5 は 9.5.3）。4 つとも形を足すだけの v0.5.x のパッチで、既定は変えない（グループを書かないトークン・`If-Match` を送らないクライアント・passthrough を重ねない重ねる分は v0.5.4 とまったく同じ）。オーナーの決定は 9.8。
 
 | 項目 | 形 | `features` | 既定 |
 |---|---|---|---|
@@ -231,7 +231,7 @@ tokens:
 
 ### 9.9 実装（9.2〜9.4、v0.5.5）
 
-> **9.2（グループ）・9.3（`updated_by`）・9.4（ルールの `ETag`・`If-Match`）は実装済み**（`features.token_groups`・`rule_etag`）。9.5（http のルールに重ねる passthrough）は別の PR。実装での設計との違いと、決めたこと：
+> **9.2（グループ）・9.3（`updated_by`）・9.4（ルールの `ETag`・`If-Match`）は実装済み**（`features.token_groups`・`rule_etag`）。9.5（http のルールに重ねる passthrough）は別の PR で実装した（9.5.3）。実装での設計との違いと、決めたこと：
 
 - **持ち主の判断**：`Principal` に `group` と、そのトークンファイルの版の「名前 → グループ」の表（`Arc`）。`Principal::same_owner`（自分か、同じグループ）を `may_change`・秘密のファイルの比べ（`rule_files::owners`）・重ねる分（`Registry::put_overlay`・`delete_overlay` の `may_change`）・組（`PutOptions::group`、`take_ruleset`）が使う。`admin` のトークンの `group` は読むときに外す（表に入れない）：`admin` が作ったものは `admin` だけのまま、と 9.2 の「効かない」をそのまま形にした。
 - **ルールの表の鍵の中**：`Registry::update_checked`・`take_checked` に `ChangeCheck { owner, if_match, by, base }` を渡す（持ち主 → `If-Match` の順。`update_as`・`take_as` は `if_match` なしでそのまま）。`If-Match` の `etag` は鍵の中のルールから作る（検証に通らない戻したルールは保存されていた本文から）。
