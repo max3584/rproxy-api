@@ -66,7 +66,7 @@ No change of shape. dtls13 moves from a pinned git revision (32abec7) to 0.1.0 f
 
 ## 9. Token groups, `updated_by`, `If-Match` on rules, passthrough overlays on http rules (planned for v0.5.5)
 
-> **Design (not implemented)** (2026-12-15, the owner's request). All four only add shape and ship as a v0.5.x patch with no default change (a token without `group`, a client that sends no `If-Match` and an overlay without passthrough routes on an http rule behave exactly as in v0.5.4). Implementation waits for the owner's answers to 9.8, "Questions for the owner".
+> **Design (decided, not implemented)** (2026-12-15, the owner's request and decisions). All four only add shape and ship as a v0.5.x patch with no default change (a token without `group`, a client that sends no `If-Match` and an overlay without passthrough routes on an http rule behave exactly as in v0.5.4). The owner's decisions are in 9.8.
 
 | Item | Shape | `features` | Default |
 |---|---|---|---|
@@ -109,13 +109,13 @@ tokens:
 
   `Principal` carries its `group` and that version's table "token name → group" (an `Arc`). The check again under the rules lock (#401's `OwnerCheck`: `take_as`, `update_as`, `put_overlay`, a set's `check_owner`) uses the same table, so a reload in the middle cannot change the answer within one request.
 - One group per token (the shape the owner wrote). Several groups would need a way to choose a group when creating, a column to store it and a way to move things. No strong reason for them turned up (someone who works on two environments' sets can have two tokens).
-- A group changes only **whose things a token may change**. What it may do is still decided by the limits of **the token that makes the change**: `scopes`, `allow_listen_ports` (also the current range of a rule changed, M2), `allow_rulesets`, `allow_certs`, `allow_freebind`, `acme:write`. `max_rules` and `max_rulesets` are still counted per creating token (changing another member's rule moves no count). No group-wide limit (question 4 of 9.8).
+- A group changes only **whose things a token may change**. What it may do is still decided by the limits of **the token that makes the change**: `scopes`, `allow_listen_ports` (also the current range of a rule changed, M2), `allow_rulesets`, `allow_certs`, `allow_freebind`, `acme:write`. `max_rules` and `max_rulesets` are still counted per creating token (changing another member's rule moves no count). No group-wide limit (decision 4 of 9.8).
 - Rule sets and overlays are decided the same way. A set's `allow_rulesets` is checked against the changing token's name prefixes. When a rule has no overlay, any token with `rules:write` and the port may create one, as today (it becomes that token's).
 - **Membership comes only from the token file.** It is read again like the tokens (SIGHUP, `RPROXY_TOKENS_CHECK_SECS`; a version with mistakes is not taken). No API or database changes it. Only whoever can write the token file (root, operations) changes membership; an `admin` token cannot either (it may change everything anyway).
 - Joining, leaving and removing (nothing about ownership is stored, so it always follows the current token file):
-  - When a token joins a group later, what it created before becomes changeable by the group at once (the owner's "created by any token of that group"; question 1 of 9.8).
+  - When a token joins a group later, what it created before becomes changeable by the group at once (the owner's "created by any token of that group"; decision 1 of 9.8).
   - When it leaves, its things are its own (and `admin`'s) again.
-  - When a token is removed from the file, its things are `admin`'s only even if its group remains (as today: the group of a removed token is not known; question 2 of 9.8). Rotation keeps the name and replaces `sha256`, as today.
+  - When a token is removed from the file, its things are `admin`'s only even if its group remains (as today: the group of a removed token is not known; decision 2 of 9.8). Rotation keeps the name and replaces `sha256`, as today.
 - Secret files (#323, `409 file_in_use`): things of tokens of the same group compare as **one owner** (the same table goes to `protected::Owner::is`). Within a group keys and secrets may be shared; things of other groups and of tokens without a group are refused as today (9.7).
 - Errors: `403 not_owner` as before. The message says "another token's (outside this token's group)" and names neither the other token nor its group.
 - No new endpoint such as `GET /groups` (a group is one field of the token file; nothing needs a list of members through the API).
@@ -148,7 +148,7 @@ tokens:
 - `If-Match` on `PATCH` / `DELETE /rules/{key}` (dry runs too): **optional**. When given, it is compared with the current `etag` under the rules lock (`update_as`, `take_as`, where the owner is checked), and a mismatch is `412 precondition_failed` (the `code` of rule sets and overlays). `*` means "if the rule exists"; no rule gives `412`. Values are taken quoted or as the view's `etag`, with `W/` and comma lists (read as for rule sets). `If-None-Match` on `PATCH` / `DELETE` is `400` (as for overlays; it means nothing there).
 - Order: `404`, `409 static` / `409 owned` → owner (`403 not_owner`) → `412` → ports, files, limits. A token that is not an owner does not learn whether an `etag` matches.
 - ABA (A → B → A) passes (the body is the same, so the change applies to what was read).
-- Not required of group members (stays optional; question 5 of 9.8). Older clients, the UI and rproxy-gateway send none and behave as today.
+- Not required of group members (stays optional; decision 5 of 9.8). Older clients, the UI and rproxy-gateway send none and behave as today.
 - Static rules get an `ETag` too (`PATCH` stays `409 static`; overlays have their own `ETag`).
 
 ### 9.5 Passthrough `tls.routes` in overlays of http rules
@@ -170,7 +170,7 @@ tokens:
   - Within one overlay, a name both in its own `http.routes` `Host` and in a passthrough route would never reach http (passthrough comes first): a shape error (`409 overlay_conflict`).
   - Names fully covered by the file's names are dropped as `shadowed`, as today. A wildcard that overlaps some file names is kept, and the view's `shadowed` says those names stay the file's (`reason: the settings file serves some such names`).
   - When a reload adds names to the file, the file's terminating routes are rebuilt, so the file wins (today's overlay rule "the file first").
-- **Names that are not the file's**: routes without `Host` (paths only) and `http.default` answer any name but name none. A passthrough overlay may take such names (new custom domains). That is the CloudServer use (adding users' domains the file does not know), and the names taken were never named by the file (question 6 of 9.8).
+- **Names that are not the file's**: routes without `Host` (paths only) and `http.default` answer any name but name none. A passthrough overlay may take such names (new custom domains). That is the CloudServer use (adding users' domains the file does not know), and the names taken were never named by the file (decision 6 of 9.8).
 - **HTTP/3**: after the QUIC handshake, `l7/h3.rs` closes connections whose name `select` sends to a passthrough route (`0x0100`, `passthrough name`). Passthrough is TCP only. The same holds for overlay names (the file's names are the file's terminating routes and are answered over h3). Hence:
   - Clients that try QUIC for such a name (an HTTPS DNS record with `alpn=h3`, or `Alt-Svc: h3=":443"` sent by the backend behind passthrough in its own responses) are closed and fall back to TCP (a delay; browsers remember that Alt-Svc as broken). rproxy's own `Alt-Svc` goes only on http answers rproxy gives, so never on passthrough names.
   - The QUIC handshake runs with rproxy's certificate before the close (without a certificate for that name the handshake fails; closed either way).
@@ -205,14 +205,14 @@ tokens:
 - **Races**: the owner is decided with the token file table of the request's authentication, and again under the rules lock (#401). `If-Match` is compared under the same lock, so a change never overwrites what another member changed between the check and the change.
 - **Passthrough**: as in 9.5.1, the file's terminating routes take the file's names (`tls.routes`, `Host`, certificates) first, so an overlay cannot skip the http routes or their authentication. It takes only names the file does not name; `*` is refused. The rule's `allow_from`, `geoip`, `limits` and `bandwidth` still apply to passthrough connections.
 
-### 9.8 Questions for the owner
+### 9.8 Decisions (2026-12-15, owner)
 
-> **Waiting for the owner's answers.** Each has the recommended answer.
+> The owner answered the questions of 9.8, all as recommended.
 
-1. **What a token created before joining a group**: becomes changeable by the group at once? — Recommended: yes (ownership is not stored and the current token file decides; that is the owner's "created by any token of that group", and needs no column or move API).
-2. **What a token removed from the file created**: may the group's members change it? — Recommended: no (`admin` only, as today). Rotate by replacing `sha256` under the same name. If needed later, an advanced field that keeps a removed token's name in its group can be added.
-3. **Who moves a rule between groups?** — Recommended: no move API. The owner stays the creating token and the group comes from the token file (a token without `admin` cannot move anything).
-4. **`max_rules`**: shared by the group, or per token? — Recommended: per token as today (counted against the creating token). No group-wide limit.
-5. **Require `If-Match` of group members?** — Recommended: optional (sending it gives the `412` protection). Requiring it would break today's clients as soon as their token joins a group.
-6. **May a passthrough overlay take names answered only by routes without `Host` and `http.default`?** — Recommended: yes (that is adding custom domains). `*` is refused, and the file's `tls.routes`, `Host` and certificate names stay the file's.
-7. **Do certificate names count as the file's names?** — Recommended: yes (rproxy holds certificates for names it means to terminate; otherwise names with certificates could be taken as passthrough).
+1. **What a token created before joining a group**: becomes changeable by the group at once. The current token file decides; no owning group is stored.
+2. **What a token removed from the file created**: the group's members cannot change it (`admin` only, as today; the creator is known, so `allow_restored` does not apply either). Rotate by replacing `sha256` under the same name.
+3. **An API to move rules between groups**: none (a token without `admin` cannot move anything).
+4. **`max_rules`**: per token as today (counted against the creating token). No group-wide limit.
+5. **`If-Match`**: optional for group members too; `412 precondition_failed` on a mismatch.
+6. **Names answered only by routes without `Host` and `http.default`**: a passthrough overlay may take them. `*` is refused, and the file's `tls.routes`, `Host` and certificate names stay the file's.
+7. **Certificate names**: count as the file's names.
