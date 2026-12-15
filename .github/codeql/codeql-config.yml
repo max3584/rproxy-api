@@ -1,0 +1,3 @@
+# CodeQL の設定（.github/workflows/codeql.yml）。
+# 初めの実行の結果を見てから、試験のコード（tests/・fuzz/・benches/）を外すかどうか決める。
+name: rproxy-api
