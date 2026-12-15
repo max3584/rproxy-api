@@ -55,3 +55,11 @@ v0.5.0 の後も v0.4.0 の後と同じ決まり（docs/RELEASING.md）：形を
 - **鍵**：受ける鍵は変えない（PKCS#8 の ECDSA P-256・P-384・Ed25519、RSA は #433 の文で断る）。確かめが dtls13 になるので、keyUsage に `digitalSignature` のない証明書・長すぎるチェーンは、`webrtc` と書いた終端のルールと、転送先への DTLS（省略・`webrtc`）の `upstream.cert_file` でも `tls_config`（ルールは `failed`、`--check-config` は誤り）。
 - **使えなくなる相手（変更）**：webrtc-rs が受けていた RSA の証明書（RSA の署名・ECDHE_RSA）と CBC の暗号スイートは dtls13 にない（DTLS で RSA は使わない、オーナーの方針）。そのような転送先と、`webrtc` と書いた終端のルールのそのようなクライアントは、上げた後にハンドシェイクが毎回失敗する。対処は相手の証明書を ECDSA P-256・P-384・Ed25519 にすること。失敗の行に `hint`。細かいことは DESIGN-v0.4.x.md の 28.3。
 - **試験**：webrtc-rs のクライアント・サーバを使っていた試験は、dtls13 のクライアントと DTLS の転送先（`tests/common/dtls.rs`）、dimpl、rproxy 自身の終端に移した。webrtc の実装だけの動きの試験（`dtls_sessions_start_with_a_client_hello_and_need_a_second`、`tls::dtls` の単体テスト）は外した。interop の `dtls.sh`・`media.sh` は `webrtc` と書いたルールが dtls13 で動くこと（と警告）を確かめる。webrtc-rs を相互接続の相手として dev-dependency に残すことはしない（DTLS 1.2 の別の実装との相互接続は dimpl・OpenSSL・coturn・ブラウザ（`webrtc.sh`）で確かめている）。
+
+## 8. v0.5.4：dtls13 を crates.io の 0.1.0 に
+
+形は変えない。dtls13 を git の固定の rev（32abec7）から crates.io の 0.1.0 にする（`deny.toml` の `sources.allow-git` を外す。直下と `fuzz/` の `Cargo.lock`）。
+
+- dtls13 の側の変更：ライブラリのクレートが 1 つ（`dtls13`）になった（公開のパスは同じ）。公開の API を絞り（dtls13 #32）、中身は機能 `unstable-internals` の後ろになった。rproxy は公開の API だけで組め、`unstable-internals` は入れない（semver の外）。
+- 直したもの（dtls13 の修正）：転送先への DTLS 1.2 のハンドシェイクで、偽のハンドシェイクのメッセージが本物のサーバの flight 4 を押しのけてハンドシェイクを失敗させることがあった（dtls13 #29）。DTLS 1.3 で順番の違うハンドシェイクのメッセージは、本体を読む前に unexpected_message で断る（状態機械の学習で見つかったもの）。
+- 同じマイナーなので引き継ぎ（handoff）で上げられる。

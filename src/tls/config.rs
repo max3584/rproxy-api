@@ -250,7 +250,7 @@ pub enum DtlsEngine {
 	/// runs dtls13 ([`DtlsEngine::effective`]), with a warning (`rule.deprecated`, and in
 	/// `--check-config`).
 	Webrtc,
-	/// dtls13 (crates of max3584/dtls13): DTLS 1.3 and 1.2, sans-I/O. The default (v0.5.0) and,
+	/// dtls13 (the dtls13 crate, max3584/dtls13): DTLS 1.3 and 1.2, sans-I/O. The default (v0.5.0) and,
 	/// from v0.5.3, the only implementation.
 	Dtls13,
 }

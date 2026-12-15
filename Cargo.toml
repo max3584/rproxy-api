@@ -122,9 +122,9 @@ clap = { version = "4.6.7", features = ["derive", "env"] }
 dotenvy = "0.15.7"
 # DTLS (#442): the termination of udp `terminate` rules and the client towards their DTLS backends
 # (`tls.dtls_engine`, `tls.upstream.dtls_engine`): DTLS 1.3 and 1.2, X25519MLKEM768, stateless cookies (#383).
-# The only DTLS implementation from v0.5.3 (webrtc-rs `dtls` removed). Sans-I/O, driven by l4/udp.rs. Not on
-# crates.io yet: a pinned git revision (deny.toml `sources.allow-git`)
-dtls13 = { version = "0.0.0", git = "https://github.com/max3584/dtls13", rev = "32abec712676b3d9d76024fba134ae14663faa13", default-features = false, features = ["server", "client", "aws-lc-rs", "webpki", "mlkem", "dtls12"] }
+# The only DTLS implementation from v0.5.3 (webrtc-rs `dtls` removed). Sans-I/O, driven by l4/udp.rs. From
+# crates.io since v0.5.4 (a pinned git revision until then). Never `unstable-internals`: public API only.
+dtls13 = { version = "0.1.0", default-features = false, features = ["server", "client", "aws-lc-rs", "webpki", "mlkem", "dtls12"] }
 tokio-rustls = { version = "0.26.5", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
 webpki-roots = "1.0.9"
 x509-parser = { version = "0.18.1", features = ["verify"] }
