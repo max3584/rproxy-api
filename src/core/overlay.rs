@@ -800,6 +800,16 @@ mod tests {
 	}
 
 	#[test]
+	fn host_headers_are_the_files_names_too() {
+		let file = https_rule(Some("Header(`Host`, `hdr.test`) && PathPrefix(`/`)"));
+		let m = merge(&file, &passthrough(&["hdr.test", "custom.test"]), &Features::CURRENT).unwrap();
+		assert_eq!(left_out(&m), ["hdr.test"]);
+		let file = https_rule(Some("HeaderRegexp(`host`, `^h[.]test$`)"));
+		let m = merge(&file, &passthrough(&["**.other.test", "h.test", "custom.test"]), &Features::CURRENT).unwrap();
+		assert_eq!(left_out(&m), ["**.other.test", "h.test"]);
+	}
+
+	#[test]
 	fn http_rules_with_a_host_regexp_keep_wildcards_and_matching_names() {
 		let file = https_rule(Some("HostRegexp(`^[a-z]+[.]rx[.]test$`)"));
 		let m = merge(&file, &passthrough(&["*.other.test", "**.x.test", "a.rx.test", "custom.test"]), &Features::CURRENT).unwrap();

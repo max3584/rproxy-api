@@ -1490,7 +1490,8 @@ impl Registry {
 		routes: Vec<(Route, Resolved)>,
 		before: &[RouteTarget],
 		tls_from: usize,
-	) -> (Arc<Vec<RouteTarget>>, Vec<Resolver>) {
+		file_names: Option<Arc<Vec<String>>>,
+	) -> (Arc<crate::core::proxy::Routes>, Vec<Resolver>) {
 		let mut targets = vec![];
 		let mut resolvers = vec![];
 		for (i, (route, members)) in routes.into_iter().enumerate() {
@@ -1518,7 +1519,7 @@ impl Registry {
 				overlay: i >= tls_from,
 			});
 		}
-		(Arc::new(targets), resolvers)
+		(Arc::new(crate::core::proxy::Routes { list: targets, file_names }), resolvers)
 	}
 
 	/// Binds every port of the rule and starts serving. Called with the rules lock held.
@@ -1530,7 +1531,7 @@ impl Registry {
 		let key = spec.key;
 		let (idle_tx, idle_rx) = watch::channel(spec.udp_idle);
 		let overlay = prepared.overlay.take();
-		let (routes, route_resolvers) = self.install_routes(key, prepared.routes, &[], prepared.tls_from);
+		let (routes, route_resolvers) = self.install_routes(key, prepared.routes, &[], prepared.tls_from, prepared.file_names.take());
 		let kill = CancellationToken::new();
 		let events = Arc::new(watch::channel(0).0);
 		let (pool, backends) = self.install_pool(&spec, prepared.members, &events, &kill, None);
@@ -1540,7 +1541,6 @@ impl Registry {
 			pool: RwLock::new(pool),
 			pool_events: events,
 			routes: RwLock::new(routes),
-			file_names: RwLock::new(prepared.file_names.take()),
 			tls: RwLock::new(prepared.tls),
 			allow_from: RwLock::new(Arc::new(spec.allow_from.clone())),
 			proxy_protocol: crate::net::proxy_in::Slot::new(spec.proxy_protocol.clone()),
@@ -2096,12 +2096,14 @@ impl Registry {
 						r.rt.http_stats.retain(h);
 					}
 				}
-				*r.rt.file_names.write().unwrap() = prepared.file_names.take();
-				if tls_changed {
+				// the routes and the file's names that guard them go together (`Routes`): new names
+				// install the routes again too
+				let names_changed = r.rt.routes.read().unwrap().file_names != prepared.file_names;
+				if tls_changed || names_changed {
 					*r.rt.tls.write().unwrap() = prepared.tls;
 					r.stop_route_resolvers();
 					let before = r.rt.routes.read().unwrap().clone();
-					let (routes, resolvers) = self.install_routes(*key, prepared.routes, &before, prepared.tls_from);
+					let (routes, resolvers) = self.install_routes(*key, prepared.routes, &before, prepared.tls_from, prepared.file_names.take());
 					*r.rt.routes.write().unwrap() = routes;
 					r.route_resolvers = resolvers;
 				}

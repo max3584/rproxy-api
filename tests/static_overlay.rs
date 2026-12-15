@@ -908,7 +908,13 @@ async fn http_rules_with_a_host_regexp_refuse_overlay_wildcards() {
 	let port = free_port();
 	let mut file = https_file_rule(port, &front, a, f);
 	file["http"]["routes"].as_array_mut().unwrap().push(json!({"name": "rx", "match": "HostRegexp(`^[a-z]+[.]rx[.]test$`)", "service": "a"}));
+	// the Host header matched as a header is the file's name too
+	file["http"]["routes"].as_array_mut().unwrap().push(json!({"name": "hdr", "match": "Header(`Host`, `hdr.test`)", "service": "a",
+		"middlewares": ["only-lan"]}));
 	h.registry.load_static_labeled(requests(json!([file]))).await.unwrap();
+	let (status, v) = put_both(&h, port, passthrough(&["hdr.test"], p)).await;
+	assert_eq!((status, v["code"].as_str()), (StatusCode::CONFLICT, Some("overlay_conflict")), "{v}");
+	assert!(v["error"].as_str().unwrap().contains("Host"), "{v}");
 	for name in ["*.other.test", "**.test", "a.rx.test"] {
 		let (status, v) = put_both(&h, port, passthrough(&[name], p)).await;
 		assert_eq!((status, v["code"].as_str()), (StatusCode::CONFLICT, Some("overlay_conflict")), "{name}: {v}");

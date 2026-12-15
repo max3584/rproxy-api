@@ -314,7 +314,8 @@ impl Matcher {
 	}
 
 	/// The names of every `Host(...)` in the expression (anywhere, under `!` too) into `names`,
-	/// and its `HostRegexp`s into `regexps` (an overlay's passthrough names, v0.5.5).
+	/// and its `HostRegexp`s into `regexps` (an overlay's passthrough names, v0.5.5). `Header` /
+	/// `HeaderRegexp` on the `Host` header (HTTP/1.1's, matched as a header) count too.
 	pub fn hosts(&self, names: &mut Vec<String>, regexps: &mut Vec<Regex>) {
 		match self {
 			Matcher::And(a, b) | Matcher::Or(a, b) => {
@@ -324,6 +325,8 @@ impl Matcher {
 			Matcher::Not(a) => a.hosts(names, regexps),
 			Matcher::Host(hosts) => names.extend(hosts.iter().cloned()),
 			Matcher::HostRegexp(re) => regexps.push(re.clone()),
+			Matcher::Header(name, value) if name.eq_ignore_ascii_case("host") => names.push(lower(strip_port(value)).into_owned()),
+			Matcher::HeaderRegexp(name, re) if name.eq_ignore_ascii_case("host") => regexps.push(re.clone()),
 			_ => {}
 		}
 	}
@@ -407,8 +410,15 @@ mod tests {
 		assert_eq!(names, ["a.test", "*.b.test", "c.test"]);
 		assert_eq!(regexps.len(), 1);
 		let (mut names, mut regexps) = (vec![], vec![]);
-		Matcher::parse("PathPrefix(`/`)").unwrap().hosts(&mut names, &mut regexps);
+		Matcher::parse("PathPrefix(`/`) && Header(`X-Host`, `x.test`)").unwrap().hosts(&mut names, &mut regexps);
 		assert!(names.is_empty() && regexps.is_empty());
+		// the Host header matched as a header (HTTP/1.1)
+		let (mut names, mut regexps) = (vec![], vec![]);
+		Matcher::parse("Header(`HOST`, `Admin.test:443`) || HeaderRegexp(`host`, `^e`) || Header(`Host`, `b.test`)")
+			.unwrap()
+			.hosts(&mut names, &mut regexps);
+		assert_eq!(names, ["admin.test", "b.test"]);
+		assert_eq!(regexps.len(), 1);
 	}
 
 	#[test]
