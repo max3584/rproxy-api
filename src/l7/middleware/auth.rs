@@ -325,11 +325,33 @@ pub struct BasicAuth {
 	pub keep_authorization: bool,
 	/// Header that tells the backend who signed in.
 	pub user_header: Option<HeaderName>,
-	/// sha256(user:password) of recent successes, for the current users file.
+	/// `credentials_key(user, password)` of recent successes, for the current users file.
 	cache: Mutex<(usize, HashMap<[u8; 32], String>)>,
-	/// bcrypt checks going on, by sha256(user:password) and the users file (#356): requests
+	/// bcrypt checks going on, by `credentials_key(user, password)` and the users file (#356): requests
 	/// with the same credentials at once share one check (a cold cache does not queue them all).
 	checking: Mutex<HashMap<[u8; 32], Checking>>,
+}
+
+/// The key of a user and password in the caches of `BasicAuth`: HMAC-SHA256 with a key made
+/// at random once per process, so a key in memory is not a plain hash of the password that
+/// could be checked against guesses offline (a CodeQL finding, `rust/weak-sensitive-data-hashing`).
+/// It never leaves the process.
+fn credentials_key(user: &str, password: &str) -> [u8; 32] {
+	static KEY: std::sync::OnceLock<ring::hmac::Key> = std::sync::OnceLock::new();
+	let key = KEY.get_or_init(|| {
+		let mut seed = [0u8; 32];
+		// the system's random source does not fail on Linux once booted; a failure would only
+		// leave the seed at zero, which still keys the HMAC (no worse than the plain hash)
+		let _ = ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut seed);
+		ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &seed)
+	});
+	let mut ctx = ring::hmac::Context::with_key(key);
+	ctx.update(user.as_bytes());
+	ctx.update(b":");
+	ctx.update(password.as_bytes());
+	let mut out = [0u8; 32];
+	out.copy_from_slice(ctx.sign().as_ref());
+	out
 }
 
 /// The result of a bcrypt check several requests wait for (None: `Busy`).
@@ -418,7 +440,7 @@ impl BasicAuth {
 	pub async fn check(&self, headers: &HeaderMap) -> BasicVerdict {
 		let Some(users) = self.users.get() else { return BasicVerdict::Unavailable };
 		let Some((user, password)) = basic_credentials(headers) else { return BasicVerdict::Deny("no_credentials") };
-		let key: [u8; 32] = Sha256::digest(format!("{user}:{password}").as_bytes()).into();
+		let key = credentials_key(&user, &password);
 		let generation = Arc::as_ptr(&users) as usize;
 		{
 			let c = self.cache.lock().unwrap();
@@ -660,6 +682,18 @@ mod tests {
 		let p = dir.join("file");
 		std::fs::write(&p, text).unwrap();
 		p
+	}
+
+	#[test]
+	fn credentials_keys_are_keyed_hashes() {
+		use sha2::{Digest, Sha256};
+		let k = credentials_key("alice", "secret");
+		assert_eq!(k, credentials_key("alice", "secret"));
+		assert_ne!(k, credentials_key("alice", "secreu"));
+		assert_ne!(k, credentials_key("alicese", "cret"));
+		// not the plain hash of the credentials
+		let plain: [u8; 32] = Sha256::digest(b"alice:secret").into();
+		assert_ne!(k, plain);
 	}
 
 	#[test]
