@@ -224,6 +224,11 @@ pub struct InvalidSnapshot {
 	pub created_at: u64,
 	#[serde(default)]
 	pub persisted: bool,
+	/// The row's `updated_by` and `updated_at` (v0.5.5); empty from an older process.
+	#[serde(default)]
+	pub updated_by: String,
+	#[serde(default)]
+	pub updated_at: u64,
 }
 
 /// The token that created a rule through the API (#323).
@@ -232,6 +237,14 @@ pub struct RuleOwner {
 	pub protocol: crate::core::rule::Protocol,
 	pub listen: std::net::SocketAddr,
 	pub by: String,
+	/// When, and who changed it last (v0.5.5, the view of `dynamic` rules); 0 and empty from an
+	/// older process (not shown).
+	#[serde(default)]
+	pub created_at: u64,
+	#[serde(default)]
+	pub updated_by: String,
+	#[serde(default)]
+	pub updated_at: u64,
 }
 
 /// A rule set (`PUT /rulesets/{name}`, #28) as handed over.
@@ -606,11 +619,23 @@ async fn snapshot(registry: &Registry) -> State {
 				created_by: view.and_then(|v| v.created_by.clone()).unwrap_or_default(),
 				created_at: view.and_then(|v| v.created_at).unwrap_or(0),
 				persisted: view.and_then(|v| v.persisted).unwrap_or(false),
+				updated_by: view.and_then(|v| v.updated_by.clone()).unwrap_or_default(),
+				updated_at: view.and_then(|v| v.updated_at).unwrap_or(0),
 			})
 		})
 		.collect();
-	let owners =
-		registry.owners().into_iter().map(|(k, by)| RuleOwner { protocol: k.protocol, listen: k.listen, by }).collect();
+	let owners = registry
+		.made()
+		.into_iter()
+		.map(|(k, m)| RuleOwner {
+			protocol: k.protocol,
+			listen: k.listen,
+			by: m.created_by,
+			created_at: m.created_at,
+			updated_by: m.updated_by,
+			updated_at: m.updated_at,
+		})
+		.collect();
 	let mut rulesets = vec![];
 	for summary in registry.list_rulesets().await {
 		if let Ok(set) = registry.get_ruleset(&summary.name).await {
@@ -868,6 +893,8 @@ impl State {
 							created_by: view["created_by"].as_str().unwrap_or_default().to_string(),
 							created_at: view["created_at"].as_u64().unwrap_or(0),
 							persisted: view["persisted"].as_bool().unwrap_or(false),
+							updated_by: view["updated_by"].as_str().unwrap_or_default().to_string(),
+							updated_at: view["updated_at"].as_u64().unwrap_or(0),
 						},
 					);
 				}
@@ -895,7 +922,13 @@ impl State {
 				if let (Some(store), Ok(listen)) = (registry.persist(), crate::core::rule::parse_listen(&req.listen_addr, req.listen_port)) {
 					store.adopt(
 						Key { protocol: req.protocol, listen },
-						crate::config::persist::Meta { created_by: inv.created_by.clone(), created_at: inv.created_at, persisted: inv.persisted },
+						crate::config::persist::Meta {
+							created_by: inv.created_by.clone(),
+							created_at: inv.created_at,
+							persisted: inv.persisted,
+							updated_by: inv.updated_by.clone(),
+							updated_at: inv.updated_at,
+						},
 					);
 				}
 			}
@@ -906,7 +939,15 @@ impl State {
 		for o in &self.owners {
 			let key = Key { protocol: o.protocol, listen: o.listen };
 			if present.iter().any(|v| v.protocol == key.protocol && crate::core::rule::parse_listen(&v.listen_addr, v.listen_port).ok() == Some(key.listen)) {
-				registry.set_owner(key, &o.by);
+				registry.set_made(
+					key,
+					crate::core::registry::Made {
+						created_by: o.by.clone(),
+						created_at: o.created_at,
+						updated_by: o.updated_by.clone(),
+						updated_at: o.updated_at,
+					},
+				);
 			}
 		}
 		self.restore_rulesets(registry).await;
@@ -963,6 +1004,7 @@ impl State {
 				dry_run: false,
 				by: &set.updated_by,
 				admin: true,
+				group: None,
 				owner: Some(owner),
 				may_use_ports: &|_, _| true,
 				limits: None,

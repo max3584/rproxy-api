@@ -13,7 +13,8 @@
 //! - A key or secret file (`FileRef::is_secret`) another owner's rule names (a rule of
 //!   another token, of a rule set of another token, of the settings file, or one restored
 //!   without a known creator) is refused unless the token has `admin` (`409 file_in_use`,
-//!   #323), without saying whose. A PATCH or a rule set's PUT may keep the files the rules
+//!   #323), without saying whose. The tokens of the token's `group` count as the same owner
+//!   (v0.5.5). A PATCH or a rule set's PUT may keep the files the rules
 //!   it replaces name already. Checks run one at a
 //!   time (`CHECKS`); a change that passed registers its files (`Intent`) until it is
 //!   made, so a change checked meanwhile compares with them too. The change itself
@@ -111,8 +112,8 @@ pub async fn check(
 		.collect();
 	let mine: Vec<FileRef> = rules.iter().flat_map(|(_, refs)| refs.iter().cloned()).collect();
 	// a token with admin may name any owner's files
-	let who = (!principal.has(crate::control::auth::Scope::Admin)).then(|| principal.name.clone());
-	tokio::task::spawn_blocking(move || judge(&entries, &rules, &existing, &kept, who.as_deref()))
+	let who = (!principal.has(crate::control::auth::Scope::Admin)).then(|| principal.clone());
+	tokio::task::spawn_blocking(move || judge(&entries, &rules, &existing, &kept, who.as_ref()))
 		.await
 		.unwrap_or_else(|e| Err(ApiError::internal(format!("checking the files did not finish: {e}"))))?;
 	Ok(register(&principal.name, mine))
@@ -123,7 +124,7 @@ fn judge(
 	rules: &[(String, Vec<FileRef>)],
 	existing: &[(String, Owner, FileRef)],
 	kept: &[FileRef],
-	who: Option<&str>,
+	who: Option<&Principal>,
 ) -> Result<(), ApiError> {
 	for (label, refs) in rules {
 		for f in refs {
@@ -135,8 +136,8 @@ fn judge(
 			}
 		}
 	}
-	if let Some(name) = who {
-		owners(rules, existing, kept, name)?;
+	if let Some(principal) = who {
+		owners(rules, existing, kept, principal)?;
 	}
 	let existing: Vec<(String, FileRef)> = existing.iter().map(|(rule, _, f)| (rule.clone(), f.clone())).collect();
 	// OIDC client secrets: against each other and every other rule's files
@@ -175,11 +176,17 @@ fn judge(
 }
 
 /// Key and secret files of other owners' rules (#323): refused, saying nothing of the
-/// other rule (its key, owner, field). Files the replaced rules name already stay.
-fn owners(rules: &[(String, Vec<FileRef>)], existing: &[(String, Owner, FileRef)], kept: &[FileRef], name: &str) -> Result<(), ApiError> {
+/// other rule (its key, owner, field). Files the replaced rules name already stay. The tokens of
+/// the token's group are the same owner (v0.5.5).
+fn owners(
+	rules: &[(String, Vec<FileRef>)],
+	existing: &[(String, Owner, FileRef)],
+	kept: &[FileRef],
+	principal: &Principal,
+) -> Result<(), ApiError> {
 	let theirs: Vec<Resolved> = existing
 		.iter()
-		.filter(|(_, owner, f)| f.is_secret() && !owner.is(name))
+		.filter(|(_, owner, f)| f.is_secret() && !matches!(owner, Owner::Token(t) if principal.same_owner(t)))
 		.map(|(_, _, f)| protected::resolve(std::path::Path::new(&f.path)))
 		.collect();
 	if theirs.is_empty() {

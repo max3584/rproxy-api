@@ -660,24 +660,29 @@ async fn rules_survive_a_restart_with_mariadb() {
 		assert_eq!(r.status(), StatusCode::CREATED);
 		let v: Value = r.json().await.unwrap();
 		assert_eq!((&v["origin"], &v["persisted"]), (&json!("api"), &json!(true)), "{v}\n{}", rp.log());
+		// v0.5.5: changed by another token (admin): updated_by in the view and the row
 		let r = client
 			.patch(format!("{base}/rules/tcp/127.0.0.1/{stored}"))
-			.bearer_auth("ci")
+			.bearer_auth("root")
 			.json(&json!({"remote_addr": "127.0.0.1", "remote_port": backend.port(), "udp_idle_secs": 77}))
 			.send()
 			.await
 			.unwrap();
 		assert_eq!(r.status(), StatusCode::OK);
+		let v: Value = r.json().await.unwrap();
+		assert_eq!((&v["created_by"], &v["updated_by"]), (&json!("ci"), &json!("root")), "{v}");
 	}
-	let row: (String, String, i64) = sqlx::query_as(
-		"SELECT CAST(spec AS CHAR), created_by, CAST(spec_version AS SIGNED) FROM rproxy_rules WHERE node = 'node-a' AND listen_port = ?",
+	let row: (String, String, i64, String) = sqlx::query_as(
+		"SELECT CAST(spec AS CHAR), created_by, CAST(spec_version AS SIGNED), updated_by FROM rproxy_rules WHERE node = 'node-a' AND listen_port = ?",
 	)
 	.bind(u32::from(stored))
 	.fetch_one(&pool)
 	.await
 	.unwrap();
 	let spec: Value = serde_json::from_str(&row.0).unwrap();
-	assert_eq!((&spec["udp_idle_secs"], row.1.as_str(), row.2), (&json!(77), "ci", 1), "{spec}");
+	assert_eq!((&spec["udp_idle_secs"], row.1.as_str(), row.2, row.3.as_str()), (&json!(77), "ci", 1, "root"), "{spec}");
+	// what the view shows only is not in the stored body
+	assert!(spec.get("etag").is_none() && spec.get("updated_by").is_none(), "{spec}");
 
 	{
 		let rp = Rproxy::start(&dir, api_port, &url, "second");
@@ -685,6 +690,7 @@ async fn rules_survive_a_restart_with_mariadb() {
 		let get = |port: u16| client.get(format!("{base}/rules/tcp/127.0.0.1/{port}")).bearer_auth("ci").send();
 		let v: Value = get(stored).await.unwrap().json().await.unwrap();
 		assert_eq!((&v["origin"], &v["persisted"], &v["created_by"], &v["udp_idle_secs"]), (&json!("api"), &json!(true), &json!("ci"), &json!(77)), "{v}");
+		assert!(v["updated_by"] == "root" && v["updated_at"].as_u64().is_some(), "read back from the row: {v}");
 		let v: Value = get(conflict).await.unwrap().json().await.unwrap();
 		assert_eq!(v["origin"], "dynamic", "the UI's rule: {v}");
 		assert_eq!(get(elsewhere).await.unwrap().status(), StatusCode::NOT_FOUND, "another node's row");

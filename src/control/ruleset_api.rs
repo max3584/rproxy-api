@@ -92,13 +92,30 @@ pub async fn get(State(state): State<Arc<AppState>>, Path(name): Path<String>) -
 
 /// `event = "audit"` for a change to a rule set.
 fn audit(principal: &Principal, client: &Client, action: &str, name: &str, outcome: Result<(), &'static str>) {
+	audit_of(principal, client, action, name, outcome, None);
+}
+
+/// `audit` with the set's owner when it is another token's (v0.5.5, `created_by`), and the
+/// token's `group`.
+fn audit_of(principal: &Principal, client: &Client, action: &str, name: &str, outcome: Result<(), &'static str>, owner: Option<&str>) {
 	let (outcome, code) = match outcome {
 		Ok(()) => ("ok", ""),
 		// the token's scopes and limits, a protected file (#319)
 		Err(code @ ("forbidden" | "protected_file" | "file_not_allowed")) => ("forbidden", code),
 		Err(code) => ("error", code),
 	};
-	info!(event = "audit", token = %principal.name, client = %client.0, action, rule = "", ruleset = name, outcome, code);
+	let created_by = owner.filter(|o| !o.is_empty() && *o != principal.name);
+	info!(event = "audit", token = %principal.name, client = %client.0, action, rule = "", ruleset = name, outcome, code,
+		group = principal.group(), created_by);
+}
+
+/// Whether a set's owner is of the token's group (v0.5.5), noting the owner for the audit; None
+/// for a token that is neither in a group nor `admin` (the refusal names the owner, as before).
+fn set_group<'a>(principal: &'a Principal, whose: &'a super::api::Whose) -> Option<impl Fn(&str) -> bool + Send + Sync + 'a> {
+	(principal.group().is_some() || principal.has(crate::control::auth::Scope::Admin)).then_some(move |owner: &str| {
+		whose.note(owner);
+		principal.same_owner(owner)
+	})
 }
 
 pub async fn put(
@@ -151,11 +168,14 @@ pub async fn put(
 			max_rulesets: principal.max_rulesets,
 			freebind: principal.may_freebind(true),
 		});
+		let whose = super::api::Whose::default();
+		let group = set_group(&principal, &whose);
 		let opts = PutOptions {
 			if_match: if_match.as_deref(),
 			dry_run,
 			by: &principal.name,
 			admin,
+			group: group.as_ref().map(|g| g as ruleset::Group<'_>),
 			owner: None,
 			may_use_ports: &may_use_ports,
 			limits,
@@ -176,7 +196,7 @@ pub async fn put(
 		let result = state.registry.put_ruleset(&name, req, opts).await;
 		drop(files);
 		if !dry_run {
-			audit(&principal, &client, "ruleset.put", &name, result.as_ref().map(|_| ()).map_err(|e| e.error.code));
+			audit_of(&principal, &client, "ruleset.put", &name, result.as_ref().map(|_| ()).map_err(|e| e.error.code), whose.get().as_deref());
 		}
 		let mut applied = result?;
 		if !dry_run {
@@ -224,8 +244,11 @@ pub async fn delete(
 		if let Some(store) = &store {
 			store.check_backlog(principal.has(crate::control::auth::Scope::Admin))?;
 		}
-		let result = state.registry.take_ruleset(&name, if_match.as_deref(), &may_use_ports, (&principal.name, admin)).await;
-		audit(&principal, &client, "ruleset.delete", &name, result.as_ref().map(|_| ()).map_err(|e| e.code));
+		let whose = super::api::Whose::default();
+		let group = set_group(&principal, &whose);
+		let group = group.as_ref().map(|g| g as ruleset::Group<'_>);
+		let result = state.registry.take_ruleset(&name, if_match.as_deref(), &may_use_ports, (&principal.name, admin, group)).await;
+		audit_of(&principal, &client, "ruleset.delete", &name, result.as_ref().map(|_| ()).map_err(|e| e.code), whose.get().as_deref());
 		let taken = result?;
 		// the row's deletion is queued now; the drain holds up no other change (nor the end of a live upgrade)
 		let queued = match &store {

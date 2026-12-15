@@ -429,16 +429,27 @@ struct SetState {
 }
 
 /// A token other than the set's owner may change it only with `admin` (security review M3;
-/// `403 not_owner` as rules and overlays, #401).
-fn check_owner(name: &str, current: Option<&SetState>, by: &str, admin: bool) -> Result<(), ApiError> {
+/// `403 not_owner` as rules and overlays, #401) or when the owner is of its group (`group`,
+/// v0.5.5: told the owner of every set of another token, so the audit can say whose it was).
+fn check_owner(name: &str, current: Option<&SetState>, by: &str, admin: bool, group: Option<Group<'_>>) -> Result<(), ApiError> {
 	match current {
-		Some(s) if s.owner != by && !admin => Err(ApiError::not_owner(format!(
-			"rule set {name:?} belongs to token {:?}; only it or an admin token may change it",
-			s.owner
-		))),
+		Some(s) if s.owner != by => {
+			let in_group = group.is_some_and(|g| g(&s.owner));
+			if admin || in_group {
+				return Ok(());
+			}
+			// the owner's name only to a token without a group (as before): not who is in a group
+			Err(ApiError::not_owner(match group {
+				Some(_) => format!("rule set {name:?} belongs to another token (outside this token's group); only it, its group or an admin token may change it"),
+				None => format!("rule set {name:?} belongs to token {:?}; only it or an admin token may change it", s.owner),
+			}))
+		}
 		_ => Ok(()),
 	}
 }
+
+/// Whether the owner of a set (a token's name) is of the changing token's group (v0.5.5).
+pub type Group<'a> = &'a (dyn Fn(&str) -> bool + Send + Sync);
 
 /// Every rule set, by name. Changes to sets run one at a time (`write` is
 /// held through a whole PUT or DELETE); reads do not wait for them.
@@ -478,7 +489,7 @@ pub fn spec_json(spec: &RuleSpec) -> serde_json::Value {
 	if let Some(map) = v.as_object_mut() {
 		for k in [
 			"state", "error", "resolved", "connections", "all_targets_down", "down_services", "stats", "started_at", "cert_status",
-			"acme", "conditions", "persisted", "created_by", "created_at", "origin", "ruleset",
+			"acme", "conditions", "persisted", "created_by", "created_at", "updated_by", "updated_at", "etag", "origin", "ruleset",
 		] {
 			map.remove(k);
 		}
@@ -487,7 +498,7 @@ pub fn spec_json(spec: &RuleSpec) -> serde_json::Value {
 }
 
 /// The same JSON with the keys of every object in order.
-fn sorted(v: serde_json::Value) -> serde_json::Value {
+pub(crate) fn sorted(v: serde_json::Value) -> serde_json::Value {
 	use serde_json::Value;
 	match v {
 		Value::Object(map) => {
@@ -548,6 +559,9 @@ pub struct PutOptions<'a> {
 	pub by: &'a str,
 	/// The token has `admin`: it may change sets of other tokens.
 	pub admin: bool,
+	/// Whether a set's owner is of the token's group (v0.5.5): it may change that set too, within
+	/// its own limits. None: no group (as before).
+	pub group: Option<Group<'a>>,
 	/// The owner to keep (handoff); None: the set's own, or `by` for a new set.
 	pub owner: Option<&'a str>,
 	/// The token's `allow_listen_ports`: (first, last) of a rule's ports.
@@ -628,8 +642,10 @@ impl Registry {
 			kept.map(|c| quota::sockets(&c.spec)).sum::<usize>() + specs.iter().map(|(_, s)| quota::sockets(s)).sum::<usize>() + http01;
 		quota::check_process(rules_after, rules_after.saturating_sub(current.len()), sockets_after, sockets_after.saturating_sub(sockets_before))?;
 		let owner = current_set.map(|s| s.owner.as_str()).or(opts.owner).unwrap_or(opts.by);
-		if owner == opts.by {
-			let token = crate::net::protected::Owner::Token(opts.by.to_string());
+		// the rules are the owner's (v0.5.5: a token of its group changing the set counts them
+		// against its own max_rules, the limits staying the changing token's)
+		if owner == opts.by || (!opts.admin && opts.group.is_some_and(|g| g(owner))) {
+			let token = crate::net::protected::Owner::Token(owner.to_string());
 			let mine = |c: &&Current| !ours(c) && self.owner_of(&c.spec) == token;
 			let before = current.values().filter(|c| ours(c)).count();
 			let after = current.values().filter(mine).count() + specs.len();
@@ -696,7 +712,7 @@ impl Registry {
 		may_use_ports: &(dyn Fn(u16, u16) -> bool + Send + Sync),
 		who: (&str, bool),
 	) -> Result<usize, ApiError> {
-		let taken = self.take_ruleset(name, if_match_header, may_use_ports, who).await?;
+		let taken = self.take_ruleset(name, if_match_header, may_use_ports, (who.0, who.1, None)).await?;
 		Ok(self.stop_ruleset(taken, drain).await)
 	}
 
@@ -709,12 +725,12 @@ impl Registry {
 		name: &str,
 		if_match_header: Option<&str>,
 		may_use_ports: &(dyn Fn(u16, u16) -> bool + Send + Sync),
-		(by, admin): (&str, bool),
+		(by, admin, group): (&str, bool, Option<Group<'_>>),
 	) -> Result<TakenSet, ApiError> {
 		validate_name(name)?;
 		let write = self.rulesets.write.lock().await;
 		let current = self.rulesets.get(name).ok_or_else(|| ApiError::not_found(format!("no rule set {name:?}")))?;
-		check_owner(name, Some(&current), by, admin)?;
+		check_owner(name, Some(&current), by, admin, group)?;
 		check_if_match(if_match_header, Some(&current))?;
 		let entries: Vec<(Key, Entry)> = {
 			let mut rules = self.rules.lock().await;
@@ -764,7 +780,7 @@ impl Registry {
 		req.validate_shape()?;
 		let write = self.rulesets.write.lock().await;
 		let current_set = self.rulesets.get(name);
-		check_owner(name, current_set.as_ref(), opts.by, opts.admin)?;
+		check_owner(name, current_set.as_ref(), opts.by, opts.admin, opts.group)?;
 		check_if_match(opts.if_match, current_set.as_ref())?;
 		if let Some(s) = &current_set {
 			if req.generation < s.generation {
@@ -1044,6 +1060,7 @@ impl Registry {
 					dry_run: false,
 					by: &set.updated_by,
 					admin: true,
+					group: None,
 					owner: Some(&set.owner),
 					may_use_ports: &everything,
 					limits: None,

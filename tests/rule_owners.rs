@@ -324,3 +324,239 @@ async fn the_owner_is_checked_again_under_the_rules_lock() {
 	assert_eq!(call(&h, Method::DELETE, &rule_path(port), "root", None).await.0, StatusCode::NO_CONTENT);
 	std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// v0.5.5 (`features.token_groups`): `dev` and `prod` are the group `gate`, `narrow` is of the
+/// group too but limited to other ports, `small` too but to one rule, `other` has no group,
+/// `root` is `admin`.
+fn write_group_tokens(file: &Path, prod_group: Option<&str>, with_dev: bool) {
+	let mut text = String::from("tokens:\n");
+	if with_dev {
+		text += &format!("  - {{name: dev, sha256: {}, scopes: [rules:read, rules:write], group: gate}}\n", sha("dev"));
+	}
+	let group = prod_group.map(|g| format!(", group: {g}")).unwrap_or_default();
+	text += &format!("  - {{name: prod, sha256: {}, scopes: [rules:read, rules:write]{group}}}\n", sha("prod"));
+	text += &format!(
+		"  - {{name: narrow, sha256: {}, scopes: [rules:read, rules:write], allow_listen_ports: \"1-2\", max_rules: 1, group: gate}}\n",
+		sha("narrow")
+	);
+	text += &format!("  - {{name: small, sha256: {}, scopes: [rules:read, rules:write], max_rules: 1, group: gate}}\n", sha("small"));
+	text += &format!("  - {{name: other, sha256: {}, scopes: [rules:read, rules:write]}}\n", sha("other"));
+	text += &format!("  - {{name: root, sha256: {}, scopes: [admin]}}\n", sha("root"));
+	std::fs::write(file, text).unwrap();
+}
+
+async fn with_groups(tag: &str) -> (Harness, PathBuf) {
+	let dir = workdir(tag);
+	let file = dir.join("tokens.yaml");
+	write_group_tokens(&file, Some("gate"), true);
+	(harness_with(Tokens::from_file(file).unwrap()).await, dir)
+}
+
+/// The tokens of a group change and delete each other's rules (dry runs too); a token outside
+/// it is `403 not_owner` without learning whose; the owner stays; `updated_by` and the audit
+/// say who changed it.
+#[tokio::test]
+async fn tokens_of_a_group_change_each_others_rules() {
+	logs::capture();
+	let (h, dir) = with_groups("group-rules").await;
+	let backend = tcp_backend("G:").await;
+	let port = free_port();
+	let (status, v) = call(&h, Method::POST, "/rules", "dev", Some(rule("tcp", port, backend))).await;
+	assert_eq!((status, &v["created_by"], &v["updated_by"]), (StatusCode::CREATED, &json!("dev"), &json!("dev")), "{v}");
+	let path = rule_path(port);
+
+	let (status, v) = call(&h, Method::PATCH, &format!("{path}?dry_run=true"), "prod", Some(targets(backend))).await;
+	assert_eq!(status, StatusCode::OK, "{v}");
+	let (status, v) = call(&h, Method::PATCH, &path, "prod", Some(targets(backend))).await;
+	assert_eq!((status, &v["created_by"], &v["updated_by"]), (StatusCode::OK, &json!("dev"), &json!("prod")), "{v}");
+	assert!(v["updated_at"].as_u64().is_some_and(|t| t >= v["created_at"].as_u64().unwrap()), "{v}");
+	let line = logs::wait_for("prod's update", |l| l["event"] == "audit" && l["action"] == "update" && l["rule"] == format!("tcp/127.0.0.1:{port}")).await;
+	assert_eq!((&line["token"], &line["group"], &line["created_by"]), (&json!("prod"), &json!("gate"), &json!("dev")), "{line}");
+
+	// outside the group: refused, and the message names neither the owner nor the group
+	for (method, p) in [(Method::PATCH, path.clone()), (Method::DELETE, path.clone()), (Method::DELETE, format!("{path}?dry_run=true"))] {
+		let body = (method == Method::PATCH).then(|| targets(backend));
+		let (status, v) = call(&h, method.clone(), &p, "other", body).await;
+		not_owner((status, v.clone()), "other");
+		assert!(!v["error"].as_str().unwrap().contains("dev") && !v["error"].as_str().unwrap().contains("gate"), "{v}");
+	}
+	// the owner's own change: no created_by in the audit
+	let (status, _) = call(&h, Method::PATCH, &path, "dev", Some(targets(backend))).await;
+	assert_eq!(status, StatusCode::OK);
+	let own = logs::wait_for("dev's update", |l| {
+		l["event"] == "audit" && l["action"] == "update" && l["token"] == "dev" && l["rule"] == format!("tcp/127.0.0.1:{port}")
+	})
+	.await;
+	assert!(own.get("created_by").is_none() && own["group"] == "gate", "{own}");
+
+	assert_eq!(call(&h, Method::DELETE, &format!("{path}?dry_run=true"), "prod", None).await.0, StatusCode::OK);
+	assert_eq!(call(&h, Method::DELETE, &path, "prod", None).await.0, StatusCode::NO_CONTENT);
+	let line = logs::wait_for("prod's delete", |l| l["event"] == "audit" && l["action"] == "delete" && l["rule"] == format!("tcp/127.0.0.1:{port}")).await;
+	assert_eq!((&line["outcome"], &line["created_by"]), (&json!("ok"), &json!("dev")), "{line}");
+
+	// a token without a group logs no group
+	let (status, _) = call(&h, Method::POST, "/rules", "other", Some(rule("tcp", port, backend))).await;
+	assert_eq!(status, StatusCode::CREATED);
+	assert_eq!(call(&h, Method::DELETE, &path, "root", None).await.0, StatusCode::NO_CONTENT);
+	let line = logs::wait_for("root's delete", |l| l["event"] == "audit" && l["action"] == "delete" && l["token"] == "root" && l["rule"] == format!("tcp/127.0.0.1:{port}")).await;
+	assert!(line.get("group").is_none() && line["created_by"] == "other", "{line}");
+	std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A group widens whose rules a token may change, not what it may do: the ports and
+/// `max_rules` stay the changing token's.
+#[tokio::test]
+async fn a_group_keeps_each_tokens_limits() {
+	let (h, dir) = with_groups("group-limits").await;
+	let backend = tcp_backend("N:").await;
+	let port = free_port();
+	let (status, v) = call(&h, Method::POST, "/rules", "dev", Some(rule("tcp", port, backend))).await;
+	assert_eq!(status, StatusCode::CREATED, "{v}");
+	// narrow is of the group, but the port is not one of its
+	let (status, v) = call(&h, Method::PATCH, &rule_path(port), "narrow", Some(targets(backend))).await;
+	assert_eq!((status, v["code"].as_str()), (StatusCode::FORBIDDEN, Some("forbidden")), "{v}");
+	let (status, v) = call(&h, Method::DELETE, &rule_path(port), "narrow", None).await;
+	assert_eq!((status, v["code"].as_str()), (StatusCode::FORBIDDEN, Some("forbidden")), "{v}");
+
+	// a set of dev's: prod may change it; its rules count to dev, and a PUT by small is held
+	// to small's max_rules (1) for them
+	let (a, b) = (free_port(), free_port());
+	let set = |g: u64, ports: &[u16]| json!({"generation": g, "rules": ports.iter().map(|p| rule("tcp", *p, backend)).collect::<Vec<_>>()});
+	let (status, v) = call(&h, Method::PUT, "/rulesets/gate-set", "dev", Some(set(1, &[a]))).await;
+	assert_eq!(status, StatusCode::OK, "{v}");
+	let (status, v) = call(&h, Method::PUT, "/rulesets/gate-set", "prod", Some(set(2, &[a, b]))).await;
+	assert_eq!(status, StatusCode::OK, "{v}");
+	let (_, set_view) = call(&h, Method::GET, "/rulesets/gate-set", "dev", None).await;
+	assert_eq!((&set_view["owner"], &set_view["updated_by"]), (&json!("dev"), &json!("prod")), "{set_view}");
+	let (status, v) = call(&h, Method::GET, "/rules", "root", None).await;
+	assert_eq!(status, StatusCode::OK);
+	let ours = v.as_array().unwrap().iter().filter(|r| r["ruleset"] == "gate-set").count();
+	assert_eq!(ours, 2);
+	let (status, v) = call(&h, Method::PUT, "/rulesets/gate-set", "small", Some(set(3, &[a, b, free_port()]))).await;
+	assert_eq!((status, v["code"].as_str()), (StatusCode::CONFLICT, Some("limit")), "{v}");
+	// a PUT that adds nothing is not held up by it
+	let (status, v) = call(&h, Method::PUT, "/rulesets/gate-set", "small", Some(set(3, &[a]))).await;
+	assert_eq!(status, StatusCode::OK, "{v}");
+	std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Rule sets and overlays of a token of the group are the group's; outside the group they are
+/// refused (`403 not_owner`).
+#[tokio::test]
+async fn sets_and_overlays_of_a_group() {
+	logs::capture();
+	let (h, dir) = with_groups("group-sets").await;
+	let backend = tcp_backend("S:").await;
+	let port = free_port();
+	let body = |g: u64| json!({"generation": g, "rules": [rule("tcp", port, backend)]});
+	let (status, v) = call(&h, Method::PUT, "/rulesets/gate/web", "dev", Some(body(1))).await;
+	assert_eq!(status, StatusCode::OK, "{v}");
+	let (status, v) = call(&h, Method::PUT, "/rulesets/gate/web", "prod", Some(body(2))).await;
+	assert_eq!(status, StatusCode::OK, "{v}");
+	let line = logs::wait_for("prod's set", |l| l["event"] == "audit" && l["action"] == "ruleset.put" && l["ruleset"] == "gate/web" && l["token"] == "prod").await;
+	assert_eq!((&line["group"], &line["created_by"]), (&json!("gate"), &json!("dev")), "{line}");
+	let (status, v) = call(&h, Method::PUT, "/rulesets/gate/web", "other", Some(body(3))).await;
+	not_owner((status, v.clone()), "other's PUT");
+	assert!(v["error"].as_str().unwrap().contains("\"dev\""), "a token without a group is told the owner as before: {v}");
+	not_owner(call(&h, Method::DELETE, "/rulesets/gate/web", "other", None).await, "other's DELETE");
+	assert_eq!(call(&h, Method::DELETE, "/rulesets/gate/web", "prod", None).await.0, StatusCode::NO_CONTENT);
+
+	// overlays
+	let (a, b) = (http_backend("A").await, http_backend("B").await);
+	let sport = free_port();
+	let file = json!({"protocol": "tcp", "listen_addr": "127.0.0.1", "listen_port": sport, "http": {
+		"routes": [{"name": "app", "match": "PathPrefix(`/app`)", "service": "a"}],
+		"services": {"a": {"servers": [{"url": format!("http://{a}")}]}}
+	}});
+	h.registry.load_static_labeled(vec![("rule #0".to_string(), serde_json::from_value::<RuleRequest>(file).unwrap())]).await.unwrap();
+	let overlay = |prio: u32| {
+		json!({"http": {
+			"routes": [{"name": "extra", "match": "PathPrefix(`/`)", "priority": prio, "service": "b"}],
+			"services": {"b": {"servers": [{"url": format!("http://{b}")}]}}
+		}})
+	};
+	let path = format!("/rules/tcp/127.0.0.1/{sport}/overlay");
+	let (status, v) = call(&h, Method::PUT, &path, "dev", Some(overlay(1))).await;
+	assert_eq!(status, StatusCode::CREATED, "{v}");
+	let (status, v) = call(&h, Method::PUT, &format!("{path}?dry_run=true"), "prod", Some(overlay(2))).await;
+	assert_eq!(status, StatusCode::OK, "{v}");
+	let (status, v) = call(&h, Method::PUT, &path, "prod", Some(overlay(2))).await;
+	assert_eq!((status, &v["created_by"], &v["updated_by"]), (StatusCode::OK, &json!("dev"), &json!("prod")), "{v}");
+	let line = logs::wait_for("prod's overlay", |l| l["event"] == "audit" && l["action"] == "overlay.put" && l["token"] == "prod" && l["rule"] == format!("tcp/127.0.0.1:{sport}")).await;
+	assert_eq!(line["created_by"], "dev", "{line}");
+	not_owner(call(&h, Method::PUT, &path, "other", Some(overlay(3))).await, "other's overlay PUT");
+	not_owner(call(&h, Method::DELETE, &path, "other", None).await, "other's overlay DELETE");
+	assert_eq!(call(&h, Method::DELETE, &format!("{path}?dry_run=true"), "prod", None).await.0, StatusCode::OK);
+	assert_eq!(call(&h, Method::DELETE, &path, "prod", None).await.0, StatusCode::NO_CONTENT);
+	std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Membership is the token file's as it is now: a token that leaves the group gets its own back,
+/// one that joins brings what it made before, and what a token removed from the file made is
+/// admin's alone.
+#[tokio::test]
+async fn the_group_follows_the_token_file() {
+	let dir = workdir("group-reload");
+	let file = dir.join("tokens.yaml");
+	write_group_tokens(&file, None, true);
+	let h = harness_with(Tokens::from_file(file.clone()).unwrap()).await;
+	let backend = tcp_backend("F:").await;
+	let (by_prod, by_dev) = (free_port(), free_port());
+	assert_eq!(call(&h, Method::POST, "/rules", "prod", Some(rule("tcp", by_prod, backend))).await.0, StatusCode::CREATED);
+	assert_eq!(call(&h, Method::POST, "/rules", "dev", Some(rule("tcp", by_dev, backend))).await.0, StatusCode::CREATED);
+	// prod is in no group yet
+	not_owner(call(&h, Method::PATCH, &rule_path(by_prod), "dev", Some(targets(backend))).await, "before prod joins");
+	// it joins: what it made before is the group's at once
+	write_group_tokens(&file, Some("gate"), true);
+	h.tokens.reload().unwrap();
+	assert_eq!(call(&h, Method::PATCH, &rule_path(by_prod), "dev", Some(targets(backend))).await.0, StatusCode::OK);
+	// it leaves for another group
+	write_group_tokens(&file, Some("elsewhere"), true);
+	h.tokens.reload().unwrap();
+	not_owner(call(&h, Method::PATCH, &rule_path(by_prod), "dev", Some(targets(backend))).await, "after prod left");
+	not_owner(call(&h, Method::PATCH, &rule_path(by_dev), "prod", Some(targets(backend))).await, "after prod left");
+	// dev is removed from the file: its rule is no group's
+	write_group_tokens(&file, Some("gate"), false);
+	h.tokens.reload().unwrap();
+	not_owner(call(&h, Method::PATCH, &rule_path(by_dev), "prod", Some(targets(backend))).await, "dev removed");
+	assert_eq!(call(&h, Method::DELETE, &rule_path(by_dev), "root", None).await.0, StatusCode::NO_CONTENT);
+	assert_eq!(call(&h, Method::DELETE, &rule_path(by_prod), "prod", None).await.0, StatusCode::NO_CONTENT);
+	std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The group's owner check under the rules lock (as #401's): a rule a token outside the group
+/// made on the key after the first check passed is neither changed nor deleted; one of the group
+/// is. The check judges by the token file the request was accepted with, also when the file is
+/// re-read in between.
+#[tokio::test]
+async fn the_group_is_checked_again_under_the_rules_lock() {
+	let dir = workdir("group-lock");
+	let file = dir.join("tokens.yaml");
+	write_group_tokens(&file, Some("gate"), true);
+	let h = harness_with(Tokens::from_file(file.clone()).unwrap()).await;
+	let backend = tcp_backend("K:").await;
+	let port = free_port();
+	let key = Key { protocol: Protocol::Tcp, listen: format!("127.0.0.1:{port}").parse().unwrap() };
+	let prod = h.tokens.authenticate(Some("Bearer prod")).unwrap();
+	let as_prod = |owner: &Owner| if prod.may_change(owner) { Ok(()) } else { Err(ApiError::not_owner("not prod's group's")) };
+	// other's rule took the key after prod's first check
+	assert_eq!(call(&h, Method::POST, "/rules", "other", Some(rule("tcp", port, backend))).await.0, StatusCode::CREATED);
+	let req: UpdateRequest = serde_json::from_value(json!({"remote_addr": "127.0.0.1", "remote_port": 9})).unwrap();
+	assert_eq!(h.registry.update_as(&key, req.clone(), Some(&as_prod)).await.expect_err("refused").code, "not_owner");
+	assert_eq!(h.registry.take_as(&key, Some(&as_prod)).await.err().expect("refused").code, "not_owner");
+	assert_eq!(call(&h, Method::DELETE, &rule_path(port), "other", None).await.0, StatusCode::NO_CONTENT);
+	// dev's rule passes; the file re-read meanwhile without the group does not change this request's answer
+	assert_eq!(call(&h, Method::POST, "/rules", "dev", Some(rule("tcp", port, backend))).await.0, StatusCode::CREATED);
+	write_group_tokens(&file, None, true);
+	h.tokens.reload().unwrap();
+	h.registry.update_as(&key, req, Some(&as_prod)).await.unwrap();
+	h.registry.stop_taken(h.registry.take_as(&key, Some(&as_prod)).await.unwrap(), None).await;
+	std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn the_group_features_are_announced() {
+	let h = harness().await;
+	let (_, caps) = h.get("/capabilities").await;
+	assert_eq!((&caps["features"]["token_groups"], &caps["features"]["rule_etag"]), (&json!(true), &json!(true)), "{caps}");
+}

@@ -229,6 +229,7 @@ async fn restored_sets_keep_names_the_api_refuses() {
 		dry_run: false,
 		by: "ci",
 		admin: true,
+		group: None,
 		owner: Some("ci"),
 		may_use_ports: &|_, _| true,
 		limits: None,

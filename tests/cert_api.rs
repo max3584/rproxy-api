@@ -637,3 +637,49 @@ async fn key_files_keep_to_their_owner() {
 	assert_eq!(print, sha(issued.der().as_ref()));
 	fs::remove_dir_all(work).unwrap();
 }
+
+/// v0.5.5: the tokens of a group are one owner for key and secret files (#323): a member may
+/// name a key another member's rule names; a token outside the group may not (`409 file_in_use`).
+#[tokio::test]
+async fn key_files_are_shared_within_a_group() {
+	let work = std::env::temp_dir().join(format!("rproxy-certs-group-{}", std::process::id()));
+	let _ = fs::remove_dir_all(&work);
+	fs::create_dir_all(&work).unwrap();
+	let tokens = work.join("tokens.yaml");
+	fs::write(
+		&tokens,
+		format!(
+			"tokens:\n  - {{name: dev, sha256: {}, scopes: [rules:write, rules:read], group: gate}}\n  - {{name: prod, sha256: {}, scopes: [rules:write, rules:read], group: gate}}\n  - {{name: other, sha256: {}, scopes: [rules:write, rules:read], group: else}}\n",
+			token_sha("dev"),
+			token_sha("prod"),
+			token_sha("other")
+		),
+	)
+	.unwrap();
+	let h = harness_with(Tokens::from_file(tokens).unwrap()).await;
+	let pki = Pki::new("certs-group");
+	let issued = pki.server("g.pem", &["g.test"]);
+	let cert = pki.write("g.crt", &issued.cert.pem());
+	let key = pki.write("g.key", &issued.key.serialize_pem());
+	let backend = tcp_backend("GK:").await;
+	let files_rule = |port: u16| {
+		let mut r = rule("tcp", port, backend);
+		r["tls"] = json!({"mode": "terminate", "certificates": [{"cert_file": cert, "key_file": key}]});
+		r
+	};
+	let post = |token: &'static str, body: Value| {
+		let req = h.http.post(format!("{}/rules", h.base)).bearer_auth(token).json(&body);
+		async move {
+			let r = req.send().await.unwrap();
+			let status = r.status();
+			(status, r.json::<Value>().await.unwrap_or(Value::Null))
+		}
+	};
+	let (status, v) = post("dev", files_rule(free_port())).await;
+	assert_eq!(status, StatusCode::CREATED, "{v}");
+	let (status, v) = post("prod", files_rule(free_port())).await;
+	assert_eq!(status, StatusCode::CREATED, "the same group: {v}");
+	let (status, v) = post("other", files_rule(free_port())).await;
+	assert_eq!((status, v["code"].as_str()), (StatusCode::CONFLICT, Some("file_in_use")), "another group: {v}");
+	fs::remove_dir_all(&work).unwrap();
+}

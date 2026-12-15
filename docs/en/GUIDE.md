@@ -976,6 +976,7 @@ These are the main fields of a YAML token. `name`, `scopes`, and `sha256` (or `c
 | `max_rules` | no limit (only the process's limit) | How many rules this token may own |
 | `expires` | no expiry | The last day the token may be used |
 | `allow_restored` | `false` | Whether it may change rules whose creator is unknown (v0.4.23) |
+| `group` | none | Whether it may change what the tokens of the same group created, too (v0.5.5; "Groups" below) |
 | `persist` | `false` | Whether rules created with this token are stored in the database ([10.1](#101-keeping-api-created-rules)) |
 
 - **`name`**: A name unique within the file. It appears as `token` in the audit log (`event: "audit"`), so you can tell who did what. It also becomes the **owner** of the rules and rule sets created with this token (explained below).
@@ -1020,6 +1021,33 @@ The admin UI changes rules it did not create, on its screen for rules created by
 If you do not want `admin` and the UI only needs to change the rules it restored, give the UI's token `rules:read` and `rules:write` plus `allow_restored: true`. Put `allow_restored` only on the UI's token, never on CI or similar tokens.
 
 `allow_restored` was added in v0.4.23. rproxy v0.4.22 and earlier refuse a whole token file that contains a field they do not know, so every token stops working. Remove this line before going back to an older version ([12.4](#124-going-back-to-an-earlier-version)).
+
+#### Groups (v0.5.5)
+
+Sometimes tokens are kept apart per environment but change the rules of the same entrance together. CloudServer, for example, has the tokens `cloudserver-dev` and `cloudserver-prod`, one per environment, and since it has one global IP, both add routes to the same rule and overlay on port 443. With the rule above, `prod` cannot change what `dev` created (`403 not_owner`).
+
+Give the two tokens the same `group`:
+
+```yaml
+tokens:
+  - name: cloudserver-dev
+    sha256: 2c26b46b...
+    scopes: [rules:read, rules:write]
+    allow_listen_ports: "443"
+    group: gate
+  - name: cloudserver-prod
+    sha256: fcde2b2e...
+    scopes: [rules:read, rules:write]
+    allow_listen_ports: "443"
+    group: gate
+```
+
+- Either token may change or delete the rules, rule sets and overlays any token of the group created. The owner stays the token that created it; the audit log (`event: "audit"`) shows the changing token as `token` with its `group`, and the owner as `created_by`.
+- Only **whose** objects a token may change widens. Scopes, `allow_listen_ports`, `allow_rulesets`, `allow_certs`, `allow_freebind` and `max_rules` stay the changing token's own limits.
+- Members come only from the token file and change when it is re-read (SIGHUP and so on). A token put in a group later has what it created before changeable by the group at once. When a token is removed from the file, only `admin` may change what it created.
+- Tokens of the same group also share their key and secret files as the same owner. Keep a token out of the group if they should not.
+- When the two tokens change the same rule at the same time, send the `ETag` of `GET /rules/{key}` as `If-Match` with the `PATCH`. The later one gets `412 precondition_failed`; read the rule again and retry (overlays and rule sets work the same way).
+- `group` was added in v0.5.5. `rproxy-api --check` checks the form of its name (`[A-Za-z0-9._-]`, up to 64 characters). Remove it before going back to v0.5.4 or older ([12.4](#124-going-back-to-an-earlier-version)).
 
 #### Changing and rotating tokens
 

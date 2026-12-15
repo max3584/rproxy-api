@@ -216,3 +216,18 @@ tokens:
 5. **`If-Match`**：グループのメンバーにも任意。合わなければ `412 precondition_failed`。
 6. **`Host` を持たないルート・`http.default` だけが答える名前**：重ねる分の passthrough が取ってよい。`*` は断り、ファイルの `tls.routes`・`Host`・証明書の名前はファイルのまま。
 7. **証明書の名前**：ファイルの名前に数える。
+
+### 9.9 実装（9.2〜9.4、v0.5.5）
+
+> **9.2（グループ）・9.3（`updated_by`）・9.4（ルールの `ETag`・`If-Match`）は実装済み**（`features.token_groups`・`rule_etag`）。9.5（http のルールに重ねる passthrough）は別の PR。実装での設計との違いと、決めたこと：
+
+- **持ち主の判断**：`Principal` に `group` と、そのトークンファイルの版の「名前 → グループ」の表（`Arc`）。`Principal::same_owner`（自分か、同じグループ）を `may_change`・秘密のファイルの比べ（`rule_files::owners`）・重ねる分（`Registry::put_overlay`・`delete_overlay` の `may_change`）・組（`PutOptions::group`、`take_ruleset`）が使う。`admin` のトークンの `group` は読むときに外す（表に入れない）：`admin` が作ったものは `admin` だけのまま、と 9.2 の「効かない」をそのまま形にした。
+- **ルールの表の鍵の中**：`Registry::update_checked`・`take_checked` に `ChangeCheck { owner, if_match, by }` を渡す（持ち主 → `If-Match` の順。`update_as`・`take_as` は `if_match` なしでそのまま）。`If-Match` の `etag` は鍵の中のルールから作る（検証に通らない戻したルールは保存されていた本文から）。
+- **ルールがないときの `If-Match`（違い）**：9.4 の判断の順は `404` が先だが、同じ節の「ルールがなければ `412`」（RFC 9110 の `If-Match` と同じ）をとった。`If-Match` を付けた `PATCH` / `DELETE`（dry run も）は、キーにルールがなければ `412`。付けなければ今までどおり `404`。読んでから消された・作り直されたルールを、送った側に「変わった」として返すため。
+- **`max_rules`（決めたこと）**：ほかのメンバーの組の `PUT` では、組のルール（組の持ち主のもの）を持ち主のほかのルールと合わせた数を、**直すトークンの** `max_rules` で確かめる（増やすときだけ）。9.8 の決定 4 のとおり数えるのは持ち主だが、直すトークンの制限で自分の上限を超える数を持ち主に作らせない（「制限は直すトークンのもの」）。`admin` は今までどおり確かめない。
+- **断りの文**：グループのあるトークンへの `not_owner` は「ほかのトークン（このトークンのグループの外）のもの」で名前を出さない。グループのないトークンへの組の断りは今までどおり持ち主の名前を出す。重ねる分の断りの文は、グループのないトークンにも「its group」を含む文になった（`code` は同じ）。
+- **監査**：`group` と `created_by` は値があるときだけの項目（ないときは行に出ない）。`created_by` は `admin` が直したときも出す（持ち主が直したトークンと違えば）。持ち主は鍵の中の確かめが見たもの（`api::Whose`）。
+- **`updated_by`**：`dynamic` のルールは作ったときに `updated_by` = 作ったトークン（`rproxy_rules` の行と同じ）。`Registry.owners` は `Made { created_by, created_at, updated_by, updated_at }`。`update_checked` の答えは `get` で読み直した表示（`updated_by` が入る）。引き継ぎの状態は `RuleOwner` の `created_at`・`updated_by`・`updated_at` と `InvalidSnapshot` の `updated_by`・`updated_at`（どれも `#[serde(default)]`）。
+- **ETag**：表示の `etag` は引用符なし（組と同じ）、ヘッダは引用符つき。`POST` の答え（201）にも `ETag`。`etag`・`updated_by`・`updated_at` は `config::plan::shape` と組の `spec_json` の除く一覧に入れた（`dry_run` の差分・組の etag・`rproxy_rules.spec` は変わらない）。
+- **ほか**：`rule.overlay`（`action: delete`）のログに `token` を足した（`put` と同じ。重ねる分の持ち主の確かめが名前を使わなくなったため）。
+- **試験**：`tests/rule_owners.rs`（グループの直す・消す・dry run、グループの外、ポート・`max_rules`、組・重ねる分、トークンファイルの読み直しで入る・抜ける・消す、鍵の中の確かめ、監査、`features`）、`tests/rule_etag.rs`、`tests/cert_api.rs`（グループの中の鍵のファイル）、`tests/check_all.rs`（`--check`）、`tests/handoff_freeze.rs`（引き継ぎ）、`tests/persist.rs`（MariaDB の `updated_by`）、`control::auth` の単体テスト。

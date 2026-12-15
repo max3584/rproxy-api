@@ -257,6 +257,10 @@ pub struct Meta {
 	pub created_at: u64,
 	/// Whether the row in `rproxy_rules` is up to date.
 	pub persisted: bool,
+	/// The token that changed it last and when (the row's `updated_by`, `updated_at`; v0.5.5).
+	/// Empty and 0 when not known (from an older process).
+	pub updated_by: String,
+	pub updated_at: u64,
 }
 
 /// The rows of a memory store (tests).
@@ -698,7 +702,8 @@ impl Store {
 		self.invalid.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
 	}
 
-	/// Fills in `persisted`, `created_by` and `created_at` of an `api` rule's view.
+	/// Fills in `persisted`, `created_by`, `created_at`, `updated_by` and `updated_at` of an
+	/// `api` rule's view.
 	pub fn decorate(&self, key: &Key, view: &mut RuleView) {
 		let meta = self.meta.lock().unwrap();
 		match meta.get(key) {
@@ -706,6 +711,8 @@ impl Store {
 				view.persisted = Some(m.persisted);
 				view.created_by = Some(m.created_by.clone());
 				view.created_at = Some(m.created_at);
+				view.updated_by = (!m.updated_by.is_empty()).then(|| m.updated_by.clone());
+				view.updated_at = (m.updated_at > 0).then_some(m.updated_at);
 			}
 			None => view.persisted = Some(false),
 		}
@@ -845,7 +852,16 @@ impl Store {
 		let mut meta = self.meta.lock().unwrap();
 		for r in rules {
 			if let Some(key) = r.key() {
-				meta.insert(key, Meta { created_by: r.created_by.clone(), created_at: r.created_at, persisted: true });
+				meta.insert(
+					key,
+					Meta {
+						created_by: r.created_by.clone(),
+						created_at: r.created_at,
+						persisted: true,
+						updated_by: r.updated_by.clone(),
+						updated_at: r.updated_at,
+					},
+				);
 			}
 		}
 	}
@@ -860,7 +876,7 @@ impl Store {
 	/// `save`; None: not an `api` rule (nothing to write).
 	async fn save_rule(&self, registry: &Registry, key: &Key, by: &str) -> Option<bool> {
 		// the rule as it is now goes into the queue before any later change's row
-		let (seq, pending, created_by, created_at) = {
+		let (seq, pending, created_by, created_at, now) = {
 			let _order = self.order.lock().await;
 			let spec = match registry.current(key).await {
 				Some((spec, _, _)) if spec.origin == Origin::Api && spec.ruleset.is_none() => spec,
@@ -882,7 +898,7 @@ impl Store {
 				u.removed_rules.remove(key);
 				u.latest.insert(*key, seq);
 			});
-			(seq, self.enqueue(Job::SaveRule(row)), created_by, created_at)
+			(seq, self.enqueue(Job::SaveRule(row)), created_by, created_at, now)
 		};
 		let result = pending.await;
 		self.note_lock(&result, true);
@@ -905,7 +921,8 @@ impl Store {
 			latest || !self.enabled()
 		};
 		if latest {
-			self.meta.lock().unwrap().insert(*key, Meta { created_by, created_at, persisted });
+			let (updated_by, updated_at) = (by.to_string(), now / 1000);
+			self.meta.lock().unwrap().insert(*key, Meta { created_by, created_at, persisted, updated_by, updated_at });
 		}
 		Some(persisted)
 	}
@@ -2255,7 +2272,7 @@ mod tests {
 		// what the old process ran: `gone` has no row, `stale` an older one; `removed` was deleted, its row stayed
 		for port in [gone, stale] {
 			registry.create_as(local(port, 81), Origin::Api).await.unwrap();
-			store.adopt(key(port), Meta { created_by: "ci".into(), created_at: 1, persisted: false });
+			store.adopt(key(port), Meta { created_by: "ci".into(), created_at: 1, persisted: false, updated_by: "ci".into(), updated_at: 1 });
 		}
 		store.memory_put_row(row(stale, 80));
 		store.memory_put_row(row(removed, 80));

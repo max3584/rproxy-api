@@ -2188,11 +2188,23 @@
           },
           "created_by": {
             "type": "string",
-            "description": "Token that created the stored rule (v0.4, #144)"
+            "description": "Token that created the rule: stored rules (v0.4, #144), and from v0.5.5 also dynamic rules a token made through the API"
           },
           "created_at": {
             "type": "integer",
             "description": "Unix seconds (v0.4, #144)"
+          },
+          "updated_by": {
+            "type": "string",
+            "description": "Token that changed the rule last (v0.5.5; api rules from the row's updated_by, dynamic rules a token made through the API). Not for rules restored from forward_rules, static rules or rules of sets"
+          },
+          "updated_at": {
+            "type": "integer",
+            "description": "Unix seconds of updated_by (v0.5.5)"
+          },
+          "etag": {
+            "type": "string",
+            "description": "r- and the first 16 hex digits of the SHA-256 of the rule's settings (the shape of POST /rules, keys in order): what If-Match of PATCH / DELETE is compared with; not the state, counters, owner or times (v0.5.5, features.rule_etag)"
           }
         },
         "description": "Fields may be added in patch releases."
@@ -2448,6 +2460,14 @@
               "rule_owners": {
                 "type": "boolean",
                 "description": "A token without the admin scope changes and deletes (PATCH / DELETE /rules/..., dry_run too) only the rules it made (created_by, or the creator rproxy remembers for dynamic rules), and changes or removes only the overlays it made (an overlay where there is none may be made by any token with the ports); otherwise 403 not_owner. Rules whose creator is not known (restored from the UI's forward_rules, older rows without created_by) only with the token's allow_restored: true. A rule set's owner check answers 403 not_owner too (v0.4.23, #401)"
+              },
+              "token_groups": {
+                "type": "boolean",
+                "description": "group of a token in the token file ([A-Za-z0-9._-]{1,64}): the tokens of a group change and delete the rules, rule sets and overlays the others made too, within their own scopes, ports and limits; judged by the current token file (a token no longer in it is no group's); the group's secret files count as one owner's (409 file_in_use) (v0.5.5)"
+              },
+              "rule_etag": {
+                "type": "boolean",
+                "description": "etag in a rule's view and the ETag of GET /rules/{key} (and of the POST / PATCH answers); If-Match (optional) of PATCH / DELETE /rules/{key}, dry_run too: 412 precondition_failed when it does not match or there is no rule, checked under the rules lock after the owner; updated_by and updated_at in the view (v0.5.5)"
               },
               "acme_key_type": {
                 "type": "boolean",
@@ -4836,6 +4856,14 @@
                   "$ref": "#/components/schemas/Rule"
                 }
               }
+            },
+            "headers": {
+              "ETag": {
+                "description": "The rule's etag in quotes (v0.5.5)",
+                "schema": {
+                  "type": "string"
+                }
+              }
             }
           },
           "400": {
@@ -4943,6 +4971,14 @@
                   "$ref": "#/components/schemas/Rule"
                 }
               }
+            },
+            "headers": {
+              "ETag": {
+                "description": "The rule's etag in quotes (v0.5.5)",
+                "schema": {
+                  "type": "string"
+                }
+              }
             }
           },
           "404": {
@@ -4998,10 +5034,18 @@
                   "$ref": "#/components/schemas/Rule"
                 }
               }
+            },
+            "headers": {
+              "ETag": {
+                "description": "The rule's etag in quotes (v0.5.5)",
+                "schema": {
+                  "type": "string"
+                }
+              }
             }
           },
           "400": {
-            "description": "invalid / tls_config / unsupported",
+            "description": "invalid / tls_config / unsupported / If-None-Match sent (v0.5.5)",
             "content": {
               "application/json": {
                 "schema": {
@@ -5041,7 +5085,17 @@
             }
           },
           "403": {
-            "description": "The token lacks a scope or the listen port, or the rule is another token's or its creator is not known (not_owner, #401)",
+            "description": "The token lacks a scope or the listen port, or the rule is another token's (outside the token's group, v0.5.5) or its creator is not known (not_owner, #401)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "precondition_failed: If-Match does not match the rule's etag, or there is no rule (v0.5.5)",
             "content": {
               "application/json": {
                 "schema": {
@@ -5060,6 +5114,15 @@
               "type": "boolean"
             },
             "description": "Validate and answer the difference without changing anything (RulePlan, 200). (v0.4, #169)"
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional (v0.5.5): the rule's etag (quoted or not, W/, a list) or *; checked after the owner, again under the rules lock, in a dry run too. 412 precondition_failed when it does not match or there is no rule. If-None-Match is 400 invalid"
           }
         ]
       },
@@ -5083,6 +5146,15 @@
               "type": "boolean"
             },
             "description": "Validate and answer the difference without changing anything (RulePlan, 200). (v0.4, #169)"
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional (v0.5.5): the rule's etag (quoted or not, W/, a list) or *; checked after the owner, again under the rules lock, in a dry run too. 412 precondition_failed when it does not match or there is no rule. If-None-Match is 400 invalid"
           }
         ],
         "responses": {
@@ -5120,7 +5192,27 @@
             }
           },
           "403": {
-            "description": "The token lacks a scope or the listen port, or the rule is another token's or its creator is not known (not_owner, #401)",
+            "description": "The token lacks a scope or the listen port, or the rule is another token's (outside the token's group, v0.5.5) or its creator is not known (not_owner, #401)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "precondition_failed: If-Match does not match the rule's etag, or there is no rule (v0.5.5)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid: If-None-Match sent (v0.5.5)",
             "content": {
               "application/json": {
                 "schema": {

@@ -337,6 +337,48 @@ fn every_mistake_of_the_token_file_is_reported_where_it_is() {
 	fs::remove_dir_all(dir).unwrap();
 }
 
+/// `group` of a token (v0.5.5): a name of the wrong form is an error (and stops the startup);
+/// an admin token's group (no effect) and a group of one token are warnings.
+#[test]
+fn token_groups_are_checked() {
+	let dir = workdir("groups");
+	let file = dir.join("tokens.yaml");
+	fs::write(
+		&file,
+		format!(
+			"tokens:\n  - {{name: dev, sha256: {}, scopes: [rules:write], group: gate}}\n  - {{name: prod, sha256: {}, scopes: [rules:write], group: gate}}\n  - {{name: bad, sha256: {}, scopes: [rules:write], group: \"no spaces\"}}\n  - {{name: root, sha256: {}, scopes: [admin], group: gate}}\n  - {{name: lone, sha256: {}, scopes: [rules:write], group: solo}}\n",
+			sha("d"),
+			sha("p"),
+			sha("b"),
+			sha("r"),
+			sha("l")
+		),
+	)
+	.unwrap();
+	let (code, v) = check_json(&dir, &["--check"], &[("RPROXY_TOKEN_FILE", file.to_str().unwrap())]);
+	assert_eq!(code, 1, "{v}");
+	let (errors, warnings) = (findings(&v, "errors"), findings(&v, "warnings"));
+	assert!(errors.contains("RPROXY_TOKEN_FILE | bad (line 4) | group must be 1 to 64 of A-Z a-z 0-9 . _ -"), "{errors}");
+	assert_eq!(errors.lines().count(), 1, "{errors}");
+	assert!(warnings.contains("root (line 5) | group gate has no effect on an admin token"), "{warnings}");
+	assert!(warnings.contains("lone (line 6) | group solo has no other token"), "{warnings}");
+	// dev and prod are a group of two: nothing said
+	assert!(!warnings.contains("dev (line 2)") && !warnings.contains("prod (line 3)"), "{warnings}");
+	assert_eq!((v["tokens"]["tokens"].as_u64(), v["tokens"]["invalid"].as_u64()), (Some(4), Some(1)), "{v}");
+
+	// the startup stops at it
+	let out = Command::new(env!("CARGO_BIN_EXE_rproxy-api"))
+		.current_dir(&dir)
+		.env_clear()
+		.env("RPROXY_TOKEN_FILE", &file)
+		.env("RPROXY_API_PORT", "0")
+		.env("RPROXY_API_SOCKET", dir.join("api.sock"))
+		.output()
+		.unwrap();
+	assert!(!out.status.success() && String::from_utf8_lossy(&out.stdout).contains("group must be"), "{out:?}");
+	fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn one_token_per_line_files() {
 	let dir = workdir("lines");

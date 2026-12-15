@@ -271,6 +271,13 @@ pub struct Features {
 	/// (`403 not_owner`); rules whose creator is not known only with the token's
 	/// `allow_restored` (#401)
 	pub rule_owners: bool,
+	/// `group` of a token in the token file: the tokens of a group change and delete what the
+	/// others made, too (rules, rule sets, overlays; v0.5.5)
+	pub token_groups: bool,
+	/// A rule's `etag` (its settings) in the view and the `ETag` of `GET /rules/{key}`;
+	/// `If-Match` of `PATCH` / `DELETE /rules/{key}` (`412 precondition_failed`); `updated_by`
+	/// and `updated_at` in the view (v0.5.5)
+	pub rule_etag: bool,
 	/// `global.acme.key_type`: `p256` (the default) or `p384` for the certificates ACME
 	/// obtains; DTLS takes ECDSA P-384 keys too (#432)
 	pub acme_key_type: bool,
@@ -388,6 +395,8 @@ impl Features {
 		global_api_acme: true,
 		static_overlay: true,
 		rule_owners: true,
+		token_groups: true,
+		rule_etag: true,
 		acme_key_type: true,
 		tls_key_exchange: true,
 		dtls_engines: DTLS_ENGINES,
@@ -457,6 +466,8 @@ impl Features {
 		global_api_acme: true,
 		static_overlay: true,
 		rule_owners: true,
+		token_groups: true,
+		rule_etag: true,
 		acme_key_type: true,
 		tls_key_exchange: true,
 		dtls_engines: DTLS_ENGINES,
@@ -1259,6 +1270,16 @@ pub struct RuleView {
 	pub created_by: Option<String>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub created_at: Option<u64>,
+	/// The token that changed the rule last, and when (v0.5.5): `api` rules and `dynamic` ones a
+	/// token made, as `created_by`.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub updated_by: Option<String>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub updated_at: Option<u64>,
+	/// The etag of the rule's settings (v0.5.5, `features.rule_etag`; `config::plan::etag`):
+	/// what `If-Match` of a `PATCH` / `DELETE` is compared with.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub etag: Option<String>,
 	pub state: State,
 	pub error: Option<String>,
 	pub resolved: Vec<String>,
@@ -1390,6 +1411,9 @@ impl RuleView {
 			persisted: None,
 			created_by: None,
 			created_at: None,
+			updated_by: None,
+			updated_at: None,
+			etag: None,
 			state: State::Failed,
 			error: Some(error),
 			resolved: vec![],
@@ -1440,6 +1464,9 @@ impl RuleView {
 			persisted: None,
 			created_by: None,
 			created_at: None,
+			updated_by: None,
+			updated_at: None,
+			etag: None,
 			state,
 			error,
 			resolved: resolved.iter().map(|a| a.to_string()).collect(),
