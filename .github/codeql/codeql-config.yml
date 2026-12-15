@@ -1,3 +1,9 @@
 # CodeQL の設定（.github/workflows/codeql.yml）。
-# 初めの実行の結果を見てから、試験のコード（tests/・fuzz/・benches/）を外すかどうか決める。
-name: rproxy-api
+# 試験のコード（tests/）・ファジングのターゲット（fuzz/）・ベンチマーク（benches/）は解析しない：試験の値
+# （鍵・パスワード・トークン）をわざと書き、assert の文に出すので、CodeQL がハードコードした暗号の値・
+# 平文のログとして出す（初めの実行では tests/ の cleartext-logging だけだった）。src/ はすべて解析し、
+# src/ の中の #[cfg(test)] のモジュールの指摘は、理由を書いて 1 つずつ dismiss する。
+paths-ignore:
+  - tests
+  - fuzz
+  - benches
