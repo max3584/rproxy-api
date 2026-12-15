@@ -30,13 +30,14 @@ UI（TCP-UDP-rproxy-ui）と rproxy-api の間の取り決め。どちらかを�
           allow_freebind: true              # v0.4.20（#358）：admin でなくても listen_freebind のルールを作れる（既定 false）
           expires: 2027-03-31               # この日（UTC）まで有効
           persist: true                     # v0.4（#144）：作ったルールを rproxy_rules に保存する（既定 false）
+          group: deploy                     # v0.5.5：同じグループのトークンが作ったものも直す・消す（下の「トークンのグループ」）
       ```
 
     - スコープ: `rules:read`（`GET /rules`・`/interfaces`）、`rules:write`（`POST` / `PATCH` / `DELETE /rules`）、`metrics:read`（`GET /metrics`）、`acme:write`（ACME の証明書を使うルールの作成・変更と `POST /acme/...`。docs/ACME.md）、`certs:read`（`GET /certs`。v0.4.2）、`certs:write`（`PUT` / `DELETE /certs/{name}`。v0.4.2）、`admin`（すべて）。`GET /capabilities` はどのトークンでも読める。足りないときは `403 forbidden`。
     - v0.4.23（#401）から、`admin` でないトークンが直す・消すことができるのは自分で作ったルール・重ねる分・組だけ（ほかは `403 not_owner`。「持ち主だけが直す・消す」）。
     - **UI のトークンは `admin` にする**（v0.4.23 から）：UI の「API のルール」の画面（UI の管理者だけ）はほかのトークンが作ったルールを直す・消し、複数のノードの同期（送り直し）もほかのトークンのルールを変えることがあるので、`admin` でないと `403 not_owner` になる。それらを使わず、UI が戻したルール（`forward_rules`）だけを直せればよい構成では、`admin` の代わりに `rules:read`・`rules:write` と **`allow_restored: true`**（作ったトークンの分からないルールも直す・消す。既定 `false`）でもよい。1 行に 1 トークンの書き方のトークンはもともと `admin`。
-    - `allow_restored` は v0.4.23 の項目。v0.4.22 以前に戻すときは先にトークンファイルから外す（古い版は知らない項目を誤りにし、ファイル全体を読まない。すべてのトークンが通らなくなる）。
-    - ルールの作成・変更・削除は `event: "audit"` のログに残る（`token`、`client`、`action`、`rule`、`outcome`（`ok` / `error` / `forbidden`）、失敗時の `code`）。`client` は送信元の IP（Unix ソケットからは `unix`）。
+    - `allow_restored` は v0.4.23 の項目。v0.4.22 以前に戻すときは先にトークンファイルから外す（古い版は知らない項目を誤りにし、ファイル全体を読まない。すべてのトークンが通らなくなる）。`group` は v0.5.5 の項目で、v0.5.4 以前に戻すときも同じく先に外す。
+    - ルールの作成・変更・削除は `event: "audit"` のログに残る（`token`、`client`、`action`、`rule`、`outcome`（`ok` / `error` / `forbidden`）、失敗時の `code`。v0.5.5 から、トークンに `group` があれば `group`、ほかのトークンが作ったルール・組・重ねる分を変えたときはその持ち主の `created_by`）。`client` は送信元の IP（Unix ソケットからは `unix`）。
     - 断ったリクエストも `event: "audit"` に残る（`client`・`method`・`path` つき。トークンそのものは出さない）：トークンがない・知らない・期限切れ（401）は `outcome: "unauthorized"` と `reason`（`missing` / `invalid` / `expired`、トークンに結びついたクライアント証明書がないときは `client_cert`）、一時停止中（429）は `outcome: "locked_out"`、スコープが足りない（403）は `outcome: "forbidden"` と `token`・`scope`。ログがあふれないように、断ったリクエストの行は送信元ごとに続けて 20 行まで（IPv6 の /64 は合わせてその 5 倍まで）、その後は 1 秒に 1 行にする（全体でも続けて 200 行、その後は 1 秒に 50 行。データの経路の行とは別の枠。v0.4.20、「ログの間引きと長さ」）。出した行の `suppressed` は、その送信元でその前に省いた行の数（省いた行の合計は `/metrics` の `rproxy_log_suppressed_total`）。
   - 複数のトークンを同時に有効にできる。入れ替えのときは新旧を両方書いておき、あとで古い方を消す。
   - SIGHUP を受けるとトークンファイルを読み直す。
@@ -738,7 +739,7 @@ global:
 
 - トークンファイルで `persist: true` を付けたトークン（YAML の書き方だけ。既定は false）で作ったルールは `origin: "api"` になり、rproxy のテーブル `rproxy_rules` に保存する。UI のテーブル（`forward_rules`）には書かない。UI 用のトークンには付けない（UI は自分の DB に保存するので二重になる）。
 - 書くのは作成・変更・削除の応答の前。`api` のルールは、どのトークンで変えても・消しても行を書き直す・消す（行がルールと食い違わないように）。`persist: true` のトークンでも、`dynamic` のルール（UI・保存しないトークンのもの）を変えたときは保存しない。
-- 表示：`origin: "api"` のルールに `persisted`（行が最新か）・`created_by`（作ったトークンの名前）・`created_at`（Unix 秒）。書けなかったとき（DB に届かない、テーブルがない）はルールを動かしたまま `persisted: false`、ログに `event = "degraded"`（`part: "db"`）。`RPROXY_DATABASE_URL` がなければ保存しない（`persisted: false`）。保存したら `rule.persist`（`action: save` / `delete`、`token`）。
+- 表示：`origin: "api"` のルールに `persisted`（行が最新か）・`created_by`（作ったトークンの名前）・`created_at`（Unix 秒）、v0.5.5 から `updated_by`・`updated_at`（最後に変えたトークンと Unix 秒。行の列と同じ）。書けなかったとき（DB に届かない、テーブルがない）はルールを動かしたまま `persisted: false`、ログに `event = "degraded"`（`part: "db"`）。`RPROXY_DATABASE_URL` がなければ保存しない（`persisted: false`）。保存したら `rule.persist`（`action: save` / `delete`、`token`）。
 - 起動時は UI の `forward_rules` を復元してから、`rproxy_rules` の自分の `node`（`--node-name` / `RPROXY_NODE_NAME`、既定はホスト名）の行を `origin: "api"` で復元する。同じキーが両方にあれば UI の行を使い、`restore.conflict`（warn）を出す。テーブルが読めなければ `degraded`（`part: "db"`）を出して、UI のルールだけで起動する。`spec_version` がこの版より新しい行は `restore.skip` で読み飛ばす。
 - 書き込みの道（v0.4.14）：DB への仕事（ルール・組の書き込み、起動時と定期の読み込み、ノードのロック）はすべて 1 本の列に並び、1 つの係が 1 本の接続で順に実行する。API の変更は列に入れて確定（COMMIT）を待ってから答える（`persisted: true` は DB で確定したこと）。列がいっぱい（256 件）・DB に届かないときはすぐに `persisted: false` で答え、待ち続けない。
   - 書き込みは 1 件ずつのトランザクションで、接続のセッションは 1 つの文を 3 秒で終わらせる（`max_statement_time`・`innodb_lock_wait_timeout`・`lock_wait_timeout`）。止まったプロセスが送っていた書き込みも、6 秒（文と COMMIT）のうちに確定か取り消しで終わる（確定する前に接続が切れたものは MariaDB が取り消す）。
@@ -1285,12 +1286,43 @@ L4 の `tcp` のルールの中継（passthrough・`sni`・`terminate`・STARTTL
 - **UI（TCP-UDP-rproxy-ui）**：UI は 1 つのトークンで話し、利用者ごとの持ち主は UI が自分で確かめる。**UI のトークンは `admin` にする**：UI の「API のルール」の画面（ほかのトークンが API で作ったルールを UI の管理者が直す・消す）と、複数のノードの同期の送り直しは、ほかのトークンが作ったルールを UI のトークンで変えるので、`admin` でないと `403 not_owner` になる。それらを使わない構成では、`admin` の代わりに **`allow_restored: true`** でもよい：UI が動いている間に作ったルールは UI のトークンのもの、rproxy の再起動の後に `forward_rules` から戻したルールは作ったトークンが分からないので `allow_restored` で直せる（付けないと、再起動の後に UI からそのルールを直す・一時停止する・消すことが `403 not_owner`）。UI の README の手順（1 行に 1 トークンの書き方）は `admin` なので何も要らない。`allow_restored` は UI のトークンにだけ付け、サービスアカウントには付けない。
 - rproxy-gateway のコントローラは組だけを使う（ルールの `PATCH` / `DELETE` も重ねる分も使わない）ので、変わらない。
 
+### トークンのグループ（v0.5.5、`features.token_groups`）
+
+トークンファイルのトークンに `group`（名前 1 つ、`[A-Za-z0-9._-]{1,64}`）を書くと、**同じグループのトークンが作ったルール・組・重ねる分も** 直す・消すことができる。複数のトークン（環境ごとのトークンなど）で同じ入口のルールを一緒に直すときに使う。`group` を書かないトークンは今までどおり（自分で作ったものだけ）。
+
+```yaml
+tokens:
+  - {name: cloudserver-dev,  sha256: 2c26b46b..., scopes: [rules:read, rules:write], allow_listen_ports: "443", group: gate}
+  - {name: cloudserver-prod, sha256: fcde2b2e..., scopes: [rules:read, rules:write], allow_listen_ports: "443", group: gate}
+```
+
+- 持ち主は今までどおり作ったトークン（`created_by`、組の `owner`）。グループは保存しない。直せるかは、そのリクエストを認めたときのトークンファイルで決める（リクエストの途中で読み直しても、そのリクエストの判断は変わらない）：`admin` ／ 持ち主が自分 ／ 持ち主のトークンが自分と同じ `group` ／ 作ったトークンの分からないルールは `allow_restored`。ルールの表の鍵の中の確かめ（「持ち主だけが直す・消す」）も同じトークンファイルの版で行う。
+- グループで広がるのは **誰のものを直せるか** だけ。何をしてよいかは **直すトークン** の制限のまま：`scopes`、`allow_listen_ports`（変えるルールの今のポートも）、`allow_rulesets`、`allow_certs`、`allow_freebind`、`acme:write`。`max_rules`・`max_rulesets` は作ったトークンに数える（ほかのメンバーのルールを直しても数は動かない）。ほかのメンバーの組の `PUT` では、組のルールの数（組の持ち主のもの）を直すトークンと組の持ち主の両方の `max_rules` で確かめる（増やすときだけ）。グループ全体の上限はない。`persist` も広がらない：`admin` でないトークンがほかのメンバーの重ねる分・組を直しても、保存するかは今のまま（`persist: true` のメンバーが直しても保存されず、保存されたものは保存が続く）。
+- メンバーはトークンファイルだけで決まる（読み直しはトークンと同じ：SIGHUP、`RPROXY_TOKENS_CHECK_SECS`）。API・DB で変える口はない。後からグループに入ったトークンが前に作ったものも、すぐにグループで直せる。抜ければ本人と `admin` だけに戻る。**トークンファイルから消したトークンが作ったものは、グループのメンバーも直せない**（`admin` だけ。今までどおり）。トークンの入れ替えは名前を変えずに `sha256` を替える。
+- `admin` のトークンの `group` は効かない（`admin` は何でも直せ、`admin` が作ったものは `admin` だけのまま）。
+- 鍵・秘密のファイル（下の「ほかの持ち主の鍵・秘密のファイル」）：同じグループのトークンのものは同じ持ち主として比べる。**グループに入れることは、鍵・秘密のファイルを分け合うことでもある**。前に作ったものを分けたくないトークンはグループに入れない。
+- 断りは `403 not_owner` のまま。文は「ほかのトークン（このトークンのグループの外）のもの」で、相手の名前・グループは出さない（グループのないトークンへの組の断りは、今までどおり持ち主の名前を出す）。
+- `rproxy-api --check`：`group` の形の誤りは誤り、`admin` のトークンの `group`（効かない）とメンバーが 1 つだけのグループは警告。
+- 保存・引き継ぎ・DB の migration は要らない（グループはトークンファイルにだけある）。v0.5.4 以前に戻すときは先に `group` を外す（知らない項目のあるトークンファイルを丸ごと読まない）。
+- 監査（`event: "audit"`）：直したトークンに `group` があれば `group`、直したものの持ち主が直したトークンと違えば `created_by`（持ち主）が付く。`token` は今までどおり実際に変えたトークン。
+
+### ルールの `ETag` と `If-Match`（v0.5.5、`features.rule_etag`）
+
+- ルールの表示（`GET /rules`・`GET /rules/{key}`・作成・変更の答え。組のルール・固定ルールも）に `etag`：ルールの本文の形（`POST /rules` の形、`rproxy_rules.spec` と同じ）を、キーの順の JSON にした SHA-256 の先頭 16 桁に `r-` を付けたもの（`"r-3f2a…"`）。状態・統計・持ち主・時刻は入れない（設定が同じなら同じ値）。保存も引き継ぎもしない。戻したときに検証で落ちたルールは保存されていた本文から。
+- `GET /rules/{key}`・`POST /rules`・`PATCH /rules/{key}` の答えに `ETag` ヘッダ（`etag` を `"` で囲んだもの）。
+- `PATCH` / `DELETE /rules/{key}`（`dry_run` も）の `If-Match`：**任意**。あれば今の `etag` と比べ、違えば `412 precondition_failed`（何も変えない）。本当の変更はルールの表の鍵の中で、持ち主の確かめの後にもう一度比べる（確かめてから変えるまでの間にほかのトークンが変えたものを上書きしない。`PATCH` を作った元のルールが鍵の中のルールと違うとき（A → B → A の間）も `412`）。`*` は「ルールがあれば」。ルールがなければ `If-Match` があるときは `412`（ないときは今までどおり `404`）。値は `ETag` ヘッダの引用符つきでも、本文の `etag` のままでもよく、`W/`・カンマ区切りも受ける（組と同じ）。
+- 判断の順：`409 static` / `409 owned`（固定ルール・組のルールは `If-Match` があっても今までどおり）→ 持ち主（`403 not_owner`。持ち主でないトークンに `etag` が合うかを教えない）→ `412` → ポート・ファイル・上限。
+- `If-None-Match` は `PATCH` / `DELETE /rules/{key}` では `400 invalid`（意味がない）。
+- 同じ本文に戻った（A → B → A）ルールは同じ `etag` なので通る。
+- 表示に `updated_by`・`updated_at`（最後に変えたトークンと Unix 秒）：`origin: "api"` のルール（`rproxy_rules` の列）と、API で作った `dynamic` のルール（`created_by`・`created_at` も。rproxy が覚え、引き継ぎで渡す）。UI の `forward_rules` から戻したルール（作ったトークンが分からない）・固定ルール・組のルールには出さない（組のルールは組の `updated_by`）。DB の migration は要らない（`rproxy_rules` には前から `updated_by`・`updated_at` がある）。
+- `etag`・`updated_by`・`updated_at` は表示だけの項目で、ルールの形の差分（`dry_run` の `diff`）・組の `etag`・`rproxy_rules.spec` には入らない。
+
 ### ほかの持ち主の鍵・秘密のファイル（v0.4.18、#323、`features.file_owners`）
 
 ルールの鍵・秘密のファイル（`tls` と `http` の `key_file`（証明書の鍵・サービスのクライアント証明書の鍵）・`client_secret_file`・`cookie_secret_file`・`users_file`）は、ほかの持ち主のルールが指していれば、API（`POST` / `PATCH /rules`・`PUT /rulesets/{name}`、`dry_run` も）からは指せない：`409 file_in_use`。ルールの組やポートに絞ったトークンが、別のチームのルールの鍵で自分のポートの TLS を終端して、そのサイトになりすませないように。証明書・チェーン・CA のファイルは公開のものなので共有してよい。
 
 - 持ち主：API で作ったルールは作ったトークン（`origin: "api"` は `created_by`。`dynamic` は rproxy が覚える。`admin` が PATCH しても持ち主は変わらない。v0.4.23 からほかのトークンは直せない、「持ち主だけが直す・消す」）、組のルールは組の持ち主、設定ファイルのルール（`origin: static`）は設定ファイル、UI の `forward_rules` から戻したルール（作ったトークンが分からない）はどのトークンのものでもない。
-- `admin` のスコープのトークン（トークンファイルがないときも）は断らない。同じトークンは自分のほかのルール・組と共有できる。
+- `admin` のスコープのトークン（トークンファイルがないときも）は断らない。同じトークンは自分のほかのルール・組と共有できる。v0.5.5 から、同じ `group` のトークンのものも同じ持ち主として共有できる（「トークンのグループ」）。
 - 同じファイルかは inode で比べる（ハードリンク・シンボリックリンク・`..` でも同じ）。中身が同じでも写しは別のファイル。
 - PATCH・組の PUT は、置き換えるルールが今指しているファイルを指したままにできる（新しく足すファイルだけを比べる。宛先だけの PATCH は通る）。
 - 誤りの文はこの変更のルールの項目とパスだけで、相手のルール・持ち主・項目は出さない。
@@ -1484,10 +1516,10 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON rproxy.rproxy_rule_overlays TO 'rproxy'@
 | `POST /config/reload` | | 200 | 設定ファイルをその場で読み直して反映し、結果を返す：`{"added","removed","changed","unchanged","failed","restart_needed":[...],"files":[...],"rules","warnings":[{"rule","message"}]}`（`?dry_run=true` の答えには、効いている値が変わる `global` の項目の `global_changes` も）。誤りがあれば何も変えずに `400 {"code":"invalid","error","errors":[...],"warnings":[...]}`（`errors` は `--check-config` と同じ検証の結果）。設定ファイルがなければ `409 no_config`。`admin` のスコープが要る（トークンファイルを使っていなければ、ほかのエンドポイントと同じく誰でも使える）。既定では Unix ソケット（`RPROXY_API_SOCKET`）から来たリクエストだけを受け付け、TCP からは `403`（`RPROXY_API_RELOAD_UNIX_ONLY=false` で TCP も受け付ける）。ファイルの変化の検知・SIGHUP と同じ処理で、同時には動かない。`event=audit`（`action: config.reload`）に残る |
 | `GET /interfaces` | | 200 | 待ち受けに使えるアドレス：`{"interfaces":[{"name":"ens18","addr":"172.16.5.1","family":"ipv4","loopback":false,"link_local":false}, ...],"reserved":[{"protocol":"tcp","addr":"127.0.0.1","port":8080,"purpose":"control API"}]}`。動作中のインターフェースだけを返す。`reserved` は rproxy 自身が使うアドレスで、ルールには使えない（`purpose` は `control API` か、効いている `global.acme.http01_listen` の `acme http01_listen`、#345） |
 | `GET /rules` | | 200 | ルールの配列 |
-| `GET /rules/{protocol}/{listen_addr}/{listen_port}` | | 200 | ルール 1 件 |
+| `GET /rules/{protocol}/{listen_addr}/{listen_port}` | | 200 | ルール 1 件（v0.5.5 から `ETag` ヘッダ。上の「ルールの `ETag` と `If-Match`」） |
 | `POST /rules` | ルール | 201 | 転送を開始する。名前解決と bind まで済ませてから応答する |
-| `PATCH /rules/{protocol}/{listen_addr}/{listen_port}` | `{"remote_addr","remote_port"` または `"targets"`, `"balance"?,"health_check"?,"udp_idle_secs"?,"tls"?,"starttls"?,"starttls_required"?,"allow_from"?,"proxy_protocol"?,"crowdsec"?,"extra_listen_addrs"?,"http"?}` | 200 | 転送先を変える。`extra_listen_addrs` を付けると追加の待ち受けアドレスを丸ごと置き換える（`[]` ですべて外す。省けば今のまま）：足したアドレスだけを開き、外したアドレスだけを閉じる（ほかのアドレスと、外したアドレスで開いている TCP の接続はそのまま。UDP のセッションは終える、#354）。`::` で待ち受けるルールで、追加のアドレスの有無（dual-stack と IPv6 だけ）が変わる変更は `unsupported`（作り直す）。転送先（`remote_addr` / `remote_port` か `targets`、`balance`、`health_check`）は毎回まとめて置き換える：省いた `balance` は `round_robin`、省いた `health_check` はなし。宛先 1 つに戻すときは `remote_addr` / `remote_port` を送る（`"targets": []` は付けてもよい）。`crowdsec` を付けると、判定での切断を有効・無効にする（次の接続から）。新しい接続から即時に反映する。`tls` を付けると TLS の設定を丸ごと置き換える（`starttls` も一緒に指定する。省略すると STARTTLS なし）。`http` を付けると L7 の設定を丸ごと置き換える（次のリクエストから。`http` のないルールに付けるのは `unsupported`。上の「v0.3 の設定」）。`source_ip` とポート範囲は変更できない：`source_ip`・`listen_port_end` を今と違う値で送ると `unsupported`（同じ値なら受け付ける。変えるときは作り直す） |
-| `DELETE /rules/{protocol}/{listen_addr}/{listen_port}?drain_secs=N` | | 204 | 転送を停止する。既存の接続は即座に切断する。`drain_secs` を付けた場合は、その秒数だけ既存の接続の終了を待ってから切断する（v0.4.20 から 3600 秒まで。長い値は 3600 秒に切り詰める。組の `DELETE` も同じ） |
+| `PATCH /rules/{protocol}/{listen_addr}/{listen_port}` | `{"remote_addr","remote_port"` または `"targets"`, `"balance"?,"health_check"?,"udp_idle_secs"?,"tls"?,"starttls"?,"starttls_required"?,"allow_from"?,"proxy_protocol"?,"crowdsec"?,"extra_listen_addrs"?,"http"?}` | 200 | 転送先を変える。`extra_listen_addrs` を付けると追加の待ち受けアドレスを丸ごと置き換える（`[]` ですべて外す。省けば今のまま）：足したアドレスだけを開き、外したアドレスだけを閉じる（ほかのアドレスと、外したアドレスで開いている TCP の接続はそのまま。UDP のセッションは終える、#354）。`::` で待ち受けるルールで、追加のアドレスの有無（dual-stack と IPv6 だけ）が変わる変更は `unsupported`（作り直す）。転送先（`remote_addr` / `remote_port` か `targets`、`balance`、`health_check`）は毎回まとめて置き換える：省いた `balance` は `round_robin`、省いた `health_check` はなし。宛先 1 つに戻すときは `remote_addr` / `remote_port` を送る（`"targets": []` は付けてもよい）。`crowdsec` を付けると、判定での切断を有効・無効にする（次の接続から）。新しい接続から即時に反映する。`tls` を付けると TLS の設定を丸ごと置き換える（`starttls` も一緒に指定する。省略すると STARTTLS なし）。`http` を付けると L7 の設定を丸ごと置き換える（次のリクエストから。`http` のないルールに付けるのは `unsupported`。上の「v0.3 の設定」）。`source_ip` とポート範囲は変更できない：`source_ip`・`listen_port_end` を今と違う値で送ると `unsupported`（同じ値なら受け付ける。変えるときは作り直す）。v0.5.5 から `If-Match`（任意。合わなければ `412 precondition_failed`）、答えに `ETag` |
+| `DELETE /rules/{protocol}/{listen_addr}/{listen_port}?drain_secs=N` | | 204 | 転送を停止する。既存の接続は即座に切断する。`drain_secs` を付けた場合は、その秒数だけ既存の接続の終了を待ってから切断する（v0.4.20 から 3600 秒まで。長い値は 3600 秒に切り詰める。組の `DELETE` も同じ）。v0.5.5 から `If-Match`（任意。合わなければ `412 precondition_failed`） |
 | `GET` / `PUT` / `DELETE /rules/{protocol}/{listen_addr}/{listen_port}/overlay` | 重ねる分（`PUT`） | 200 / 201 / 204 | v0.4.23（#397）：固定ルールの待ち受けに API で足す分（上の「固定ルールの待ち受けに重ねる分」）。`?dry_run=true`、`ETag` / `If-Match`、作るときは `If-None-Match: *`（#399） |
 | `GET /acme` | | 200 | ACME の状態（docs/ACME.md）：`{"accounts":[{"name","directory","contact","eab","allowed_names","registered"}],"dns_providers":[{"name","type","zones","allowed_names"}],"resolvers":[{"name","account","challenge","dns_provider"}],"certificates":[{"resolver","domains","state","not_after","renew_at","next_attempt","error","ari"}],"rate_limit":{"orders","period_secs","used"},"helper"}`。秘密も秘密のファイルの場所も出さない。`rules:read`。`global.acme` がなければ `404` |
 | `POST /acme/renew` | `{"resolver","domains"}` | 202 | その証明書を今すぐ更新する（`rate_limit` の内で。結果は `GET /acme`）。`acme:write`。`POST /config/reload` と同じく既定では Unix ソケットからだけ（`RPROXY_API_RELOAD_UNIX_ONLY`）。どのルールも使っていなければ `404`。`event=audit`（`action: acme.renew`） |
@@ -1533,7 +1565,7 @@ IPv6 の `listen_addr` をパスに入れるときは URL エンコードする�
 | `bind_failed` | 409 | 待ち受けポートを開けない |
 | `resolve_failed` | 502 | 転送先の名前解決に失敗し、キャッシュもない |
 | `owned` | 409 | v0.4：ルールが組（`ruleset`）に属するので個別には変えられない |
-| `precondition_failed` | 412 | v0.4：`If-Match` の etag が今の組と違う（重ねる分は v0.4.23：`If-Match` が合わない、`If-None-Match` に当たる） |
+| `precondition_failed` | 412 | v0.4：`If-Match` の etag が今の組と違う（重ねる分は v0.4.23：`If-Match` が合わない、`If-None-Match` に当たる。ルールは v0.5.5：`PATCH` / `DELETE` の `If-Match` が今の `etag` と合わない、ルールがない） |
 | `stale_generation` | 409 | v0.4：組の `generation` が今より古い |
 | `locked_out` | 429 | v0.4：認証の失敗が続いたので、この送信元を一時的に止めている（`Retry-After`） |
 | `upgrading` | 503 / 409 | v0.4（#174）：再起動なしの更新の途中なので変更を受け付けない（503。少し待って送り直す。v0.4.15 から、引き継ぎが始まる前に受け付けて順番を待っていた変更も何も変えずに 503）／すでに更新が動いている（`POST /admin/upgrade` の 409） |
@@ -1543,7 +1575,7 @@ IPv6 の `listen_addr` をパスに入れるときは URL エンコードする�
 | `cert_store_unavailable` | 503 | v0.4.2：証明書の保存先に書けない |
 | `protected_file` | 403 | v0.4.17（#319）：API のルールが、証明書のストア・ACME の保存先の下か、設定・オプションの秘密のファイルを指している |
 | `file_not_allowed` | 403 | v0.4.17（#319）：`allow_certs` のあるトークンがルールにファイルのパスを書いた |
-| `not_owner` | 403 | v0.4.23（#401）：`admin` でないトークンが、ほかのトークンの作ったルール・重ねる分・組、または作ったトークンの分からないルール（`allow_restored` のないとき）を直す・消そうとした |
+| `not_owner` | 403 | v0.4.23（#401）：`admin` でないトークンが、ほかのトークン（v0.5.5 から、自分のグループの外）の作ったルール・重ねる分・組、または作ったトークンの分からないルール（`allow_restored` のないとき）を直す・消そうとした |
 | `secret_reuse` | 409 | v0.4.17（#319）：OIDC の client secret のファイルを、同じ issuer・client の client secret のほかにも使っている |
 | `file_in_use` | 409 | v0.4.18（#323）：ほかの持ち主（ほかのトークン・ほかのトークンの組・設定ファイル・作ったトークンの分からない戻したルール）のルールが指す鍵・秘密のファイルを、`admin` でないトークンが指した |
 | `not_static` | 409 | v0.4.23（#397）：重ねる分は固定ルールにだけ（API のルール・組のルールは範囲外） |

@@ -351,8 +351,9 @@ pub struct Registry {
 	readiness: crate::core::ruleset::Readiness,
 	/// The token that created each rule made through the API (#323); a rule of a set
 	/// is its set's owner's, an `api` rule restored from the database its row's
-	/// `created_by` (`Registry::owner_of`).
-	owners: std::sync::Mutex<HashMap<Key, String>>,
+	/// `created_by` (`Registry::owner_of`). With when, and who changed it last (v0.5.5, the
+	/// view of `dynamic` rules; `api` rules show their row's).
+	owners: std::sync::Mutex<HashMap<Key, Made>>,
 	/// Rules restored from the database (or a live upgrade) that did not validate
 	/// (#327): shown as failed with the reason, deletable, fixed by a PATCH. They
 	/// hold their key (not their ports).
@@ -373,6 +374,98 @@ pub struct Registry {
 /// `update_as` with the rule's owner while the rules lock is held, so the rule it looks at is
 /// the one changed (none other can take the key in between).
 pub type OwnerCheck<'a> = &'a (dyn Fn(&crate::net::protected::Owner) -> Result<(), ApiError> + Sync);
+
+/// Whether an overlay a token puts is stored (`persist: true` of the token file; #397, v0.5.5).
+#[derive(Clone, Copy, Debug)]
+pub enum Storing {
+	/// A token without `admin`, with its `persist`: another token's overlay (its group's) keeps
+	/// whether it is stored.
+	Token(bool),
+	/// An `admin` token, with its `persist`: as before v0.5.5 (a `persist: true` one stores it).
+	Admin(bool),
+}
+
+/// Whether the token changing an overlay may change one made by the token named (#401, v0.5.5):
+/// its own, of its group, or any for `admin`.
+pub type MayChange<'a> = &'a (dyn Fn(&str) -> bool + Sync);
+
+/// What a change of a rule through the API checks under the rules lock (`take_checked`,
+/// `update_checked`): the owner (#401), then `If-Match` (v0.5.5, `features.rule_etag`) against
+/// the rule's etag as it is then (`412 precondition_failed`; also when the key holds no rule).
+#[derive(Clone, Copy, Default)]
+pub struct ChangeCheck<'a> {
+	pub owner: Option<OwnerCheck<'a>>,
+	/// The `If-Match` header.
+	pub if_match: Option<&'a str>,
+	/// The token that changes the rule (`updated_by` of a `dynamic` rule's view), recorded
+	/// under the rules lock with the change.
+	pub by: Option<&'a str>,
+	/// The etag of the rule the change was made from (read before the lock; set by
+	/// `update_checked`): with `If-Match`, a rule that is no longer that one under the lock is
+	/// `412` even when its etag matches `If-Match` again (A → B → A in between: the change was
+	/// made from B and would put B back).
+	pub base: Option<&'a str>,
+}
+
+impl ChangeCheck<'_> {
+	fn owner(owner: Option<OwnerCheck<'_>>) -> ChangeCheck<'_> {
+		ChangeCheck { owner, ..ChangeCheck::default() }
+	}
+
+	/// The checks on the rule as it is under the lock; `etag`: its etag, made only for `If-Match`.
+	fn run(&self, key: &Key, owner: &crate::net::protected::Owner, etag: impl FnOnce() -> String) -> Result<(), ApiError> {
+		if let Some(check) = self.owner {
+			check(owner)?;
+		}
+		let Some(header) = self.if_match else { return Ok(()) };
+		let etag = etag();
+		if_match(key, header, Some(&etag))?;
+		match self.base {
+			Some(base) if base != etag => {
+				Err(ApiError::precondition_failed(format!("{key}: the rule changed while the PATCH was made from it; read it again")))
+			}
+			_ => Ok(()),
+		}
+	}
+
+	/// The answer for a key without a rule: `412` with `If-Match`, else `404`.
+	fn missing(&self, key: &Key) -> ApiError {
+		match self.if_match {
+			Some(header) => if_match(key, header, None).err().unwrap_or_else(|| ApiError::not_found(key.to_string())),
+			None => ApiError::not_found(key.to_string()),
+		}
+	}
+}
+
+/// `If-Match` of a rule's `PATCH` / `DELETE` (v0.5.5): `*` or one of the etags (quoted or not,
+/// `W/`), as rule sets read it; None: there is no rule.
+pub fn if_match(key: &Key, header: &str, etag: Option<&str>) -> Result<(), ApiError> {
+	match etag {
+		Some(etag) if crate::core::ruleset::if_match(header, etag) => Ok(()),
+		Some(etag) => Err(ApiError::precondition_failed(format!("{key}: the rule changed (If-Match {header} does not match its etag \"{etag}\")"))),
+		None => Err(ApiError::precondition_failed(format!("{key}: If-Match {header}, but there is no such rule"))),
+	}
+}
+
+/// Who made a rule through the API and when, and who changed it last (Unix seconds; v0.5.5).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Made {
+	pub created_by: String,
+	pub created_at: u64,
+	/// Empty and 0 when not known (from an older process).
+	pub updated_by: String,
+	pub updated_at: u64,
+}
+
+impl Made {
+	/// What the view of a `dynamic` rule shows (what is not known is left out).
+	fn decorate(&self, view: &mut RuleView) {
+		view.created_by = Some(self.created_by.clone());
+		view.created_at = (self.created_at > 0).then_some(self.created_at);
+		view.updated_by = (!self.updated_by.is_empty()).then(|| self.updated_by.clone());
+		view.updated_at = (self.updated_at > 0).then_some(self.updated_at);
+	}
+}
 
 /// A rule restored from the database (`forward_rules`, `rproxy_rules`) or a live upgrade
 /// that did not validate (#327): its body as stored and why.
@@ -840,6 +933,8 @@ impl Registry {
 				store.decorate(&entry.spec().key, &mut view);
 			}
 		}
+		self.decorate_dynamic(&entry.spec().key, &mut view);
+		view.etag = Some(crate::config::plan::etag(entry.spec()));
 		if view.origin == Origin::Static {
 			view.overlay = self.overlay_summary(&entry.spec().key);
 		}
@@ -955,6 +1050,17 @@ impl Registry {
 		self.invalid_of(key).map(|i| self.invalid_view(key, &i)).ok_or_else(|| ApiError::not_found(key.to_string()))
 	}
 
+	/// Who made a `dynamic` rule through the API and when, and who changed it last (v0.5.5); not
+	/// for rules restored from the UI's `forward_rules` (no token made them), of sets or static.
+	fn decorate_dynamic(&self, key: &Key, view: &mut RuleView) {
+		if view.origin != Origin::Dynamic || view.ruleset.is_some() {
+			return;
+		}
+		if let Some(made) = self.owners.lock().unwrap_or_else(|e| e.into_inner()).get(key) {
+			made.decorate(view);
+		}
+	}
+
 	fn invalid_snapshot(&self) -> HashMap<Key, Invalid> {
 		self.invalid.lock().unwrap_or_else(|e| e.into_inner()).clone()
 	}
@@ -971,6 +1077,8 @@ impl Registry {
 				store.decorate(key, &mut view);
 			}
 		}
+		self.decorate_dynamic(key, &mut view);
+		view.etag = Some(crate::config::plan::request_etag(&invalid.request));
 		if self.caps().features.conditions {
 			view.conditions = self.conditions.stamp(*key, crate::core::ruleset::conditions(&view, Some((INVALID, false))));
 		}
@@ -1093,8 +1201,8 @@ impl Registry {
 		if let Some(set) = ruleset {
 			return self.rulesets.owner(set).map(Owner::Token).unwrap_or(Owner::Restored);
 		}
-		if let Some(by) = self.owners.lock().unwrap_or_else(|e| e.into_inner()).get(key) {
-			return Owner::Token(by.clone());
+		if let Some(made) = self.owners.lock().unwrap_or_else(|e| e.into_inner()).get(key) {
+			return Owner::Token(made.created_by.clone());
 		}
 		if origin == Origin::Api {
 			// a row without a creator (an older version's) is no token's (#401)
@@ -1117,12 +1225,39 @@ impl Registry {
 
 	/// The tokens that created the rules made through the API (a live upgrade, #323).
 	pub fn owners(&self) -> Vec<(Key, String)> {
-		self.owners.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(k, by)| (*k, by.clone())).collect()
+		self.owners.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(k, m)| (*k, m.created_by.clone())).collect()
+	}
+
+	/// `owners` with when, and who changed each rule last (a live upgrade, v0.5.5).
+	pub fn made(&self) -> Vec<(Key, Made)> {
+		self.owners.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(k, m)| (*k, m.clone())).collect()
 	}
 
 	/// Takes over the token that created a rule (a live upgrade, #323).
 	pub fn set_owner(&self, key: Key, by: &str) {
-		self.owners.lock().unwrap_or_else(|e| e.into_inner()).insert(key, by.to_string());
+		self.set_made(key, Made { created_by: by.to_string(), ..Made::default() });
+	}
+
+	/// `set_owner` with when, and who changed it last (a live upgrade, v0.5.5).
+	pub fn set_made(&self, key: Key, made: Made) {
+		self.owners.lock().unwrap_or_else(|e| e.into_inner()).insert(key, made);
+	}
+
+	/// `updated_by` and `updated_at` of a rule made through the API, after a change by `by`.
+	fn note_updated(&self, key: &Key, by: &str) {
+		if let Some(made) = self.owners.lock().unwrap_or_else(|e| e.into_inner()).get_mut(key) {
+			made.updated_by = by.to_string();
+			made.updated_at = tlsconf::unix_now().max(0) as u64;
+		}
+	}
+
+	/// The etag of the rule of `key` (v0.5.5, `features.rule_etag`), also of a rule that did not
+	/// validate (from its body as stored); None when the key holds no rule.
+	pub async fn rule_etag(&self, key: &Key) -> Option<String> {
+		if let Some(etag) = self.rules.lock().await.get(key).map(|e| crate::config::plan::etag(e.spec())) {
+			return Some(etag);
+		}
+		self.invalid_of(key).map(|i| crate::config::plan::request_etag(&i.request))
 	}
 
 	/// Rules of different owners that name the same key or secret file (#323), restored
@@ -1493,7 +1628,7 @@ impl Registry {
 		spec: RuleSpec,
 		fixing: bool,
 		by: Option<&str>,
-		owner: Option<OwnerCheck<'_>>,
+		owner: Option<ChangeCheck<'_>>,
 	) -> Result<RuleView, ApiError> {
 		if let Some(api) = self.reserved_clash(&spec) {
 			return Err(ApiError::reserved(format!("{} would take rproxy's control API ({api})", spec.key)));
@@ -1507,10 +1642,10 @@ impl Registry {
 			self.refuse_invalid_key(&spec.key)?;
 		}
 		// a fix by a token (#401): of the rule that did not validate, if it is still there, and
-		// only if the token may change it
+		// only if the token may change it (and If-Match matches it, v0.5.5)
 		if let (true, Some(check)) = (fixing, owner) {
-			let invalid = self.invalid_of(&spec.key).ok_or_else(|| ApiError::not_found(spec.key.to_string()))?;
-			check(&self.owner_of_key(&spec.key, invalid.origin, None))?;
+			let invalid = self.invalid_of(&spec.key).ok_or_else(|| check.missing(&spec.key))?;
+			check.run(&spec.key, &self.owner_of_key(&spec.key, invalid.origin, None), || crate::config::plan::request_etag(&invalid.request))?;
 		}
 		if let Some((_, e)) = rules.iter().find(|(_, e)| overlaps(e.spec(), &spec)) {
 			return Err(ApiError::already_exists(overlap_message(&spec, e.spec())));
@@ -1530,7 +1665,8 @@ impl Registry {
 			let mut owners = self.owners.lock().unwrap_or_else(|e| e.into_inner());
 			match by {
 				Some(by) => {
-					owners.insert(key, by.to_string());
+					let now = tlsconf::unix_now().max(0) as u64;
+					owners.insert(key, Made { created_by: by.to_string(), created_at: now, updated_by: by.to_string(), updated_at: now });
 				}
 				// a fixed rule keeps who made it; another has none recorded
 				None if !fixing => {
@@ -1538,6 +1674,10 @@ impl Registry {
 				}
 				None => {}
 			}
+		}
+		// who fixed it, with the change (v0.5.5)
+		if let Some(by) = owner.and_then(|c| c.by).filter(|_| fixing) {
+			self.note_updated(&key, by);
 		}
 		if fixing {
 			self.forget_invalid(&key);
@@ -1594,11 +1734,36 @@ impl Registry {
 	/// `update`, refused by `owner` (#401) unless the rule it changes, looked at under the
 	/// rules lock, may be changed by the token.
 	pub async fn update_as(self: &Arc<Self>, key: &Key, req: UpdateRequest, owner: Option<OwnerCheck<'_>>) -> Result<RuleView, ApiError> {
-		if let Some(fixed) = self.invalid_patched(key, &req) {
-			return self.fix_invalid(key, fixed, owner).await;
+		self.update_checked(key, req, ChangeCheck::owner(owner)).await
+	}
+
+	/// `update_as` with the checks of a PATCH of the control API under the rules lock: the owner,
+	/// `If-Match` (v0.5.5), and who changes it (`updated_by`).
+	pub async fn update_checked(self: &Arc<Self>, key: &Key, req: UpdateRequest, check: ChangeCheck<'_>) -> Result<RuleView, ApiError> {
+		// the change is made from the rule as read here; with If-Match, the rule under the lock
+		// must still be that one (`ChangeCheck::base`)
+		let result = match self.invalid_of(key) {
+			Some(invalid) => {
+				let base = crate::config::plan::request_etag(&invalid.request);
+				let fixed = crate::core::rule::patched_request(invalid.request, req);
+				self.fix_invalid(key, fixed, ChangeCheck { base: Some(&base), ..check }).await
+			}
+			None => match self.updated_spec(key, req).await {
+				Ok((current, spec, tls_changed, http_changed)) => {
+					let base = crate::config::plan::etag(&current);
+					let check = ChangeCheck { base: Some(&base), ..check };
+					self.apply_as(key, spec, tls_changed, http_changed, Overlaying::No, Some(check)).await
+				}
+				// with If-Match, a key without a rule is 412
+				Err(e) if e.code == "not_found" && check.if_match.is_some() && self.rule_etag(key).await.is_none() => Err(check.missing(key)),
+				Err(e) => Err(e),
+			},
+		};
+		match result {
+			// the view with who changed it
+			Ok(view) => Ok(self.get(key).await.unwrap_or(view)),
+			Err(e) => Err(e),
 		}
-		let (_, spec, tls_changed, http_changed) = self.updated_spec(key, req).await?;
-		self.apply_as(key, spec, tls_changed, http_changed, Overlaying::No, owner).await
 	}
 
 	/// A PATCH of a rule that did not validate (#327): the body it makes is validated
@@ -1606,20 +1771,20 @@ impl Registry {
 	/// its place, keeping its origin. One that validates but cannot start (a port in
 	/// use, a name that does not resolve) is registered as failed, as a PATCH of a
 	/// failed rule leaves it.
-	async fn fix_invalid(self: &Arc<Self>, key: &Key, req: RuleRequest, owner: Option<OwnerCheck<'_>>) -> Result<RuleView, ApiError> {
-		let Some(origin) = self.invalid_of(key).map(|i| i.origin) else { return Err(ApiError::not_found(key.to_string())) };
+	async fn fix_invalid(self: &Arc<Self>, key: &Key, req: RuleRequest, owner: ChangeCheck<'_>) -> Result<RuleView, ApiError> {
+		let Some(origin) = self.invalid_of(key).map(|i| i.origin) else { return Err(owner.missing(key)) };
 		let mut spec = req.validate(&self.caps())?;
 		if spec.key != *key {
 			return Err(ApiError::invalid(format!("the PATCH would move {key} to {}; delete and re-create the rule", spec.key)));
 		}
 		spec.origin = origin;
-		match self.create_spec_in(spec.clone(), true, None, owner).await {
+		match self.create_spec_in(spec.clone(), true, None, Some(owner)).await {
 			Ok(view) => {
 				info!(event = "rule.update", rule = %key, phase = "fixed", "a restored rule that did not validate was fixed");
 				Ok(view)
 			}
 			// refused before anything changed: the rule stays as it is
-			Err(e) if ["already_exists", "reserved", "not_owner", "not_found"].contains(&e.code) => Err(e),
+			Err(e) if ["already_exists", "reserved", "not_owner", "not_found", "precondition_failed"].contains(&e.code) => Err(e),
 			Err(e) => {
 				error!(event = "rule.failed", rule = %key, error = %e.message, phase = "update");
 				self.insert_failed(spec, e.clone()).await;
@@ -1815,7 +1980,7 @@ impl Registry {
 		tls_changed: bool,
 		http_changed: bool,
 		overlaying: Overlaying<'_>,
-		owner: Option<OwnerCheck<'_>>,
+		owner: Option<ChangeCheck<'_>>,
 	) -> Result<RuleView, ApiError> {
 		if let Some(api) = self.reserved_clash(&spec) {
 			return Err(ApiError::reserved(format!("{key} would take rproxy's control API ({api})")));
@@ -1829,10 +1994,11 @@ impl Registry {
 		self.crowdsec_gate(&spec)?;
 		self.geoip_gate(&spec)?;
 		self.acme_gate(&spec, &mut prepared)?;
-		let entry = rules.get_mut(key).ok_or_else(|| ApiError::not_found(key.to_string()))?;
-		// the rule as it is now, under the lock (#401): not one another token made in its place
+		let entry = rules.get_mut(key).ok_or_else(|| owner.map_or_else(|| ApiError::not_found(key.to_string()), |c| c.missing(key)))?;
+		// the rule as it is now, under the lock (#401): not one another token made in its place;
+		// If-Match against it (v0.5.5), after the owner
 		if let Some(check) = owner {
-			check(&self.owner_of(entry.spec()))?;
+			check.run(key, &self.owner_of(entry.spec()), || crate::config::plan::etag(entry.spec()))?;
 		}
 		match entry {
 			Entry::Running(r) => {
@@ -1948,6 +2114,10 @@ impl Registry {
 					}
 				}
 			}
+		}
+		// who changed it, with the change (v0.5.5): two PATCHes in turn leave the later one's
+		if let Some(by) = owner.and_then(|c| c.by) {
+			self.note_updated(key, by);
 		}
 		let view = self.view_of(entry);
 		drop(rules);
@@ -2186,19 +2356,22 @@ impl Registry {
 	/// `take`, refused by `owner` (#401) unless the rule it takes, looked at under the rules
 	/// lock, may be deleted by the token.
 	pub async fn take_as(&self, key: &Key, owner: Option<OwnerCheck<'_>>) -> Result<Taken, ApiError> {
+		self.take_checked(key, ChangeCheck::owner(owner)).await
+	}
+
+	/// `take_as` with the checks of a DELETE of the control API under the rules lock: the owner,
+	/// then `If-Match` (v0.5.5).
+	pub async fn take_checked(&self, key: &Key, check: ChangeCheck<'_>) -> Result<Taken, ApiError> {
 		let entry = {
 			let mut rules = self.rules.lock().await;
-			if let Some(check) = owner {
-				match rules.get(key) {
-					// static rules and rules of sets: refused below as before
-					Some(e) if e.spec().origin == Origin::Static || e.spec().ruleset.is_some() => {}
-					Some(e) => check(&self.owner_of(e.spec()))?,
-					None => {
-						if let Some(i) = self.invalid_of(key) {
-							check(&self.owner_of_key(key, i.origin, None))?;
-						}
-					}
-				}
+			match rules.get(key) {
+				// static rules and rules of sets: refused below as before
+				Some(e) if e.spec().origin == Origin::Static || e.spec().ruleset.is_some() => {}
+				Some(e) => check.run(key, &self.owner_of(e.spec()), || crate::config::plan::etag(e.spec()))?,
+				None => match self.invalid_of(key) {
+					Some(i) => check.run(key, &self.owner_of_key(key, i.origin, None), || crate::config::plan::request_etag(&i.request))?,
+					None => return Err(check.missing(key)),
+				},
 			}
 			match rules.get(key) {
 				// a rule that did not validate (#327) has nothing to stop
@@ -3174,14 +3347,15 @@ impl Registry {
 		Ok(o.view(key.to_string(), exists, persisted))
 	}
 
-	/// An overlay is changed or removed by the token that made it (`created_by`) or an `admin`
-	/// one (#401); anyone with the ports may make one where there is none. Looked at in turn
-	/// with the other overlay changes (`static_turn`).
-	fn check_overlay_owner(&self, key: &Key, by: &str, admin: bool) -> Result<(), ApiError> {
+	/// An overlay is changed or removed by the token that made it (`created_by`), a token of its
+	/// group (v0.5.5) or an `admin` one (#401): `may_change` says, told `created_by`. Anyone with
+	/// the ports may make one where there is none. Looked at in turn with the other overlay
+	/// changes (`static_turn`).
+	fn check_overlay_owner(&self, key: &Key, may_change: MayChange<'_>) -> Result<(), ApiError> {
 		match self.overlay(key) {
-			Some(o) if !admin && o.created_by != by => {
-				Err(ApiError::not_owner(format!("{key}: the overlay belongs to another token; only it or an admin token may change it")))
-			}
+			Some(o) if !may_change(&o.created_by) => Err(ApiError::not_owner(format!(
+				"{key}: the overlay belongs to another token (outside this token's group); only it, its group or an admin token may change it"
+			))),
 			_ => Ok(()),
 		}
 	}
@@ -3227,8 +3401,8 @@ impl Registry {
 		key: &Key,
 		spec: crate::core::overlay::OverlaySpec,
 		by: &str,
-		admin: bool,
-		persist: bool,
+		may_change: MayChange<'_>,
+		persist: Storing,
 		ports: &(dyn Fn(u16, u16) -> Result<(), ApiError> + Sync),
 		if_match: Option<&str>,
 		if_none_match: Option<&str>,
@@ -3241,7 +3415,7 @@ impl Registry {
 		ports(key.listen.port(), key.listen.port().saturating_add(file.port_count.saturating_sub(1)))?;
 		// the preconditions first: a create (If-None-Match: *) that lost the race is 412 (#399)
 		let current = self.check_if_match(key, if_match, if_none_match)?;
-		self.check_overlay_owner(key, by, admin)?;
+		self.check_overlay_owner(key, may_change)?;
 		let merged = crate::core::overlay::merge(&file, &spec, &self.caps().features).map_err(|(_, e)| e)?;
 		if !merged.shadowed.is_empty() {
 			let names: Vec<String> = merged.shadowed.iter().map(|s| format!("{} {:?} ({})", s.kind, s.name, s.reason)).collect();
@@ -3265,8 +3439,12 @@ impl Registry {
 			updated_at: now,
 			// a PUT refuses names the file has: nothing is left out
 			status: Status::Applied { shadowed: vec![] },
-			// as `api` rules: a `persist: true` token's is stored, and a stored one stays stored
-			stored: persist || current.as_ref().is_some_and(|o| o.stored),
+			// as `api` rules: a `persist: true` token's is stored, and a stored one stays stored; a
+			// token of the owner's group keeps it as it is (v0.5.5: neither widened nor narrowed)
+			stored: match (persist, &current) {
+				(Storing::Token(_), Some(o)) if o.created_by != by => o.stored,
+				(Storing::Token(p) | Storing::Admin(p), _) => p || current.as_ref().is_some_and(|o| o.stored),
+			},
 			spec,
 		};
 		self.overlays.lock().unwrap_or_else(|e| e.into_inner()).insert(*key, overlay);
@@ -3280,7 +3458,7 @@ impl Registry {
 		self: &Arc<Self>,
 		key: &Key,
 		by: &str,
-		admin: bool,
+		may_change: MayChange<'_>,
 		ports: &(dyn Fn(u16, u16) -> Result<(), ApiError> + Sync),
 		if_match: Option<&str>,
 		dry_run: bool,
@@ -3292,7 +3470,7 @@ impl Registry {
 		ports(key.listen.port(), last)?;
 		// the preconditions first, as for a PUT
 		let current = self.check_if_match(key, if_match, None)?.ok_or_else(|| ApiError::not_found(format!("{key} has no overlay")))?;
-		self.check_overlay_owner(key, by, admin)?;
+		self.check_overlay_owner(key, may_change)?;
 		let change = Change::of(key, Some(&current.spec), None);
 		if dry_run {
 			return Ok(change);
@@ -3305,7 +3483,7 @@ impl Registry {
 				return Err(e);
 			}
 		}
-		info!(event = "rule.overlay", rule = %key, action = "delete");
+		info!(event = "rule.overlay", rule = %key, action = "delete", token = by);
 		Ok(change)
 	}
 
@@ -3370,6 +3548,21 @@ impl Registry {
 mod tests {
 	use super::*;
 	use crate::core::rule::RuleRequest;
+
+	/// v0.5.5: with `If-Match`, the rule under the lock must still be the one the PATCH was made
+	/// from (`base`): after A → B → A, a PATCH made from B is 412 although the etag is A's again.
+	#[test]
+	fn if_match_needs_the_rule_the_change_was_made_from() {
+		let key = Key { protocol: Protocol::Tcp, listen: "127.0.0.1:1".parse().unwrap() };
+		let owner = crate::net::protected::Owner::Restored;
+		let check = |base: Option<&'static str>| ChangeCheck { if_match: Some("\"r-a\""), base, ..ChangeCheck::default() };
+		assert!(check(Some("r-a")).run(&key, &owner, || "r-a".into()).is_ok());
+		assert_eq!(check(Some("r-b")).run(&key, &owner, || "r-a".into()).unwrap_err().code, "precondition_failed");
+		assert_eq!(check(Some("r-a")).run(&key, &owner, || "r-b".into()).unwrap_err().code, "precondition_failed");
+		// without If-Match nothing is compared (as before v0.5.5)
+		let plain = ChangeCheck { base: Some("r-b"), ..ChangeCheck::default() };
+		assert!(plain.run(&key, &owner, || "r-a".into()).is_ok());
+	}
 
 	/// One socket per UDP port unless asked for more (#194); a range is capped.
 	#[test]

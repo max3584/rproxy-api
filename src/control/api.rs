@@ -186,6 +186,12 @@ fn check_ports(principal: &Principal, first: u16, last: Option<u16>) -> AppResul
 
 /// `event = "audit"`: who changed which rule, and how it went.
 fn audit<T>(principal: &Principal, client: &Client, action: &str, rule: &str, result: &AppResult<T>) {
+	audit_of(principal, client, action, rule, result, None);
+}
+
+/// `audit` of a change of something a token owns (v0.5.5): with the token's `group` and, when it
+/// was another token's, its owner (`created_by`).
+fn audit_of<T>(principal: &Principal, client: &Client, action: &str, rule: &str, result: &AppResult<T>, owner: Option<&str>) {
 	let (outcome, code) = match result {
 		Ok(_) => ("ok", ""),
 		// refused by the token's allow_listen_ports, allow_certs, a protected file (#319), or
@@ -193,7 +199,24 @@ fn audit<T>(principal: &Principal, client: &Client, action: &str, rule: &str, re
 		Err(e) if e.status == StatusCode::FORBIDDEN => ("forbidden", e.code),
 		Err(e) => ("error", e.code),
 	};
-	info!(event = "audit", token = %principal.name, auth = principal.auth, client = %client.0, action, rule, outcome, code);
+	let created_by = owner.filter(|o| !o.is_empty() && *o != principal.name);
+	info!(event = "audit", token = %principal.name, auth = principal.auth, client = %client.0, action, rule, outcome, code,
+		group = principal.group(), created_by);
+}
+
+/// Whose rule, rule set or overlay a change touched (v0.5.5, the audit's `created_by`): noted by
+/// the owner checks, also those under the rules lock.
+#[derive(Default)]
+pub(crate) struct Whose(std::sync::Mutex<Option<String>>);
+
+impl Whose {
+	pub(crate) fn note(&self, owner: &str) {
+		*self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(owner.to_string());
+	}
+
+	pub(crate) fn get(&self) -> Option<String> {
+		self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+	}
 }
 
 /// Parses a JSON body, reporting failures in the API's own error format.
@@ -486,7 +509,13 @@ async fn get_rule(
 	Path((protocol, addr, port)): Path<(String, String, String)>,
 ) -> AppResult<impl IntoResponse> {
 	let key = parse_key(&protocol, &addr, &port)?;
-	Ok(Json(state.registry.get(&key).await?))
+	let view = state.registry.get(&key).await?;
+	Ok((rule_etag_header(&view), Json(view)))
+}
+
+/// A rule's `ETag` (v0.5.5): its `etag` in quotes.
+fn rule_etag_header(view: &RuleView) -> [(header::HeaderName, header::HeaderValue); 1] {
+	etag_header(&format!("\"{}\"", view.etag.as_deref().unwrap_or_default()))
 }
 
 async fn create(
@@ -525,7 +554,7 @@ async fn create(
 		.await;
 		audit(&principal, &client, "create", &rule, &result);
 		let view = persisted(&state, store.as_deref(), result?, &principal).await;
-		Ok((StatusCode::CREATED, Json(view)).into_response())
+		Ok((StatusCode::CREATED, rule_etag_header(&view), Json(view)).into_response())
 	})
 	.await
 }
@@ -621,7 +650,8 @@ async fn check_rule_owner(state: &AppState, principal: &Principal, key: &Key) ->
 	}
 }
 
-/// `403 not_owner` unless the token may change a rule of `owner` (#401).
+/// `403 not_owner` unless the token may change a rule of `owner` (#401; also the tokens of its
+/// group, v0.5.5).
 fn may_change(principal: &Principal, key: &Key, owner: &crate::net::protected::Owner) -> AppResult<()> {
 	if principal.may_change(owner) {
 		return Ok(());
@@ -630,14 +660,45 @@ fn may_change(principal: &Principal, key: &Key, owner: &crate::net::protected::O
 		crate::net::protected::Owner::Restored => {
 			"its creator is not known (restored from the UI's database or an older version); only an admin token or one with allow_restored may change it"
 		}
+		// neither the owner nor who is in which group
+		_ if principal.group().is_some() => {
+			"it belongs to another token (outside this token's group); only it, its group or an admin token may change it"
+		}
 		_ => "it belongs to another token; only it or an admin token may change it",
 	};
 	Err(ApiError::not_owner(format!("{key}: {whose}")))
 }
 
-/// The owner check the registry runs under the rules lock (#401); None for `admin`.
-fn owner_check<'a>(principal: &'a Principal, key: &'a Key) -> Option<impl Fn(&crate::net::protected::Owner) -> AppResult<()> + Sync + 'a> {
-	(!principal.has(Scope::Admin)).then_some(move |owner: &crate::net::protected::Owner| may_change(principal, key, owner))
+/// The owner check the registry runs under the rules lock (#401), noting whose the rule is for
+/// the audit (`whose`).
+fn owner_check<'a>(principal: &'a Principal, key: &'a Key, whose: &'a Whose) -> impl Fn(&crate::net::protected::Owner) -> AppResult<()> + Sync + 'a {
+	move |owner: &crate::net::protected::Owner| {
+		if let crate::net::protected::Owner::Token(by) = owner {
+			whose.note(by);
+		}
+		may_change(principal, key, owner)
+	}
+}
+
+/// `If-Match` of a rule's `PATCH` / `DELETE` (v0.5.5, `features.rule_etag`), after the owner:
+/// for the answer before the other checks and for dry runs (the change compares again under
+/// the rules lock). Static rules and rules of sets are left to their `409`.
+async fn check_rule_if_match(state: &AppState, key: &Key, if_match: Option<&str>) -> AppResult<()> {
+	let Some(header) = if_match else { return Ok(()) };
+	match state.registry.get(key).await {
+		Ok(v) if v.origin == Origin::Static || v.ruleset.is_some() => Ok(()),
+		Ok(v) => crate::core::registry::if_match(key, header, v.etag.as_deref()),
+		Err(_) => crate::core::registry::if_match(key, header, None),
+	}
+}
+
+/// The preconditions of a rule's `PATCH` / `DELETE` (v0.5.5): `If-Match`; `If-None-Match` is
+/// `400 invalid` (no use there, as for an overlay's `DELETE`).
+fn rule_preconditions(headers: &axum::http::HeaderMap) -> AppResult<Option<String>> {
+	if headers.contains_key(header::IF_NONE_MATCH) {
+		return Err(ApiError::invalid("If-None-Match does not apply to a PATCH or DELETE of a rule; send If-Match"));
+	}
+	if_match(headers)
 }
 
 /// The ports and scopes of a PATCH. A PATCH of a restored rule that did not validate
@@ -661,6 +722,7 @@ async fn update(
 	Extension(client): Extension<Client>,
 	Path((protocol, addr, port)): Path<(String, String, String)>,
 	Query(query): Query<HashMap<String, String>>,
+	headers: axum::http::HeaderMap,
 	body: Bytes,
 ) -> AppResult<impl IntoResponse> {
 	let key = parse_key(&protocol, &addr, &port)?;
@@ -668,26 +730,37 @@ async fn update(
 	if let Some(h) = &req.http {
 		h.check_names()?;
 	}
+	let if_match = rule_preconditions(&headers)?;
 	if crate::config::plan::dry_run(&query)? {
 		check_rule_owner(&state, &principal, &key).await?;
+		check_rule_if_match(&state, &key, if_match.as_deref()).await?;
 		check_update_scope(&state, &principal, &key, &req).await?;
 		drop(super::rule_files::check_update(&state.registry, &principal, &key, &req).await?);
 		return Ok(Json(crate::config::plan::plan_update(&state.registry, &key, req).await?).into_response());
 	}
 	to_the_end(async move {
 		let _change = changing(&state).await?;
+		let whose = Whose::default();
 		let result = async {
 			check_rule_owner(&state, &principal, &key).await?;
+			check_rule_if_match(&state, &key, if_match.as_deref()).await?;
 			check_update_scope(&state, &principal, &key, &req).await?;
 			check_update_limits(&state, &key, &req).await?;
 			let _files = super::rule_files::check_update(&state.registry, &principal, &key, &req).await?;
-			let owner = owner_check(&principal, &key);
-			state.registry.update_as(&key, req, owner.as_ref().map(|f| f as crate::core::registry::OwnerCheck<'_>)).await
+			let owner = owner_check(&principal, &key, &whose);
+			let check = crate::core::registry::ChangeCheck {
+				owner: Some(&owner),
+				if_match: if_match.as_deref(),
+				by: Some(&principal.name),
+				..Default::default()
+			};
+			state.registry.update_checked(&key, req, check).await
 		}
 		.await;
-		audit(&principal, &client, "update", &key.to_string(), &result);
+		audit_of(&principal, &client, "update", &key.to_string(), &result, whose.get().as_deref());
 		let store = state.registry.persist().filter(|_| Features::CURRENT.persistence).cloned();
-		Ok(Json(persisted(&state, store.as_deref(), result?, &principal).await).into_response())
+		let view = persisted(&state, store.as_deref(), result?, &principal).await;
+		Ok((rule_etag_header(&view), Json(view)).into_response())
 	})
 	.await
 }
@@ -698,10 +771,13 @@ async fn delete(
 	Extension(client): Extension<Client>,
 	Path((protocol, addr, port)): Path<(String, String, String)>,
 	Query(query): Query<HashMap<String, String>>,
+	headers: axum::http::HeaderMap,
 ) -> AppResult<impl IntoResponse> {
 	let key = parse_key(&protocol, &addr, &port)?;
+	let if_match = rule_preconditions(&headers)?;
 	if crate::config::plan::dry_run(&query)? {
 		check_rule_owner(&state, &principal, &key).await?;
+		check_rule_if_match(&state, &key, if_match.as_deref()).await?;
 		check_rule_ports(&state, &principal, &key).await?;
 		return Ok(Json(crate::config::plan::plan_delete(&state.registry, &key).await?).into_response());
 	}
@@ -716,14 +792,22 @@ async fn delete(
 		if let Some(store) = &stored {
 			store.check_backlog(principal.has(Scope::Admin))?;
 		}
+		let whose = Whose::default();
 		let result = async {
 			check_rule_owner(&state, &principal, &key).await?;
+			check_rule_if_match(&state, &key, if_match.as_deref()).await?;
 			check_rule_ports(&state, &principal, &key).await?;
-			let owner = owner_check(&principal, &key);
-			state.registry.take_as(&key, owner.as_ref().map(|f| f as crate::core::registry::OwnerCheck<'_>)).await
+			let owner = owner_check(&principal, &key, &whose);
+			let check = crate::core::registry::ChangeCheck {
+				owner: Some(&owner),
+				if_match: if_match.as_deref(),
+				by: Some(&principal.name),
+				..Default::default()
+			};
+			state.registry.take_checked(&key, check).await
 		}
 		.await;
-		audit(&principal, &client, "delete", &key.to_string(), &result);
+		audit_of(&principal, &client, "delete", &key.to_string(), &result, whose.get().as_deref());
 		let taken = result?;
 		// the row's deletion is queued now, before a new rule with the key can queue its row
 		let queued = match &stored {
@@ -762,6 +846,22 @@ fn put_preconditions(headers: &axum::http::HeaderMap) -> AppResult<(Option<Strin
 
 fn etag_header(etag: &str) -> [(header::HeaderName, header::HeaderValue); 1] {
 	[(header::ETAG, crate::l7::header_value(etag).unwrap_or(header::HeaderValue::from_static("\"\"")))]
+}
+
+/// Whether the token may change an overlay `created_by` made (#401; its group's too, v0.5.5),
+/// noting whose it is for the audit.
+fn overlay_owner<'a>(principal: &'a Principal, whose: &'a Whose) -> impl Fn(&str) -> bool + Sync + 'a {
+	move |created_by: &str| {
+		whose.note(created_by);
+		principal.may_change(&crate::net::protected::Owner::Token(created_by.to_string()))
+	}
+}
+
+/// Whether the overlay a token puts is stored (#397; v0.5.5: a token of the owner's group keeps
+/// it as it is).
+fn overlay_storing(principal: &Principal) -> crate::core::registry::Storing {
+	use crate::core::registry::Storing;
+	if principal.has(Scope::Admin) { Storing::Admin(principal.persist) } else { Storing::Token(principal.persist) }
 }
 
 /// The ports of an overlay change (#397), looked at by the registry in turn with reloads: the
@@ -804,26 +904,30 @@ async fn put_overlay(
 	if crate::config::plan::dry_run(&query)? {
 		drop(super::rule_files::check_overlay(&state.registry, &principal, &key, &spec).await?);
 		let ports = overlay_ports(&principal);
+		let whose = Whose::default();
+		let may = overlay_owner(&principal, &whose);
 		return Ok(Json(
 			state
 				.registry
-				.put_overlay(&key, spec, &principal.name, principal.has(Scope::Admin), principal.persist, &ports, if_match.as_deref(), if_none_match.as_deref(), true)
+				.put_overlay(&key, spec, &principal.name, &may, overlay_storing(&principal), &ports, if_match.as_deref(), if_none_match.as_deref(), true)
 				.await?,
 		)
 		.into_response());
 	}
 	to_the_end(async move {
 		let _change = changing(&state).await?;
+		let whose = Whose::default();
 		let result = async {
 			let _files = super::rule_files::check_overlay(&state.registry, &principal, &key, &spec).await?;
 			let ports = overlay_ports(&principal);
+			let may = overlay_owner(&principal, &whose);
 			state
 				.registry
-				.put_overlay(&key, spec, &principal.name, principal.has(Scope::Admin), principal.persist, &ports, if_match.as_deref(), if_none_match.as_deref(), false)
+				.put_overlay(&key, spec, &principal.name, &may, overlay_storing(&principal), &ports, if_match.as_deref(), if_none_match.as_deref(), false)
 				.await
 		}
 		.await;
-		audit(&principal, &client, "overlay.put", &key.to_string(), &result);
+		audit_of(&principal, &client, "overlay.put", &key.to_string(), &result, whose.get().as_deref());
 		let change = result?;
 		let stored = state.registry.overlay(&key).is_some_and(|o| o.stored);
 		persist_overlay(&state, &key, &principal.name, stored).await;
@@ -846,18 +950,22 @@ async fn delete_overlay(
 	let if_match = if_match(&headers)?;
 	if crate::config::plan::dry_run(&query)? {
 		let ports = overlay_ports(&principal);
-		return Ok(Json(state.registry.delete_overlay(&key, &principal.name, principal.has(Scope::Admin), &ports, if_match.as_deref(), true).await?).into_response());
+		let whose = Whose::default();
+		let may = overlay_owner(&principal, &whose);
+		return Ok(Json(state.registry.delete_overlay(&key, &principal.name, &may, &ports, if_match.as_deref(), true).await?).into_response());
 	}
 	to_the_end(async move {
 		let _change = changing(&state).await?;
 		// a stored overlay's row goes with it
 		let stored = state.registry.overlay(&key).is_some_and(|o| o.stored);
+		let whose = Whose::default();
 		let result = async {
 			let ports = overlay_ports(&principal);
-			state.registry.delete_overlay(&key, &principal.name, principal.has(Scope::Admin), &ports, if_match.as_deref(), false).await
+			let may = overlay_owner(&principal, &whose);
+			state.registry.delete_overlay(&key, &principal.name, &may, &ports, if_match.as_deref(), false).await
 		}
 		.await;
-		audit(&principal, &client, "overlay.delete", &key.to_string(), &result);
+		audit_of(&principal, &client, "overlay.delete", &key.to_string(), &result, whose.get().as_deref());
 		result?;
 		persist_overlay(&state, &key, &principal.name, stored).await;
 		Ok(StatusCode::NO_CONTENT.into_response())

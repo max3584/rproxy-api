@@ -380,3 +380,62 @@ async fn invalid_rules_and_owners_carry_over() {
 	assert_eq!((status, &v["state"], &v["persisted"]), (StatusCode::OK, &json!("running"), &json!(true)), "{v}");
 	fs::remove_dir_all(dir).unwrap();
 }
+
+/// v0.5.5: who changed a rule last (`updated_by`, `updated_at`) and when a `dynamic` rule was
+/// made carry over a live upgrade, for `api` rules (their row's) and `dynamic` ones (rproxy's);
+/// the state of an older process (without them) still reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn who_changed_a_rule_carries_over() {
+	let _one = ONE_AT_A_TIME.lock().await;
+	let dir = workdir("updated-by");
+	let old = harness_with(tokens(&dir)).await;
+	let old_store = Arc::new(Store::memory("node-b"));
+	old.registry.set_persist(old_store.clone());
+	let api = stored_rule(&old).await;
+	let dynamic = free_port();
+	let (status, v) = call_as(&old, "dyn", Method::POST, "/rules", Some(rule("tcp", dynamic, "127.0.0.1:9".parse().unwrap()))).await;
+	assert_eq!((status, &v["created_by"], &v["updated_by"]), (StatusCode::CREATED, &json!("dyn"), &json!("dyn")), "{v}");
+	let targets = json!({"remote_addr": "127.0.0.1", "remote_port": 9});
+	for port in [api, dynamic] {
+		let (status, v) = call_as(&old, "root", Method::PATCH, &format!("/rules/tcp/127.0.0.1/{port}"), Some(targets.clone())).await;
+		assert_eq!((status, &v["updated_by"]), (StatusCode::OK, &json!("root")), "{v}");
+	}
+	let before: Vec<Value> = views_of(&old, &[api, dynamic]).await;
+
+	let state = handoff::prepare(&old.registry, Duration::from_secs(5)).await.unwrap();
+	let text = serde_json::to_string(&state).unwrap();
+	let state: handoff::State = serde_json::from_str(&text).unwrap();
+	let new = harness_with(tokens(&dir)).await;
+	new.registry.set_persist(Arc::new(old_store.memory_after_upgrade()));
+	state.restore_rules(&new.registry).await;
+	old_store.release().await;
+	let after = views_of(&new, &[api, dynamic]).await;
+	for (b, a) in before.iter().zip(&after) {
+		for field in ["created_by", "created_at", "updated_by", "updated_at", "etag"] {
+			assert!(a[field] == b[field] && !a[field].is_null(), "{field}: {b} -> {a}");
+		}
+	}
+	assert_eq!(after[1]["updated_by"], "root", "{}", after[1]);
+
+	// an older process's owners: no times, nothing shown but the creator
+	let mut old_state: Value = serde_json::from_str(&text).unwrap();
+	for o in old_state["owners"].as_array_mut().unwrap() {
+		let o = o.as_object_mut().unwrap();
+		o.retain(|k, _| ["protocol", "listen", "by"].contains(&k.as_str()));
+	}
+	let older: handoff::State = serde_json::from_value(old_state).unwrap();
+	assert!(older.owners.iter().all(|o| o.updated_by.is_empty() && o.created_at == 0));
+	old.registry.shutdown().await;
+	fs::remove_dir_all(dir).unwrap();
+}
+
+/// The views of the rules on `ports`.
+async fn views_of(h: &Harness, ports: &[u16]) -> Vec<Value> {
+	let mut out = vec![];
+	for port in ports {
+		let (status, v) = call(h, Method::GET, &format!("/rules/tcp/127.0.0.1/{port}"), None).await;
+		assert_eq!(status, StatusCode::OK, "{v}");
+		out.push(v);
+	}
+	out
+}

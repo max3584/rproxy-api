@@ -105,8 +105,8 @@ pub fn shape(spec: &RuleSpec) -> Value {
 	let mut v = serde_json::to_value(view).unwrap_or_default();
 	if let Some(map) = v.as_object_mut() {
 		for key in [
-			"origin", "overlay", "ruleset", "conditions", "persisted", "created_by", "created_at", "state", "error", "resolved",
-			"connections", "all_targets_down", "down_services", "stats", "started_at", "cert_status", "acme",
+			"origin", "overlay", "ruleset", "conditions", "persisted", "created_by", "created_at", "updated_by", "updated_at", "etag",
+			"state", "error", "resolved", "connections", "all_targets_down", "down_services", "stats", "started_at", "cert_status", "acme",
 		] {
 			map.remove(key);
 		}
@@ -120,6 +120,26 @@ pub fn shape(spec: &RuleSpec) -> Value {
 		}
 	}
 	v
+}
+
+/// A rule's etag (v0.5.5, `features.rule_etag`): `r-` and the first 16 hex digits of the
+/// SHA-256 of its `shape` as JSON with the keys of every object in order. Only the settings:
+/// not the state, counters, owner or times; made anew each time (neither stored nor handed
+/// over).
+pub fn etag(spec: &RuleSpec) -> String {
+	etag_of(shape(spec))
+}
+
+/// The etag of a restored rule that did not validate (#327): of its body as stored.
+pub fn request_etag(req: &crate::core::rule::RuleRequest) -> String {
+	etag_of(serde_json::to_value(req).unwrap_or_default())
+}
+
+fn etag_of(v: Value) -> String {
+	use sha2::Digest;
+	let digest = sha2::Sha256::digest(crate::core::ruleset::sorted(v).to_string().as_bytes());
+	let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+	format!("r-{hex}")
 }
 
 /// Whether `new` can take the place of the running `old` without dropping

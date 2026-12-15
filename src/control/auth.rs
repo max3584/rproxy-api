@@ -1,6 +1,7 @@
 use std::io;
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use crate::control::hardening::{ClientAuth, Lockout, LockoutConfig};
 
@@ -73,6 +74,14 @@ pub struct Principal {
 	/// `allow_restored: true` of the token file (#401): may change and delete rules whose
 	/// creator is not known (restored from the UI's `forward_rules`), as `admin` may.
 	allow_restored: bool,
+	/// `group` of the token file (v0.5.5, docs/DESIGN-v0.5.md 9.2): the token may change and
+	/// delete what the tokens of its group made, too.
+	group: Option<String>,
+	/// The groups of the token file the request was accepted with (token name → group and the
+	/// token's `max_rules`, the
+	/// tokens with a group only): the owner checks, also those under the rules lock, judge by
+	/// it, so a reload in between does not change the answer within the request.
+	groups: Arc<HashMap<String, (String, Option<usize>)>>,
 }
 
 impl Principal {
@@ -90,7 +99,30 @@ impl Principal {
 			max_rulesets: None,
 			allow_freebind: false,
 			allow_restored: false,
+			group: None,
+			groups: Arc::default(),
 		}
+	}
+
+	/// The token's `group` (v0.5.5), for the audit log.
+	pub fn group(&self) -> Option<&str> {
+		self.group.as_deref()
+	}
+
+	/// Whether what the token `owner` made counts as this token's (v0.5.5): its own, or of a
+	/// token of the same `group` in the token file the request was accepted with. A token that
+	/// is no longer in the file is no group's.
+	pub fn same_owner(&self, owner: &str) -> bool {
+		owner == self.name || self.group.as_ref().is_some_and(|g| self.groups.get(owner).is_some_and(|(o, _)| o == g))
+	}
+
+	/// `max_rules` of `owner` when it is a token of this token's group (v0.5.5): what a change of
+	/// its rule set by this token is held to besides this token's own. None: not of the group.
+	pub fn member_max_rules(&self, owner: &str) -> Option<Option<usize>> {
+		if owner == self.name {
+			return Some(self.max_rules);
+		}
+		self.same_owner(owner).then(|| self.groups.get(owner).and_then(|(_, max)| *max))
 	}
 
 	/// Whether the token may ask for `listen_freebind` (#358): `admin`, `allow_freebind: true`,
@@ -126,15 +158,16 @@ impl Principal {
 	}
 
 	/// Whether the token may change or delete a rule of `owner` (#401): `admin` any rule, the
-	/// others their own (`created_by`, or the creator rproxy remembers), and rules whose
-	/// creator is not known only with `allow_restored`. Static rules and rules of sets are
-	/// refused elsewhere (`409 static`, `409 owned`).
+	/// others their own (`created_by`, or the creator rproxy remembers) and those of the tokens
+	/// of their `group` (v0.5.5, `same_owner`), and rules whose creator is not known only with
+	/// `allow_restored`. Static rules and rules of sets are refused elsewhere (`409 static`,
+	/// `409 owned`).
 	pub fn may_change(&self, owner: &crate::net::protected::Owner) -> bool {
 		use crate::net::protected::Owner;
 		self.has(Scope::Admin)
 			|| match owner {
 				Owner::Static => true,
-				Owner::Token(name) => *name == self.name,
+				Owner::Token(name) => self.same_owner(name),
 				Owner::Restored => self.allow_restored,
 			}
 	}
@@ -209,6 +242,9 @@ struct TokenEntry {
 	/// Change and delete rules whose creator is not known (#401; the UI's token).
 	#[serde(default)]
 	allow_restored: bool,
+	/// Change and delete what the tokens of the same group made (v0.5.5).
+	#[serde(default)]
+	group: Option<String>,
 	#[serde(default)]
 	expires: Option<String>,
 }
@@ -287,7 +323,15 @@ fn entry_problems(e: &TokenEntry, earlier: &[TokenEntry]) -> Vec<String> {
 	if let Some(d) = e.expires.as_deref().filter(|d| parse_date(d).is_none()) {
 		problems.push(format!("{}: expires must be YYYY-MM-DD: {d}", e.name));
 	}
+	if let Some(g) = e.group.as_deref().filter(|g| !group_name(g)) {
+		problems.push(format!("{}: group must be 1 to 64 of A-Z a-z 0-9 . _ -: {g:?}", e.name));
+	}
 	problems
+}
+
+/// The form of a `group` name (v0.5.5): `[A-Za-z0-9._-]{1,64}`.
+fn group_name(name: &str) -> bool {
+	(1..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 /// An entry `entry_problems` found nothing wrong with.
@@ -313,9 +357,27 @@ fn entry_token(e: TokenEntry) -> Token {
 			max_rulesets: e.max_rulesets,
 			allow_freebind: e.allow_freebind,
 			allow_restored: e.allow_restored,
+			group: e.group,
+			groups: Arc::default(),
 		},
 		expires: e.expires.as_deref().and_then(parse_date),
 	}
+}
+
+/// Gives every token the groups of the file (v0.5.5): token name → group. An `admin` token's
+/// group has no effect (`--check` says so): it may change everything, and what it made stays
+/// admin's alone.
+fn with_groups(mut tokens: Vec<Token>) -> Vec<Token> {
+	for t in tokens.iter_mut().filter(|t| t.principal.scopes.contains(&Scope::Admin)) {
+		t.principal.group = None;
+	}
+	let groups: Arc<HashMap<String, (String, Option<usize>)>> = Arc::new(
+		tokens.iter().filter_map(|t| t.principal.group.clone().map(|g| (t.principal.name.clone(), (g, t.principal.max_rules)))).collect(),
+	);
+	for t in &mut tokens {
+		t.principal.groups = groups.clone();
+	}
+	tokens
 }
 
 /// Whether the token file is the YAML one (`tokens:`) rather than one token per line.
@@ -340,7 +402,7 @@ fn read_tokens(path: &PathBuf) -> io::Result<Vec<Token>> {
 				return Err(invalid(path, problem));
 			}
 		}
-		doc.tokens.into_iter().map(entry_token).collect()
+		with_groups(doc.tokens.into_iter().map(entry_token).collect())
 	} else {
 		token_lines(&text)
 			.enumerate()
@@ -359,6 +421,8 @@ fn read_tokens(path: &PathBuf) -> io::Result<Vec<Token>> {
 					max_rulesets: None,
 					allow_freebind: false,
 					allow_restored: false,
+					group: None,
+					groups: Arc::default(),
 				},
 				expires: None,
 			})
@@ -472,6 +536,7 @@ const ENTRY_FIELDS: &[&str] = &[
 	"max_rulesets",
 	"allow_freebind",
 	"allow_restored",
+	"group",
 	"expires",
 ];
 
@@ -593,6 +658,13 @@ fn check_yaml(text: &str, client_auth: ClientAuth, warn_days: u64, today: time::
 		}
 		if e.persist && !database {
 			c.warnings.push((at.clone(), "persist: true, but RPROXY_DATABASE_URL is not set: the rules it makes are not stored".into()));
+		}
+		if let Some(group) = e.group.as_deref().filter(|g| group_name(g)) {
+			if e.scopes.contains(&Scope::Admin) {
+				c.warnings.push((at.clone(), format!("group {group} has no effect on an admin token, which may change everything")));
+			} else if !entries.iter().enumerate().any(|(j, o)| j != i && o.group.as_deref() == Some(group)) {
+				c.warnings.push((at.clone(), format!("group {group} has no other token: the group lets tokens change what the others made")));
+			}
 		}
 	}
 	c.tokens = valid.iter().filter(|v| **v).count();
@@ -883,6 +955,44 @@ mod tests {
 		let line = Tokens::from_file(tempfile("owners-line", "x\n")).unwrap();
 		assert!(line.authenticate(Some("Bearer x")).unwrap().may_change(&mine));
 		assert!(Principal::anonymous().may_change(&Owner::Restored));
+	}
+
+	/// v0.5.5: a token may change what the tokens of its group made; a group is judged by the
+	/// file the request was accepted with; an admin token's group counts for nothing.
+	#[test]
+	fn tokens_of_a_group_change_each_others() {
+		use crate::net::protected::Owner;
+		let file = tempfile(
+			"groups",
+			&format!(
+				"tokens:\n  - {{name: dev, sha256: {}, scopes: [rules:write], group: gate}}\n  - {{name: prod, sha256: {}, scopes: [rules:write], group: gate}}\n  - {{name: ci, sha256: {}, scopes: [rules:write]}}\n  - {{name: root, sha256: {}, scopes: [admin], group: gate}}\n",
+				sha("d"),
+				sha("p"),
+				sha("c"),
+				sha("r")
+			),
+		);
+		let tokens = Tokens::from_file(file.clone()).unwrap();
+		let who = |t: &str| tokens.authenticate(Some(&format!("Bearer {t}"))).unwrap();
+		let (dev, prod, ci, root) = (who("d"), who("p"), who("c"), who("r"));
+		let of = |n: &str| Owner::Token(n.into());
+		assert!(prod.may_change(&of("dev")) && dev.may_change(&of("prod")) && prod.same_owner("dev"));
+		assert!(!ci.may_change(&of("dev")) && !dev.may_change(&of("ci")));
+		// root's group has no effect: what root made stays root's
+		assert!(!dev.may_change(&of("root")) && root.group().is_none() && root.may_change(&of("dev")));
+		// a token no longer in the file is no group's; restored rules still need allow_restored
+		assert!(!dev.may_change(&of("gone")) && !dev.may_change(&Owner::Restored));
+		assert_eq!(dev.group(), Some("gate"));
+		// a reload without the group: prod as accepted before still judges by the old file
+		std::fs::write(&file, format!("tokens:\n  - {{name: dev, sha256: {}, scopes: [rules:write]}}\n  - {{name: prod, sha256: {}, scopes: [rules:write], group: gate}}\n", sha("d"), sha("p"))).unwrap();
+		tokens.reload().unwrap();
+		assert!(prod.may_change(&of("dev")));
+		assert!(!who("p").may_change(&of("dev")));
+		// the form of a name
+		for bad in ["", "a b", "x/y", &"g".repeat(65)] {
+			assert!(!group_name(bad), "{bad:?}");
+		}
+		assert!(group_name("Team-1_a.b") && group_name(&"g".repeat(64)));
 	}
 
 	#[test]
