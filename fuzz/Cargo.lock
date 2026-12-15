@@ -641,95 +641,14 @@ checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 
 [[package]]
 name = "dtls13"
-version = "0.0.0"
-source = "git+https://github.com/max3584/dtls13?rev=32abec712676b3d9d76024fba134ae14663faa13#32abec712676b3d9d76024fba134ae14663faa13"
-dependencies = [
- "dtls13-cert",
- "dtls13-codec",
- "dtls13-cookie",
- "dtls13-crypto",
- "dtls13-fragment",
- "dtls13-handshake",
- "dtls13-keys",
- "dtls13-record",
-]
-
-[[package]]
-name = "dtls13-cert"
-version = "0.0.0"
-source = "git+https://github.com/max3584/dtls13?rev=32abec712676b3d9d76024fba134ae14663faa13#32abec712676b3d9d76024fba134ae14663faa13"
-dependencies = [
- "dtls13-codec",
- "dtls13-crypto",
- "rustls-pki-types",
- "rustls-webpki",
-]
-
-[[package]]
-name = "dtls13-codec"
-version = "0.0.0"
-source = "git+https://github.com/max3584/dtls13?rev=32abec712676b3d9d76024fba134ae14663faa13#32abec712676b3d9d76024fba134ae14663faa13"
-
-[[package]]
-name = "dtls13-cookie"
-version = "0.0.0"
-source = "git+https://github.com/max3584/dtls13?rev=32abec712676b3d9d76024fba134ae14663faa13#32abec712676b3d9d76024fba134ae14663faa13"
-dependencies = [
- "dtls13-codec",
- "dtls13-crypto",
- "zeroize",
-]
-
-[[package]]
-name = "dtls13-crypto"
-version = "0.0.0"
-source = "git+https://github.com/max3584/dtls13?rev=32abec712676b3d9d76024fba134ae14663faa13#32abec712676b3d9d76024fba134ae14663faa13"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f77a1bfa69bd73e7ad671f3de4a1a87b8e5f7a938005b00eebd818aaa9aa558"
 dependencies = [
  "aws-lc-rs",
- "dtls13-codec",
+ "rustls-pki-types",
+ "rustls-webpki",
  "zeroize",
-]
-
-[[package]]
-name = "dtls13-fragment"
-version = "0.0.0"
-source = "git+https://github.com/max3584/dtls13?rev=32abec712676b3d9d76024fba134ae14663faa13#32abec712676b3d9d76024fba134ae14663faa13"
-dependencies = [
- "dtls13-codec",
-]
-
-[[package]]
-name = "dtls13-handshake"
-version = "0.0.0"
-source = "git+https://github.com/max3584/dtls13?rev=32abec712676b3d9d76024fba134ae14663faa13#32abec712676b3d9d76024fba134ae14663faa13"
-dependencies = [
- "dtls13-cert",
- "dtls13-codec",
- "dtls13-cookie",
- "dtls13-crypto",
- "dtls13-fragment",
- "dtls13-keys",
- "dtls13-record",
-]
-
-[[package]]
-name = "dtls13-keys"
-version = "0.0.0"
-source = "git+https://github.com/max3584/dtls13?rev=32abec712676b3d9d76024fba134ae14663faa13#32abec712676b3d9d76024fba134ae14663faa13"
-dependencies = [
- "dtls13-codec",
- "dtls13-crypto",
- "zeroize",
-]
-
-[[package]]
-name = "dtls13-record"
-version = "0.0.0"
-source = "git+https://github.com/max3584/dtls13?rev=32abec712676b3d9d76024fba134ae14663faa13#32abec712676b3d9d76024fba134ae14663faa13"
-dependencies = [
- "dtls13-codec",
- "dtls13-crypto",
- "dtls13-keys",
 ]
 
 [[package]]
