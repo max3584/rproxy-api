@@ -1662,7 +1662,7 @@ sudo systemctl restart rproxy-api
 
 この章では、よくある構成を、そのまま使える設定ファイルの形で紹介します。証明書のパスとアドレスを自分の環境に合わせて書き換え、`--check-config` を通してから使ってください。
 
-同じ 4 つのレシピは、[設定ジェネレータ](https://max3584.github.io/rproxy-api/config/) でも作れます。ポートや転送先を入れると、設定ファイル・制御 API の `curl`・Gateway API の YAML を同時に出します（ブラウザの中だけで作り、どこにも送りません）。
+17.1 から 17.4 の 4 つのレシピは、[設定ジェネレータ](https://max3584.github.io/rproxy-api/config/) でも作れます。ポートや転送先を入れると、設定ファイル・制御 API の `curl`・Gateway API の YAML を同時に出します（ブラウザの中だけで作り、どこにも送りません）。
 
 ### 17.1 Web アプリを HTTPS で公開する（ACME）
 
@@ -1798,6 +1798,51 @@ rules:
 - それ以外の名前は rproxy が `example.pem` で終端し、`http` のルートで `wiki`・`git` に振り分けます。どちらにも当たらなければ 404 を返します。
 
 すべてのサイトの証明書を転送先が持っているなら、rproxy で終端する必要はありません。`tls.mode: sni` の例（[4.1](#41-名前で振り分けるsni)）を使います。
+
+### 17.5 443 の入口に利用者の独自ドメインを足す（重ねる分の passthrough）
+
+設定ファイルの 443 番の `http` のルールはそのままに、利用者が持ち込む独自ドメインを、API から足して、証明書ごと利用者の転送先へ流します（v0.5.5、`features.overlay_http_passthrough`）。独自ドメインの証明書は利用者の転送先が持ち、rproxy は終端しません。
+
+設定ファイル（17.4 と同じ形の入口）：
+
+```yaml
+version: 1
+rules:
+  - protocol: tcp
+    listen_addr: 0.0.0.0
+    listen_port: 443
+    tls:
+      mode: terminate
+      certificates:
+        - {cert_file: /etc/rproxy/tls/example.pem, key_file: /etc/rproxy/tls/example.key}   # *.example.com
+    http:
+      routes:
+        - {name: admin, match: Host(`admin.example.com`), to: 'http://10.0.0.5:8080', middlewares: [sso]}
+        - {name: app, match: Host(`app.example.com`), to: 'http://10.0.0.6:3000'}
+      default: {status: 404}
+      middlewares:
+        sso: {forward_auth: {address: 'http://10.0.0.9:4180/auth'}}
+```
+
+利用者の `shop.customer.test` を、その転送先 `10.3.0.10:443` へ流す重ねる分を、API から置きます：
+
+```bash
+curl -sS -X PUT -H "Authorization: Bearer $TOKEN" -H 'If-None-Match: *' \
+  http://127.0.0.1:8080/rules/tcp/0.0.0.0/443/overlay \
+  -d '{"tls": {"routes": [
+        {"server_name": "shop.customer.test", "passthrough": true,
+         "remote_addr": "10.3.0.10", "remote_port": 443, "source_ip": "proxy_v2"}
+      ]}}'
+```
+
+- `shop.customer.test` の TLS の接続は、ClientHello ごと `10.3.0.10:443` へ流れます。http のルート・ミドルウェアは通りません（ルールの `allow_from`・`limits` などは効きます）。`source_ip: proxy_v2` で、クライアントの IP を PROXY protocol で渡します。
+- ほかの名前は今までどおり rproxy が終端し、`http` のルートで振り分けます。
+- 重ねる分の `tls.routes` は **すべて `passthrough: true`** にします。そうでなければ `400 tls_config` で断ります。
+- **ファイルの名前は取れません**。ファイルの `Host(...)` の名前（`admin.example.com`・`app.example.com`）、ファイルの `tls.routes` の名前、証明書の名前（ここでは `*.example.com` の下）を重ねると `409 overlay_conflict` です。`**.customer.test` のようなワイルドカードがファイルの名前を一部含んでも、その名前はファイルの http のルートが認証ごと答えます。後からファイルが同じ名前を足したら（読み直し）、ファイルが勝ち、重ねる分の名前は `shadowed` に出ます。
+- 取れるのは、`Host` のないルートと `http.default` だけが答える名前（ファイルが名指ししていない名前）です。`*` は断ります。ファイルに `HostRegexp` があれば、ワイルドカードは使えません。
+- `http3: true` のルールでは、passthrough の名前の QUIC の接続は閉じます（passthrough は TCP だけ）。利用者の転送先が同じポートの `Alt-Svc: h3` を付けないこと、その名前の DNS の HTTPS レコードに `alpn=h3` を書かないことを、利用者に伝えます。
+
+細かい決まりは [API.md の「固定ルールの待ち受けに重ねる分」](API.md#固定ルールの待ち受けに重ねる分v0423397featuresstatic_overlay) にあります。
 
 ## 18. 困ったとき
 

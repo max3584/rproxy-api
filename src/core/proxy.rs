@@ -160,6 +160,10 @@ pub struct Runtime {
 	/// Bumped when a target goes up or down or the pool is replaced.
 	pub pool_events: Arc<watch::Sender<u64>>,
 	pub routes: RwLock<Arc<Vec<RouteTarget>>>,
+	/// An http rule with an overlay's passthrough `tls.routes` (v0.5.5, docs/DESIGN-v0.5.md
+	/// 9.5.1): the names the settings file serves (`Host(...)`, ACME domains; with the names of
+	/// the certificates, `TlsRuntime::names`). An overlay's route never takes them (`select`).
+	pub file_names: RwLock<Option<Arc<Vec<String>>>>,
 	pub tls: RwLock<Arc<TlsRuntime>>,
 	pub allow_from: RwLock<Arc<Vec<Cidr>>>,
 	/// The rule's `proxy_protocol` (#296, udp #312): whose PROXY headers are read; PATCH
@@ -347,6 +351,14 @@ impl Runtime {
 		self.routes.read().unwrap().iter().any(|r| r.passthrough)
 	}
 
+	/// Whether the settings file serves `name` on an http rule with an overlay's passthrough
+	/// routes (`file_names`, the certificates' names): it goes to http, as if no route matched.
+	fn file_serves(&self, name: &str) -> bool {
+		let Some(names) = self.file_names.read().unwrap().clone() else { return false };
+		let tls = self.tls();
+		best_match([names.as_slice(), tls.names.as_slice()], name).is_some()
+	}
+
 	/// The backend for a connection, by server name when routes are configured.
 	/// None when the name matches no route and the rule rejects unmatched names.
 	pub fn select(&self, server_name: Option<&str>, offset: u16) -> Option<Target> {
@@ -354,8 +366,9 @@ impl Runtime {
 		if let Some(name) = server_name {
 			// the file's routes first, an overlay's (after them, #397) for the names left
 			let file = routes.partition_point(|r| !r.overlay);
-			let found = best_match(routes[..file].iter().map(|r| r.patterns.as_slice()), name)
-				.or_else(|| best_match(routes[file..].iter().map(|r| r.patterns.as_slice()), name).map(|i| i + file));
+			let found = best_match(routes[..file].iter().map(|r| r.patterns.as_slice()), name).or_else(|| {
+				best_match(routes[file..].iter().map(|r| r.patterns.as_slice()), name).map(|i| i + file).filter(|_| !self.file_serves(name))
+			});
 			if let Some(i) = found {
 				let route = &routes[i];
 				let candidates = route

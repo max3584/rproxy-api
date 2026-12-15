@@ -1322,6 +1322,10 @@ pub struct TlsRuntime {
 	dtls13_upstream: Option<Arc<dtls13::client::ClientConfig>>,
 	/// `optional_no_verify`: judges presented client certificates (`client_verified`).
 	client_check: Option<Arc<dyn ClientCertVerifier>>,
+	/// The DNS names of the server certificates (tcp `terminate`), in lower case: names the
+	/// settings file serves, which an overlay's passthrough routes cannot take (v0.5.5,
+	/// `Runtime::select`).
+	pub names: Vec<String>,
 }
 
 impl TlsRuntime {
@@ -1355,6 +1359,7 @@ impl TlsRuntime {
 			dtls13_server: None,
 			dtls13_upstream: None,
 			client_check: None,
+			names: vec![],
 		};
 		if spec.mode != TlsMode::Terminate {
 			return Ok(rt);
@@ -1368,6 +1373,9 @@ impl TlsRuntime {
 				let (tcp, quic) = server_configs(spec, loaded, now)?;
 				rt.server_config = Some(tcp);
 				rt.quic_config = Some(quic);
+				rt.names = loaded.servers.iter().flat_map(|c| c.names.iter().map(|n| n.to_ascii_lowercase())).collect();
+				rt.names.sort();
+				rt.names.dedup();
 				if let Some(name) =
 					loaded.servers.first().and_then(|c| c.names.iter().find(|n| !n.starts_with("*.")).cloned())
 				{

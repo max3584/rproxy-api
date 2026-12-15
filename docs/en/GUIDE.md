@@ -1662,7 +1662,7 @@ More to know about the limits:
 
 This chapter presents common setups as settings files you can use as they are. Replace the certificate paths and addresses with your own and run `--check-config` before using them.
 
-The [config generator](https://max3584.github.io/rproxy-api/config/) makes the same four recipes. Enter your ports and targets, and it writes the settings file, the control API `curl` commands and the Gateway API YAML side by side (all in the browser; nothing is sent anywhere).
+The [config generator](https://max3584.github.io/rproxy-api/config/) makes the four recipes 17.1 to 17.4. Enter your ports and targets, and it writes the settings file, the control API `curl` commands and the Gateway API YAML side by side (all in the browser; nothing is sent anywhere).
 
 ### 17.1 A web app over HTTPS (ACME)
 
@@ -1798,6 +1798,51 @@ rules:
 - Other names are terminated by rproxy with `example.pem` and routed by the `http` routes to `wiki` or `git`. Anything else gets 404.
 
 If the targets hold the certificates of every site, rproxy does not need to terminate at all. Use the `tls.mode: sni` example ([4.1](#41-routing-by-name-sni)).
+
+### 17.5 Adding a customer's own domain to the 443 entrance (overlay passthrough)
+
+Keep the settings file's `http` rule on port 443 as it is, and add a customer's own domain through the API, passed, certificate and all, to the customer's backend (v0.5.5, `features.overlay_http_passthrough`). The customer's backend holds the certificate of its domain; rproxy does not terminate it.
+
+The settings file (an entrance like 17.4):
+
+```yaml
+version: 1
+rules:
+  - protocol: tcp
+    listen_addr: 0.0.0.0
+    listen_port: 443
+    tls:
+      mode: terminate
+      certificates:
+        - {cert_file: /etc/rproxy/tls/example.pem, key_file: /etc/rproxy/tls/example.key}   # *.example.com
+    http:
+      routes:
+        - {name: admin, match: Host(`admin.example.com`), to: 'http://10.0.0.5:8080', middlewares: [sso]}
+        - {name: app, match: Host(`app.example.com`), to: 'http://10.0.0.6:3000'}
+      default: {status: 404}
+      middlewares:
+        sso: {forward_auth: {address: 'http://10.0.0.9:4180/auth'}}
+```
+
+Put an overlay that passes the customer's `shop.customer.test` to its backend `10.3.0.10:443` through the API:
+
+```bash
+curl -sS -X PUT -H "Authorization: Bearer $TOKEN" -H 'If-None-Match: *' \
+  http://127.0.0.1:8080/rules/tcp/0.0.0.0/443/overlay \
+  -d '{"tls": {"routes": [
+        {"server_name": "shop.customer.test", "passthrough": true,
+         "remote_addr": "10.3.0.10", "remote_port": 443, "source_ip": "proxy_v2"}
+      ]}}'
+```
+
+- TLS connections for `shop.customer.test` go, ClientHello and all, to `10.3.0.10:443`. They pass no http route or middleware (the rule's `allow_from`, `limits` and the like apply). `source_ip: proxy_v2` passes the client's IP with the PROXY protocol.
+- Other names are terminated by rproxy and routed by the `http` routes as before.
+- The overlay's `tls.routes` must **all be `passthrough: true`**; otherwise `400 tls_config`.
+- **The file's names cannot be taken**. The file's `Host(...)` names (`admin.example.com`, `app.example.com`), its `tls.routes` names and its certificate's names (here, under `*.example.com`) are `409 overlay_conflict`. When a wildcard such as `**.customer.test` covers some of the file's names, those names are still answered by the file's http routes, authentication and all. When the file adds the same name later (a reload), the file wins and the overlay's name shows in `shadowed`.
+- What may be taken: names only `Host`-less routes and `http.default` would answer, which the file does not name. `*` is refused. With a `HostRegexp` in the file, wildcards cannot be used.
+- On a rule with `http3: true`, QUIC connections for passthrough names are closed (passthrough is TCP only). Tell the customer not to advertise `Alt-Svc: h3` on the same port from its backend, and not to put `alpn=h3` in the DNS HTTPS record of the name.
+
+The details are in [API.md, "Overlays on a static rule's listener"](API.md#overlays-on-a-static-rules-listener-v0423-397-featuresstatic_overlay).
 
 ## 18. Troubleshooting
 

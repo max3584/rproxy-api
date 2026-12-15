@@ -611,3 +611,118 @@ async fn http3_complete_bodies_without_an_end_are_stopped() {
 	let r = stream.finish().await;
 	assert!(r.is_err(), "{r:?}");
 }
+
+/// Accepts any server certificate (to see what happens after a handshake rproxy completes with
+/// a certificate not made for the name).
+#[derive(Debug)]
+struct AnyCert;
+
+impl rustls::client::danger::ServerCertVerifier for AnyCert {
+	fn verify_server_cert(
+		&self,
+		_: &rustls::pki_types::CertificateDer<'_>,
+		_: &[rustls::pki_types::CertificateDer<'_>],
+		_: &ServerName<'_>,
+		_: &[u8],
+		_: rustls::pki_types::UnixTime,
+	) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+		Ok(rustls::client::danger::ServerCertVerified::assertion())
+	}
+	fn verify_tls12_signature(
+		&self,
+		_: &[u8],
+		_: &rustls::pki_types::CertificateDer<'_>,
+		_: &rustls::DigitallySignedStruct,
+	) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+		Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+	}
+	fn verify_tls13_signature(
+		&self,
+		_: &[u8],
+		_: &rustls::pki_types::CertificateDer<'_>,
+		_: &rustls::DigitallySignedStruct,
+	) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+		Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+	}
+	fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+		rproxy_api::tls::crypto_provider().signature_verification_algorithms.supported_schemes()
+	}
+}
+
+/// How rproxy ends a QUIC connection for `name` whose handshake it completes (any certificate
+/// accepted): the application close's code and reason.
+async fn quic_close(port: u16, name: &str) -> (u64, Vec<u8>) {
+	let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(rproxy_api::tls::crypto_provider()))
+		.with_protocol_versions(&[&rustls::version::TLS13])
+		.unwrap()
+		.dangerous()
+		.with_custom_certificate_verifier(Arc::new(AnyCert))
+		.with_no_client_auth();
+	tls.alpn_protocols = vec![b"h3".to_vec()];
+	let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
+	let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+	endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(crypto)));
+	let conn = tokio::time::timeout(Duration::from_secs(5), endpoint.connect(SocketAddr::from(([127, 0, 0, 1], port)), name).unwrap())
+		.await
+		.unwrap()
+		.unwrap();
+	match tokio::time::timeout(Duration::from_secs(5), conn.closed()).await.unwrap() {
+		quinn::ConnectionError::ApplicationClosed(c) => (c.error_code.into_inner(), c.reason.to_vec()),
+		e => panic!("{name}: {e}"),
+	}
+}
+
+/// v0.5.5 (docs/DESIGN-v0.5.md 9.5.1): the passthrough names an overlay adds to a static http
+/// rule are TCP only; QUIC for them is closed after the handshake (`passthrough name`). The
+/// file's names, under an overlay's wildcard too, are answered over HTTP/3.
+#[tokio::test]
+async fn http3_closes_quic_for_an_overlays_passthrough_names() {
+	let pki = Pki::new("h3-overlay-pt");
+	let front = pki.server("front", &["a.test"]);
+	let tenant = pki.server("tenant", &["custom.test"]);
+	let acceptor = pki.acceptor(&tenant);
+	let passed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+	let passed_addr = passed.local_addr().unwrap();
+	tokio::spawn(async move {
+		loop {
+			let (s, _) = passed.accept().await.unwrap();
+			let acceptor = acceptor.clone();
+			tokio::spawn(async move {
+				if let Ok(mut s) = acceptor.accept(s).await {
+					let _ = tokio::io::AsyncWriteExt::write_all(&mut s, b"P").await;
+					let _ = tokio::io::AsyncWriteExt::shutdown(&mut s).await;
+				}
+			});
+		}
+	});
+	let h = harness().await;
+	let port = free_tcp_udp_port();
+	let mut file = h3_rule(port, &front, backend("A").await);
+	file["http"]["routes"][0]["match"] = json!("Host(`a.test`)");
+	h.registry.load_static_labeled(vec![("rule #0".into(), serde_json::from_value(file).unwrap())]).await.unwrap();
+	let overlay = |names: &[&str]| {
+		json!({"tls": {"routes": [{"server_names": names, "remote_addr": "127.0.0.1", "remote_port": passed_addr.port(), "passthrough": true}]}})
+	};
+	let put = h.http.put(format!("{}/rules/tcp/127.0.0.1/{port}/overlay", h.base));
+	let r = put.json(&overlay(&["custom.test"])).send().await.unwrap();
+	assert_eq!(r.status(), StatusCode::CREATED, "{}", r.text().await.unwrap());
+
+	// over TCP the name is passed through, certificate and all
+	let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+	let mut s = pki.connector(None).connect(ServerName::try_from("custom.test").unwrap(), tcp).await.unwrap();
+	let mut got = vec![];
+	tokio::io::AsyncReadExt::read_to_end(&mut s, &mut got).await.unwrap();
+	assert_eq!(got, b"P");
+	// over QUIC rproxy has no certificate for it (that would make it the file's), and closes it
+	assert!(h3_connect(&pki, port, "custom.test").await.is_err(), "rproxy's certificate is not the tenant's");
+	assert_eq!(quic_close(port, "custom.test").await, (0x0100, b"passthrough name".to_vec()));
+	let (mut send, _ep) = h3_connect(&pki, port, "a.test").await.unwrap();
+	assert_eq!(h3_request(&mut send, "GET", "https://a.test/", b"").await.1["tag"], "A");
+
+	// a wildcard over the file's name: the file's name is still answered over HTTP/3
+	let r = h.http.put(format!("{}/rules/tcp/127.0.0.1/{port}/overlay", h.base)).json(&overlay(&["**.test"])).send().await.unwrap();
+	assert_eq!(r.status(), StatusCode::OK, "{}", r.text().await.unwrap());
+	let (mut send, _ep) = h3_connect(&pki, port, "a.test").await.unwrap();
+	assert_eq!(h3_request(&mut send, "GET", "https://a.test/", b"").await.1["tag"], "A");
+	assert_eq!(quic_close(port, "other.test").await, (0x0100, b"passthrough name".to_vec()));
+}

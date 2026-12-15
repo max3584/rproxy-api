@@ -2457,6 +2457,10 @@
                 "type": "boolean",
                 "description": "GET / PUT / DELETE /rules/{protocol}/{listen_addr}/{listen_port}/overlay: routes, services, middlewares and tls.routes added through the API on a static rule's listener, tried after the settings file's (the file wins on names: 409 overlay_conflict, shadowed after a reload); kept but not_applied while the static rule cannot take them; stored in rproxy_rule_overlays (v0.4.23, #397)"
               },
+              "overlay_http_passthrough": {
+                "type": "boolean",
+                "description": "PUT /rules/{protocol}/{listen_addr}/{listen_port}/overlay on a static http rule with tls mode terminate takes tls.routes that are all passthrough: true (others: 400 tls_config; client_auth rules: 400 invalid): those names are relayed as raw TLS to their targets before http (custom domains). The names the settings file serves stay its own: its tls.routes, the Host(...) names of its http.routes and the names of its certificates (ACME domains too) are 409 overlay_conflict (shadowed after a reload), a wildcard over some of them is kept with a shadowed note and those names stay http; with a HostRegexp in the file, wildcards and the names it matches are 409 overlay_conflict; * is 400 invalid; a name the overlay's own http.routes match by Host is 409 overlay_conflict. Names only Host-less routes or http.default would answer may be taken. HTTP/3 closes QUIC connections for such names (TCP only) (v0.5.5)"
+              },
               "rule_owners": {
                 "type": "boolean",
                 "description": "A token without the admin scope changes and deletes (PATCH / DELETE /rules/..., dry_run too) only the rules it made (created_by, or the creator rproxy remembers for dynamic rules), and changes or removes only the overlays it made (an overlay where there is none may be made by any token with the ports); otherwise 403 not_owner. Rules whose creator is not known (restored from the UI's forward_rules, older rows without created_by) only with the token's allow_restored: true. A rule set's owner check answers 403 not_owner too (v0.4.23, #401)"
@@ -4299,7 +4303,7 @@
           "tls": {
             "type": "object",
             "additionalProperties": false,
-            "description": "More server names: tls.mode sni, or terminate without http and client_auth. Only names no file route matches use them; no upstream.",
+            "description": "More server names: tls.mode sni, or terminate without client_auth (with http: passthrough: true routes only, v0.5.5, features.overlay_http_passthrough; the names the settings file serves by tls.routes, Host(...) or a certificate stay its own). Only names no file route matches use them; no upstream; * is refused (400 invalid).",
             "properties": {
               "routes": {
                 "type": "array",
@@ -4367,7 +4371,7 @@
                 "items": {
                   "$ref": "#/components/schemas/OverlayShadowed"
                 },
-                "description": "Items left out because the settings file has the name (after a reload)"
+                "description": "Items left out because the settings file has the name (after a reload); on an http rule also a passthrough wildcard kept over names the settings file serves (reason: the settings file serves some such names; those names stay http, v0.5.5)"
               },
               "etag": {
                 "type": "string"
@@ -5403,7 +5407,7 @@
             }
           },
           "409": {
-            "description": "not_static (an API or rule-set rule) / overlay_conflict (the settings file has a name) / file_in_use / secret_reuse",
+            "description": "not_static (an API or rule-set rule) / overlay_conflict (the settings file has a name: on an http rule also a Host(...) name, a certificate's name or a name of its HostRegexp, or a passthrough name the overlay's own http.routes match by Host) / file_in_use / secret_reuse",
             "content": {
               "application/json": {
                 "schema": {

@@ -290,6 +290,9 @@ struct Prepared {
 	tls_from: usize,
 	/// Whether a static rule's overlay is in it (#397), recorded once the rule takes it.
 	overlay: Option<crate::core::overlay::Status>,
+	/// The names the settings file serves, with an overlay's passthrough routes on an http rule
+	/// (v0.5.5, `Runtime.file_names`).
+	file_names: Option<Arc<Vec<String>>>,
 }
 
 /// What `Registry::check_rules` found: (label, message) per problem.
@@ -1367,12 +1370,19 @@ impl Registry {
 			return self.prepare_spec(spec, usize::MAX, previous).await;
 		};
 		let (reason, e) = match crate::core::overlay::merge(spec, &overlay, &self.caps().features) {
-			Ok(merged) => match self.prepare_spec(&merged.spec, merged.tls_from, previous).await {
+			Ok(mut merged) => match self.prepare_spec(&merged.spec, merged.tls_from, previous).await {
 				Ok(mut prepared) => {
+					merged.certificates(&prepared.tls.names);
 					for s in &merged.shadowed {
-						warn!(event = "rule.overlay", rule = %spec.key, kind = %s.kind, name = %s.name, reason = %s.reason,
-							"an item of the overlay added through the API is left out: the settings file has the name");
+						if s.partly {
+							info!(event = "rule.overlay", rule = %spec.key, kind = %s.kind, name = %s.name, reason = %s.reason,
+								"the names the settings file serves stay its own under this passthrough name of the overlay");
+						} else {
+							warn!(event = "rule.overlay", rule = %spec.key, kind = %s.kind, name = %s.name, reason = %s.reason,
+								"an item of the overlay added through the API is left out: the settings file has the name");
+						}
 					}
+					prepared.file_names = merged.file_names.map(Arc::new);
 					prepared.overlay = Some(Status::Applied { shadowed: merged.shadowed });
 					return Ok(prepared);
 				}
@@ -1433,7 +1443,7 @@ impl Registry {
 			}
 			routes.push((route.clone(), members));
 		}
-		Ok(Prepared { members, routes, tls, http, acme, http_spec: spec.http.clone(), tls_from, overlay: None })
+		Ok(Prepared { members, routes, tls, http, acme, http_spec: spec.http.clone(), tls_from, overlay: None, file_names: None })
 	}
 
 	/// The run-time targets of a rule, with their name resolution and health checks.
@@ -1530,6 +1540,7 @@ impl Registry {
 			pool: RwLock::new(pool),
 			pool_events: events,
 			routes: RwLock::new(routes),
+			file_names: RwLock::new(prepared.file_names.take()),
 			tls: RwLock::new(prepared.tls),
 			allow_from: RwLock::new(Arc::new(spec.allow_from.clone())),
 			proxy_protocol: crate::net::proxy_in::Slot::new(spec.proxy_protocol.clone()),
@@ -1985,6 +1996,13 @@ impl Registry {
 		if let Some(api) = self.reserved_clash(&spec) {
 			return Err(ApiError::reserved(format!("{key} would take rproxy's control API ({api})")));
 		}
+		// an overlay's passthrough routes on an http rule (v0.5.5) follow the file's names: they
+		// are merged again, and the routes installed again, when its http changes
+		let overlay_routes = match overlaying {
+			Overlaying::Put(o) => !o.tls_routes().is_empty(),
+			_ => self.overlay_spec(key).is_some_and(|o| !o.tls_routes().is_empty()),
+		};
+		let tls_changed = tls_changed || (http_changed && overlay_routes);
 		let mut prepared = self.prepare_as(&spec, overlaying).await?;
 
 		let mut rules = self.rules.lock().await;
@@ -2078,6 +2096,7 @@ impl Registry {
 						r.rt.http_stats.retain(h);
 					}
 				}
+				*r.rt.file_names.write().unwrap() = prepared.file_names.take();
 				if tls_changed {
 					*r.rt.tls.write().unwrap() = prepared.tls;
 					r.stop_route_resolvers();
@@ -3416,13 +3435,14 @@ impl Registry {
 		// the preconditions first: a create (If-None-Match: *) that lost the race is 412 (#399)
 		let current = self.check_if_match(key, if_match, if_none_match)?;
 		self.check_overlay_owner(key, may_change)?;
-		let merged = crate::core::overlay::merge(&file, &spec, &self.caps().features).map_err(|(_, e)| e)?;
-		if !merged.shadowed.is_empty() {
-			let names: Vec<String> = merged.shadowed.iter().map(|s| format!("{} {:?} ({})", s.kind, s.name, s.reason)).collect();
+		let mut merged = crate::core::overlay::merge(&file, &spec, &self.caps().features).map_err(|(_, e)| e)?;
+		// the files it names and the compiled router, without starting anything
+		let (tls, _) = crate::net::files::blocking(|| self.build_parts(&merged.spec))?;
+		merged.certificates(&tls.names);
+		if merged.left_out().next().is_some() {
+			let names: Vec<String> = merged.left_out().map(|s| format!("{} {:?} ({})", s.kind, s.name, s.reason)).collect();
 			return Err(ApiError::overlay_conflict(format!("{key}: the settings file has these names: {}", names.join(", "))));
 		}
-		// the files it names and the compiled router, without starting anything
-		crate::net::files::blocking(|| self.build_parts(&merged.spec))?;
 		let change = Change::of(key, current.as_ref().map(|o| &o.spec), Some(&spec));
 		if dry_run {
 			return Ok(change);
@@ -3437,8 +3457,9 @@ impl Registry {
 			created_at: current.as_ref().map_or(now, |o| o.created_at),
 			updated_by: by.to_string(),
 			updated_at: now,
-			// a PUT refuses names the file has: nothing is left out
-			status: Status::Applied { shadowed: vec![] },
+			// a PUT refuses names the file has: nothing is left out (a passthrough wildcard over
+			// names the file serves is kept, with the note)
+			status: Status::Applied { shadowed: merged.shadowed },
 			// as `api` rules: a `persist: true` token's is stored, and a stored one stays stored; a
 			// token of the owner's group keeps it as it is (v0.5.5: neither widened nor narrowed)
 			stored: match (persist, &current) {

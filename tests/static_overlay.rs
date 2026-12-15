@@ -717,3 +717,258 @@ async fn the_periodic_check_writes_no_memory_only_overlay() {
 	assert_eq!(fetch(port, "/x").await, (200, "B".into()), "the memory-only overlay is in force");
 	std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Accepts any server certificate and keeps the leaf (which server answered the handshake).
+#[derive(Debug, Default)]
+struct Capture(std::sync::Mutex<Option<Vec<u8>>>);
+
+impl rustls::client::danger::ServerCertVerifier for Capture {
+	fn verify_server_cert(
+		&self,
+		end_entity: &rustls::pki_types::CertificateDer<'_>,
+		_: &[rustls::pki_types::CertificateDer<'_>],
+		_: &rustls::pki_types::ServerName<'_>,
+		_: &[u8],
+		_: rustls::pki_types::UnixTime,
+	) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+		*self.0.lock().unwrap() = Some(end_entity.to_vec());
+		Ok(rustls::client::danger::ServerCertVerified::assertion())
+	}
+	fn verify_tls12_signature(
+		&self,
+		_: &[u8],
+		_: &rustls::pki_types::CertificateDer<'_>,
+		_: &rustls::DigitallySignedStruct,
+	) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+		Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+	}
+	fn verify_tls13_signature(
+		&self,
+		_: &[u8],
+		_: &rustls::pki_types::CertificateDer<'_>,
+		_: &rustls::DigitallySignedStruct,
+	) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+		Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+	}
+	fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+		rproxy_api::tls::crypto_provider().signature_verification_algorithms.supported_schemes()
+	}
+}
+
+/// The leaf certificate the TLS server on `port` sends for `name`, whoever it is.
+async fn served_cert(port: u16, name: &str) -> Vec<u8> {
+	let capture = Arc::new(Capture::default());
+	let config = rustls::ClientConfig::builder_with_provider(Arc::new(rproxy_api::tls::crypto_provider()))
+		.with_safe_default_protocol_versions()
+		.unwrap()
+		.dangerous()
+		.with_custom_certificate_verifier(capture.clone())
+		.with_no_client_auth();
+	let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+	let tls = tokio_rustls::TlsConnector::from(Arc::new(config));
+	let connect = tls.connect(name.to_string().try_into().unwrap(), tcp);
+	let _ = tokio::time::timeout(Duration::from_secs(5), connect).await.unwrap().unwrap();
+	let leaf = capture.0.lock().unwrap().clone();
+	leaf.unwrap()
+}
+
+/// One HTTP/1.1 request over TLS verified as `name` (SNI and Host); the status line and body.
+async fn https_get(pki: &Pki, port: u16, name: &str) -> std::io::Result<(u16, String)> {
+	let tcp = TcpStream::connect(("127.0.0.1", port)).await?;
+	let mut s = pki.connector(None).connect(name.to_string().try_into().unwrap(), tcp).await?;
+	s.write_all(format!("GET / HTTP/1.1\r\nHost: {name}\r\nConnection: close\r\n\r\n").as_bytes()).await?;
+	let mut out = Vec::new();
+	let _ = tokio::time::timeout(Duration::from_secs(3), s.read_to_end(&mut out)).await?;
+	let text = String::from_utf8_lossy(&out).into_owned();
+	let status = text.get(9..12).and_then(|c| c.parse().ok()).unwrap_or(0);
+	Ok((status, text.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default()))
+}
+
+/// Raw TLS through to the backend for `name`: the client verifies the backend's certificate
+/// (rproxy's does not cover the name) and gets the backend's echo.
+async fn passed_through(pki: &Pki, port: u16, name: &str, backend: &Issued) -> String {
+	let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+	let mut s = pki.connector(None).connect(name.to_string().try_into().unwrap(), tcp).await.unwrap();
+	assert_eq!(s.get_ref().1.peer_certificates().unwrap()[0].as_ref(), backend.der().as_ref(), "{name}: the backend's certificate");
+	s.write_all(b"hi").await.unwrap();
+	let mut buf = [0u8; 64];
+	let n = tokio::time::timeout(Duration::from_secs(3), s.read(&mut buf)).await.unwrap().unwrap();
+	String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+
+/// The 443 http rule of a settings file: `admin.test` behind its authentication (`ip_allow`
+/// that loopback does not pass), `app.test`, a `Host`-less `/health`, `http.default`; a
+/// passthrough `tls.routes` name `filept.test`; the certificate covers `*.wild.test` too.
+fn https_file_rule(port: u16, front: &Issued, a: SocketAddr, filept: SocketAddr) -> Value {
+	json!({"protocol": "tcp", "listen_addr": "127.0.0.1", "listen_port": port,
+		"tls": {"mode": "terminate", "certificates": [{"cert_file": front.cert_file, "key_file": front.key_file}],
+			"routes": [{"server_name": "filept.test", "remote_addr": "127.0.0.1", "remote_port": filept.port(), "passthrough": true}]},
+		"http": {
+			"routes": [
+				{"name": "admin", "match": "Host(`admin.test`)", "service": "a", "middlewares": ["only-lan"]},
+				{"name": "app", "match": "Host(`app.test`)", "service": "a"},
+				{"name": "health", "match": "PathPrefix(`/health`)", "service": "a"}
+			],
+			"default": {"status": 404},
+			"services": {"a": {"servers": [{"url": format!("http://{a}")}]}},
+			"middlewares": {"only-lan": {"ip_allow": {"source_range": ["10.0.0.0/8"]}}}
+		}})
+}
+
+fn passthrough(names: &[&str], to: SocketAddr) -> Value {
+	json!({"tls": {"routes": [{"server_names": names, "remote_addr": "127.0.0.1", "remote_port": to.port(), "passthrough": true}]}})
+}
+
+/// PUT and its dry run answer the same.
+async fn put_both(h: &Harness, port: u16, body: Value) -> (StatusCode, Value) {
+	let (dry, dv, _) = call(h, Method::PUT, &format!("{}?dry_run=true", path(port)), Some(body.clone()), &[]).await;
+	let (status, v, _) = call(h, Method::PUT, &path(port), Some(body), &[]).await;
+	assert_eq!((dry, dv["code"].clone()), (if status.is_success() { StatusCode::OK } else { status }, v["code"].clone()), "dry run {dv} / {v}");
+	(status, v)
+}
+
+/// v0.5.5 (docs/DESIGN-v0.5.md 9.5): an overlay adds passthrough names (a custom domain) to a
+/// static 443 http rule; the names the settings file serves (its `Host`s, `tls.routes` and
+/// certificates) stay its own, whatever the overlay's names or wildcards.
+#[tokio::test]
+async fn http_rules_take_passthrough_names_the_file_does_not_serve() {
+	let pki = Pki::new("overlay-http-pt");
+	let front = pki.server("front", &["app.test", "admin.test", "*.wild.test"]);
+	let own = pki.server("tenant", &["custom.test", "x.custom.test", "admin.test", "app.test", "x.wild.test", "free.test", "filept.test"]);
+	let (p, f) = (tls_backend(&pki, &own, "P:").await, tls_backend(&pki, &own, "F:").await);
+	let a = backend("A").await;
+	let h = harness().await;
+	let port = free_port();
+	h.registry.load_static_labeled(requests(json!([https_file_rule(port, &front, a, f)]))).await.unwrap();
+	assert_eq!(https_get(&pki, port, "admin.test").await.unwrap().0, 403);
+
+	// the custom domain: raw TLS to the tenant's backend, with its certificate
+	let (status, v) = put_both(&h, port, passthrough(&["custom.test"], p)).await;
+	assert_eq!(status, StatusCode::CREATED, "{v}");
+	assert_eq!(passed_through(&pki, port, "custom.test", &own).await, "P:hi");
+	let (_, rule) = h.get(&format!("/rules/tcp/127.0.0.1/{port}")).await;
+	assert_eq!(rule["overlay"], json!({"state": "applied", "routes": 0, "tls_routes": 1}), "{rule}");
+	// the file's names stay http, with the file's authentication
+	assert_eq!(https_get(&pki, port, "admin.test").await.unwrap().0, 403);
+	assert_eq!(https_get(&pki, port, "app.test").await.unwrap(), (200, "A".into()));
+	assert_eq!(passed_through(&pki, port, "filept.test", &own).await, "F:hi", "the file's passthrough");
+
+	// names the file serves are refused, the dry run first
+	for (name, why) in [
+		("admin.test", "Host"),
+		("APP.test", "Host"),
+		("filept.test", "routes this name"),
+		("x.wild.test", "certificate"),
+		("*.wild.test", "certificate"),
+	] {
+		let (status, v) = put_both(&h, port, passthrough(&["free.test", name], p)).await;
+		assert_eq!((status, v["code"].as_str()), (StatusCode::CONFLICT, Some("overlay_conflict")), "{name}: {v}");
+		assert!(v["error"].as_str().unwrap().contains(why), "{name}: {v}");
+	}
+	// every name, and a route that is not passthrough
+	let (status, v) = put_both(&h, port, passthrough(&["*"], p)).await;
+	assert_eq!((status, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid")), "{v}");
+	let plain = json!({"tls": {"routes": [{"server_name": "free.test", "remote_addr": "127.0.0.1", "remote_port": p.port()}]}});
+	let (status, v) = put_both(&h, port, plain).await;
+	assert_eq!((status, v["code"].as_str()), (StatusCode::BAD_REQUEST, Some("tls_config")), "{v}");
+	assert!(v["error"].as_str().unwrap().contains("only passthrough tls.routes can be added to an http rule"), "{v}");
+	// the overlay's own http for a name it passes through
+	let mut own_http = passthrough(&["**.custom.test"], p);
+	own_http["http"] = json!({"routes": [{"name": "mine", "match": "Host(`x.custom.test`)", "service": "a"}]});
+	let (status, v) = put_both(&h, port, own_http).await;
+	assert_eq!((status, v["code"].as_str()), (StatusCode::CONFLICT, Some("overlay_conflict")), "{v}");
+	// still the first overlay
+	assert_eq!(passed_through(&pki, port, "custom.test", &own).await, "P:hi");
+
+	// a wildcard over the file's names: kept, the file's names stay http
+	let (status, v) = put_both(&h, port, passthrough(&["**.test"], p)).await;
+	assert_eq!(status, StatusCode::OK, "{v}");
+	let (_, v, _) = call(&h, Method::GET, &path(port), None, &[]).await;
+	assert_eq!(v["shadowed"], json!([{"kind": "tls_route", "name": "**.test", "reason": "the settings file serves some such names"}]), "{v}");
+	let (_, rule) = h.get(&format!("/rules/tcp/127.0.0.1/{port}")).await;
+	assert_eq!(rule["overlay"], json!({"state": "applied", "routes": 0, "tls_routes": 1}), "{rule}");
+	assert_eq!(passed_through(&pki, port, "free.test", &own).await, "P:hi");
+	assert_eq!(passed_through(&pki, port, "x.custom.test", &own).await, "P:hi");
+	assert_eq!(https_get(&pki, port, "admin.test").await.unwrap().0, 403, "the file's Host, with its authentication");
+	assert_eq!(https_get(&pki, port, "app.test").await.unwrap(), (200, "A".into()));
+	assert_eq!(served_cert(port, "x.wild.test").await, front.der().as_ref(), "a name of the certificate stays http");
+	assert_eq!(passed_through(&pki, port, "filept.test", &own).await, "F:hi");
+}
+
+/// A file with a `HostRegexp`: no list of its names, so the overlay's wildcards and the names
+/// the regexp matches are refused.
+#[tokio::test]
+async fn http_rules_with_a_host_regexp_refuse_overlay_wildcards() {
+	let pki = Pki::new("overlay-http-rx");
+	let front = pki.server("front", &["app.test"]);
+	let own = pki.server("tenant", &["custom.test", "a.rx.test"]);
+	let (p, f) = (tls_backend(&pki, &own, "P:").await, tls_backend(&pki, &own, "F:").await);
+	let a = backend("A").await;
+	let h = harness().await;
+	let port = free_port();
+	let mut file = https_file_rule(port, &front, a, f);
+	file["http"]["routes"].as_array_mut().unwrap().push(json!({"name": "rx", "match": "HostRegexp(`^[a-z]+[.]rx[.]test$`)", "service": "a"}));
+	h.registry.load_static_labeled(requests(json!([file]))).await.unwrap();
+	for name in ["*.other.test", "**.test", "a.rx.test"] {
+		let (status, v) = put_both(&h, port, passthrough(&[name], p)).await;
+		assert_eq!((status, v["code"].as_str()), (StatusCode::CONFLICT, Some("overlay_conflict")), "{name}: {v}");
+		assert!(v["error"].as_str().unwrap().contains("regexp"), "{name}: {v}");
+	}
+	let (status, v) = put_both(&h, port, passthrough(&["custom.test"], p)).await;
+	assert_eq!(status, StatusCode::CREATED, "{v}");
+	assert_eq!(passed_through(&pki, port, "custom.test", &own).await, "P:hi");
+	assert_eq!(served_cert(port, "a.rx.test").await, front.der().as_ref(), "the regexp's name stays http");
+}
+
+/// A reload that makes the file serve an overlay's passthrough name: the file's wins
+/// (`shadowed`), by a `Host` (an http change alone) or a certificate.
+#[tokio::test]
+async fn a_reload_takes_back_the_names_the_file_now_serves() {
+	let pki = Pki::new("overlay-http-reload");
+	let front = pki.server("front", &["app.test", "admin.test"]);
+	let later = pki.server("later", &["cert.test"]);
+	let own = pki.server("tenant", &["custom.test", "host.test", "cert.test"]);
+	let (p, f) = (tls_backend(&pki, &own, "P:").await, tls_backend(&pki, &own, "F:").await);
+	let a = backend("A").await;
+	let h = harness().await;
+	let port = free_port();
+	let file = https_file_rule(port, &front, a, f);
+	h.registry.load_static_labeled(requests(json!([file.clone()]))).await.unwrap();
+	let (status, v) = put_both(&h, port, passthrough(&["custom.test", "host.test", "cert.test"], p)).await;
+	assert_eq!(status, StatusCode::CREATED, "{v}");
+	for name in ["custom.test", "host.test", "cert.test"] {
+		assert_eq!(passed_through(&pki, port, name, &own).await, "P:hi", "{name}");
+	}
+
+	// the file adds Host(`host.test`): its http changes, nothing else
+	let mut file = file;
+	file["http"]["routes"].as_array_mut().unwrap().push(json!({"name": "host", "match": "Host(`host.test`)", "service": "a"}));
+	h.registry.reload_static(requests(json!([file.clone()]))).await.unwrap();
+	let (_, v, _) = call(&h, Method::GET, &path(port), None, &[]).await;
+	assert_eq!(v["state"], "applied", "{v}");
+	assert_eq!(
+		v["shadowed"],
+		json!([{"kind": "tls_route", "name": "host.test", "reason": "the settings file serves this name (Host or certificate)"}]),
+		"{v}"
+	);
+	assert_eq!(served_cert(port, "host.test").await, front.der().as_ref(), "terminated by rproxy now");
+	assert_eq!(passed_through(&pki, port, "custom.test", &own).await, "P:hi");
+
+	// then a certificate for cert.test
+	file["tls"]["certificates"].as_array_mut().unwrap().push(json!({"cert_file": later.cert_file, "key_file": later.key_file}));
+	h.registry.reload_static(requests(json!([file]))).await.unwrap();
+	let (_, v, _) = call(&h, Method::GET, &path(port), None, &[]).await;
+	let names: Vec<&str> = v["shadowed"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
+	assert_eq!(names, ["host.test", "cert.test"], "{v}");
+	assert_eq!(https_get(&pki, port, "cert.test").await.unwrap().0, 404, "http.default answers, with the file's certificate");
+	assert_eq!(passed_through(&pki, port, "custom.test", &own).await, "P:hi");
+	let (_, rule) = h.get(&format!("/rules/tcp/127.0.0.1/{port}")).await;
+	assert_eq!(rule["overlay"], json!({"state": "applied", "routes": 0, "tls_routes": 1, "shadowed": 2}), "{rule}");
+}
+
+#[tokio::test]
+async fn the_passthrough_feature_is_announced() {
+	let h = harness().await;
+	let (_, caps) = h.get("/capabilities").await;
+	assert_eq!(caps["features"]["overlay_http_passthrough"], true, "{caps}");
+}

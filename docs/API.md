@@ -1477,7 +1477,16 @@ http:
 ```
 
 - **http**：固定ルールに `http` があるときだけ。`routes`・`services`・`middlewares` だけを足せる（`pre_routing`・`default`・`http3`・`raw_path`・`strict_path` はファイルのもの）。重ねる分のルートは **ファイルのルートのどれにも当たらないリクエストだけ** を見る（`priority` をどれだけ高くしてもファイルのルートのリクエストは取れない。ファイルのルートの認証を避けられない）。重ねる分の中の順は今までどおり（`priority`、書いた順）。どちらにも当たらなければファイルの `default`。重ねる分のルート・ミドルウェアはファイルの `services`・`middlewares` を名前で使える（重ねる分のルートはファイルのサービスにファイルのルートのミドルウェアを通らずに届く。たどり着くファイルのサービス・ミドルウェアの秘密のファイル（クライアントの鍵・`oidc` の秘密・`users_file`）は設定ファイルのものなので、`admin` でないトークンは `409 file_in_use`）。ファイルの `pre_routing` は重ねる分のルートにも掛かる。重ねる分の `oidc` のコールバック・ログアウトのパスは、ファイルのルートに当たるリクエストでは答えない。重ねる分の認証のミドルウェアだけが付ける身元のヘッダは、ファイルのルートに当たらなかったリクエスト（重ねる分のルート・`default`）からだけ消す。
-- **`tls.routes`**：`tls.mode: sni`（tcp・udp）か、`http` も `client_auth` もない `terminate` の固定ルールだけ。**ファイルの `tls.routes` に当たらない名前だけ** が重ねる分の route を見る（ファイルの `*.example.com` の下の名前はファイルのもの。ファイルのパターンがすべてを受ける名前・パターンは使われないので `409 overlay_conflict`）。重ねる分の route は `upstream` を持てない（ルールの `upstream` を使う）。`unmatched: reject` のルールでは、重ねる分の名前は受け付ける。
+- **`tls.routes`**：`tls.mode: sni`（tcp・udp）か、`client_auth` のない `terminate` の固定ルールだけ（`http` のある `terminate` のルールは v0.5.5 から、すべて `passthrough: true` のときだけ。下の「http のルールに重ねる passthrough」）。**ファイルの `tls.routes` に当たらない名前だけ** が重ねる分の route を見る（ファイルの `*.example.com` の下の名前はファイルのもの。ファイルのパターンがすべてを受ける名前・パターンは使われないので `409 overlay_conflict`）。重ねる分の route は `upstream` を持てない（ルールの `upstream` を使う）。`*`（どの名前にも当たる）は `400 invalid`。`unmatched: reject` のルールでは、重ねる分の名前は受け付ける。
+- **http のルールに重ねる passthrough**（v0.5.5、`features.overlay_http_passthrough`）：`http` のある `terminate` の固定ルール（443 の入口など）の重ねる分に、**すべて `passthrough: true`** の `tls.routes` を足せる。その名前の TLS の接続は rproxy で終端せず、ClientHello ごと route の宛先に流す（http のルート・ミドルウェア・アクセスログを通らない。ルールの `allow_from`・`geoip`・`limits`・`bandwidth` は効く）。利用者の独自ドメインを、証明書ごと利用者の転送先に渡す使い方（GUIDE の例）。
+  - passthrough でない route が 1 つでもあれば `400 tls_config`（`only passthrough tls.routes can be added to an http rule`）。`client_auth` のルールは今までどおり断る（passthrough はクライアント証明書の確かめも飛ばす）。
+  - **ファイルの名前はファイルのまま**：ファイルの `tls.routes`、`http.routes` の `match` にある `Host(...)` の名前（式のどこにあっても）、ルールの証明書の名前（ファイル・保存した証明書の SAN、ACME の `domains`）。重ねる分のその名前、それらの下にすべて入るパターンは `409 overlay_conflict`（読み直しでファイルが足したら `shadowed`）。重ねる分のワイルドカードがファイルの名前を一部含むとき（`**.example.com` とファイルの `Host(`admin.example.com`)`）は、ワイルドカードを残し、ファイルの名前はファイルの http のルートが認証ごと答える（`shadowed` に `reason: the settings file serves some such names` を出す。外れてはいないので `PUT` は通る）。証明書が更新・差し替えで名前を増やしたときも、接続ごとに今の証明書の名前で決める。
+  - ファイルに `HostRegexp` があれば、名前を並べられないので、重ねる分のワイルドカード（`*.`・`**.`）と、その正規表現に当たる名前は `409 overlay_conflict`（`the settings file matches hosts by regexp`）。
+  - 取れるのは、`Host` のないルート（パスだけ）と `http.default` だけが答える名前（ファイルが名指ししていない名前）。
+  - 重ねる分の中で、自分の `http.routes` の `Host` の名前を passthrough がすべて取るなら（passthrough が先なので http のルートに届かない）`409 overlay_conflict`。
+  - 重ねる分に passthrough があると、ルールのどの TCP の接続も先に ClientHello を読んでから終端する（設定ファイルに passthrough を書いたときと同じ）。
+  - **HTTP/3**：`http3: true` のルールは、passthrough の名前の QUIC の接続をハンドシェイクの後に閉じる（`0x0100`、`passthrough name`。passthrough は TCP だけ）。その名前で QUIC を試すクライアントは閉じられて TCP に戻る（遅れる。ブラウザはその `Alt-Svc` を壊れたものとして覚える）。rproxy の `Alt-Svc` は rproxy が答える http の応答にだけ付く。passthrough の転送先が同じポートの `Alt-Svc: h3` を付けないこと、DNS の HTTPS レコードにその名前の `alpn=h3` を書かないこと。
+  - 古い版（v0.5.4 以前）に戻すと、保存した passthrough の重ねる分は `not_applied`（`shape`）でファイルの分だけで動く（消えない）。
 - 名前：ファイルにある名前（ルート・サービス・ミドルウェア、`tls.routes` は同じパターン）は `PUT` で `409 overlay_conflict`。後からファイルが同じ名前を足したら（読み直し）、ファイルが勝ち、重ねる分のその項目（と、それを使う重ねる分のルート・ミドルウェア）は外れて `shadowed` に出る（`rule.overlay` の warn）。
 - 効かないとき：読み直しで固定ルールが消えた（`reason: no_static_rule`）、`http` がなくなった・`tls.mode` が変わった（`shape`）、合わせると検証が通らない（`invalid`）、組み立てに失敗した（`failed`）ときは、重ねる分を **消さずに残し**、ルールはファイルの分だけで動く。`GET …/overlay` の `state: not_applied`・`reason`・`error`、ルールの表示の `overlay`、`/metrics` の `rproxy_rule_overlay{protocol,listen,state}`。ファイルが戻れば（読み直し・再起動）また効く。
 - `GET …/overlay`：本文の形に `rule`・`state`（`applied` / `not_applied`）・`reason`・`error`・`shadowed`（`[{"kind","name","reason"}]`）・`etag`・`created_by`・`created_at`・`updated_by`・`updated_at`・`persisted`（DB があるとき）。ルールの表示（`GET /rules`）は今までどおりファイルの形で、`overlay`（`{"state","reason"?,"routes","tls_routes","shadowed"?}`）が付く。重ねる分のルートの数は `stats.http.routes` に名前で出る。
@@ -1579,7 +1588,7 @@ IPv6 の `listen_addr` をパスに入れるときは URL エンコードする�
 | `secret_reuse` | 409 | v0.4.17（#319）：OIDC の client secret のファイルを、同じ issuer・client の client secret のほかにも使っている |
 | `file_in_use` | 409 | v0.4.18（#323）：ほかの持ち主（ほかのトークン・ほかのトークンの組・設定ファイル・作ったトークンの分からない戻したルール）のルールが指す鍵・秘密のファイルを、`admin` でないトークンが指した |
 | `not_static` | 409 | v0.4.23（#397）：重ねる分は固定ルールにだけ（API のルール・組のルールは範囲外） |
-| `overlay_conflict` | 409 | v0.4.23（#397）：重ねる分が設定ファイルにある名前（ルート・サービス・ミドルウェア・`tls.routes` の名前）を使った |
+| `overlay_conflict` | 409 | v0.4.23（#397）：重ねる分が設定ファイルにある名前（ルート・サービス・ミドルウェア・`tls.routes` の名前）を使った。v0.5.5：http のルールの passthrough では、ファイルの `Host`・証明書の名前・`HostRegexp` が当たる名前、重ねる分の自分の `Host` も |
 | `limit` | 409 | v0.4.20（#358）：プロセスの上限（`RPROXY_MAX_RULES`・`RPROXY_MAX_LISTENERS`・`RPROXY_MAX_RULESETS`）かトークンの `max_rules`・`max_rulesets` を超える |
 | `busy` | 503 | v0.4.20（#358）：ほかの組の `PUT` の本文を読んでいる／DB に書けていない削除が多すぎる。少し待って送り直す |
 | `too_large` | 413 | v0.4.20（#358）：組の `PUT` の本文が 32 MiB を超える |
