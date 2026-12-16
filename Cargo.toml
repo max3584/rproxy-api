@@ -147,15 +147,15 @@ base64 = "0.23.1"
 ring = "0.17.14"
 time = { version = "0.3.55", features = ["formatting"] }
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
-h3 = "0.0.8"
-h3-quinn = "0.0.10"
+h3 = "0.0.9"
+h3-quinn = "0.0.12"
 # ACME (global.acme, src/acme/): the client, with our own HTTP client (src/acme/http.rs, TLS through
 # tls::crypto_provider). The account key (JWS) and rcgen stay on ring: aws-lc-rs here would also switch
 # x509-parser's signature checks (tls/chain.rs) to aws-lc-rs in the test builds (rcgen x509-parser)
 instant-acme = { version = "0.8.5", default-features = false, features = ["ring", "time", "x509-parser"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
 # GeoIP (global.geoip, src/net/geoip.rs): MaxMind DB (mmdb) reader, ISC, pure Rust; read into memory (no mmap feature)
-maxminddb = "0.33.0"
+maxminddb = "0.34.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.189"
