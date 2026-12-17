@@ -696,11 +696,11 @@ where
 	// the requests in flight, then close instead of keeping the connection idle;
 	// a connection past a time limit (#320) is closed the same way, with a short grace
 	let result = tokio::select! {
-		r = served.as_mut() => r.map(|()| "closed").map_err(io::Error::other),
+		r = served.as_mut() => served_end(r, &activity),
 		_ = stop.cancelled() => {
 			served.as_mut().graceful_shutdown();
 			tokio::select! {
-				r = served.as_mut() => r.map(|()| "closed").map_err(io::Error::other),
+				r = served.as_mut() => served_end(r, &activity),
 				() = stall.expired(limits.write_stall) => Ok("write_stall"),
 			}
 		}
@@ -721,6 +721,18 @@ where
 	tunnels.close();
 	tunnels.wait().await;
 	result
+}
+
+/// How hyper's end of a connection is told: hyper's own HTTP/1 header timeout
+/// (`request_headers`) before any request is `request_headers_timeout`, as when rproxy's
+/// clock (`Activity::expired`) fires first. Since hyper-util 0.1.22 both run from the accept
+/// (hyper's also while it tells HTTP/1 from HTTP/2) and end in the same tick.
+fn served_end(r: Result<(), Box<dyn std::error::Error + Send + Sync>>, activity: &super::timeouts::Activity) -> io::Result<&'static str> {
+	match r {
+		Ok(()) => Ok("closed"),
+		Err(e) if activity.none_yet() && e.downcast_ref::<hyper::Error>().is_some_and(hyper::Error::is_timeout) => Ok("request_headers_timeout"),
+		Err(e) => Err(io::Error::other(e)),
+	}
 }
 
 /// What `drain` reads of a body at most, and for how long.

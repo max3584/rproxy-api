@@ -203,6 +203,11 @@ impl Activity {
 		self.begun.load(Ordering::Relaxed)
 	}
 
+	/// Whether no request has begun on this connection yet.
+	pub fn none_yet(&self) -> bool {
+		self.begun() == 0
+	}
+
 	/// Whether a request is in progress.
 	pub fn in_progress(&self) -> bool {
 		self.in_progress.load(Ordering::Acquire) != 0

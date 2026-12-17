@@ -377,6 +377,36 @@ async fn silent_and_slow_header_connections_are_closed() {
 	assert!(t < Duration::from_secs(3), "{t:?}");
 }
 
+/// hyper-util 0.1.22 (#469) runs hyper's HTTP/1 header timeout (rproxy's `request_headers`) from
+/// the accept, while it sniffs HTTP/1 or HTTP/2, as rproxy's own clock does: whichever fires, a
+/// connection without a request is closed as `request_headers_timeout`, not as an error
+/// (`conn.error`). With `first_byte` off, a silent client and one that sent only the HTTP/2
+/// preface (or part of it) end the same way.
+#[tokio::test]
+async fn connections_without_a_request_end_as_request_headers_timeout() {
+	logs::capture();
+	let (port, _h) = limited("noreq", json!({"first_byte": "0s", "request_headers": "400ms", "idle": "5s"})).await;
+	let key = format!("tcp/127.0.0.1:{port}");
+	let mut conns = vec![];
+	for i in 0..12 {
+		let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+		match i % 3 {
+			0 => {}
+			1 => s.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n").await.unwrap(),
+			_ => s.write_all(b"PRI * HT").await.unwrap(),
+		}
+		conns.push(s);
+	}
+	for s in &mut conns {
+		let t = closed_after(s, Duration::from_secs(5)).await;
+		assert!(t < Duration::from_secs(3), "{t:?}");
+	}
+	let closed = logs::wait_for_count("12 conn.close", 12, |v| v["event"] == "conn.close" && v["rule"] == key.as_str()).await;
+	assert!(closed.iter().all(|v| v["reason"] == "request_headers_timeout"), "{closed:?}");
+	let errors = logs::lines(|v| v["event"] == "conn.error" && v["rule"] == key.as_str());
+	assert!(errors.is_empty(), "{errors:?}");
+}
+
 #[tokio::test]
 async fn idle_http2_connections_are_closed_after_their_last_request() {
 	let (port, _h) = limited("idle", json!({"idle": "700ms"})).await;
