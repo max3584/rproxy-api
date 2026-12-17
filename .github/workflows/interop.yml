@@ -116,7 +116,11 @@ jobs:
           mkdir -p "$work"
           cd "$work"
           tarball="openssl-$OPENSSL_VERSION.tar.gz"
-          curl -fsSL --retry 3 -o "$tarball" "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/$tarball"
+          # GitHub's release downloads sometimes answer 403 for a while, which curl does not retry
+          # by default (openssl.org/source redirects to the same place, so it is no fallback):
+          # retry every error, spread over about two minutes
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 20 -o "$tarball" \
+            "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/$tarball"
           echo "$OPENSSL_SHA256  $tarball" | sha256sum -c -
           tar -xzf "$tarball"
           cd "openssl-$OPENSSL_VERSION"
