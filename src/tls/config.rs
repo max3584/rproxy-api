@@ -979,7 +979,7 @@ fn suite_name(suite: &rustls::SupportedCipherSuite) -> String {
 fn server_crypto(
 	options: Option<&TlsOptions>,
 ) -> Result<(Arc<rustls::crypto::CryptoProvider>, Vec<&'static rustls::SupportedProtocolVersion>), ApiError> {
-	let mut provider = crate::tls::crypto_provider();
+	let mut provider = crate::tls::server_crypto_provider();
 	let mut versions: Vec<&'static rustls::SupportedProtocolVersion> = vec![&rustls::version::TLS13, &rustls::version::TLS12];
 	let Some(o) = options else { return Ok((Arc::new(provider), versions)) };
 	if o.min_version.as_deref() == Some("1.3") {
@@ -1030,6 +1030,7 @@ fn server_configs(tls: &TlsSpec, loaded: &RuleCerts, now: i64) -> Result<(Arc<Se
 		None => builder.with_no_client_auth(),
 	};
 	let mut config = builder.with_cert_resolver(resolver.clone());
+	crate::tls::follow_client_key_exchange(&mut config);
 	config.alpn_protocols = tls.alpn.iter().map(|p| p.as_bytes().to_vec()).collect();
 
 	let quic = (|| {
@@ -1046,6 +1047,7 @@ fn server_configs(tls: &TlsSpec, loaded: &RuleCerts, now: i64) -> Result<(Arc<Se
 			None => builder.with_no_client_auth(),
 		};
 		let mut quic = builder.with_cert_resolver(resolver);
+		crate::tls::follow_client_key_exchange(&mut quic);
 		quic.alpn_protocols = vec![b"h3".to_vec()];
 		Ok(Arc::new(quic))
 	})();

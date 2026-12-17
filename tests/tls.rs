@@ -590,6 +590,11 @@ async fn post_quantum_key_exchange_is_negotiated_and_classical_clients_still_con
 		(vec![SECP256R1], NamedGroup::secp256r1),
 		(vec![SECP384R1], NamedGroup::secp384r1),
 		(vec![SECP256R1, X25519], NamedGroup::secp256r1),
+		// rproxy's own `classic` list, as OpenSSL before 3.5 and Java offer: a key share for X25519
+		// only, and X25519 it is, not P-384 after a HelloRetryRequest (rustls 0.23.49 servers rank
+		// P-384 first; rproxy follows the client, tls::follow_client_key_exchange)
+		(vec![X25519, SECP256R1, SECP384R1], NamedGroup::X25519),
+		(vec![SECP256R1, SECP384R1], NamedGroup::secp256r1),
 		// the client's order wins: ML-KEM offered second is not forced on it
 		(vec![X25519, X25519MLKEM768], NamedGroup::X25519),
 		(vec![X25519MLKEM768], NamedGroup::X25519MLKEM768),
@@ -597,8 +602,12 @@ async fn post_quantum_key_exchange_is_negotiated_and_classical_clients_still_con
 		let got = negotiate_group(port, "pq.test", client_offering(&pki, &[tls13], &groups)).await.unwrap();
 		assert_eq!(got, (ProtocolVersion::TLSv1_3, want, false), "client offering {:?}", groups.iter().map(|g| g.name()).collect::<Vec<_>>());
 	}
-	// ML-KEM is TLS 1.3 only: a TLS 1.2 client gets X25519 as before
+	// ML-KEM is TLS 1.3 only: a TLS 1.2 client gets X25519 as before (not P-384)
 	assert_eq!(negotiate_group(port, "pq.test", client_with(&pki, &[tls12])).await.unwrap(), (ProtocolVersion::TLSv1_2, NamedGroup::X25519, false));
+	assert_eq!(
+		negotiate_group(port, "pq.test", client_offering(&pki, &[tls12], &[SECP384R1, X25519])).await.unwrap(),
+		(ProtocolVersion::TLSv1_2, NamedGroup::secp384r1, false)
+	);
 
 	// tls.options narrows the suites; the key exchange is unaffected
 	let narrowed = free_port();

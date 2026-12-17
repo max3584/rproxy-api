@@ -14,9 +14,9 @@ pub mod udp_sni;
 /// Written out rather than taken from rustls, whose default order moves between
 /// patch releases (0.23.48 put P-384 first).
 ///
-/// As a server, rustls takes the first group in the client's list that is also
-/// here, so this order matters only where rproxy is the client (TLS to the
-/// targets, ACME, OIDC and the other HTTP calls). A client without ML-KEM gets
+/// As a server, rproxy takes the first group in the client's list that is also
+/// here ([`follow_client_key_exchange`]), so this order matters only where rproxy
+/// is the client (TLS to the targets, ACME, OIDC and the other HTTP calls). A client without ML-KEM gets
 /// X25519 / P-256 / P-384 as before. As a client, rustls sends an X25519 key
 /// share along with the X25519MLKEM768 one, so a server without ML-KEM still
 /// answers without a HelloRetryRequest.
@@ -40,7 +40,8 @@ pub static CLASSIC_KX_GROUPS: &[&dyn rustls::crypto::SupportedKxGroup] = &[
 /// of `tls.upstream` (and `tls.routes[].upstream`) and of a service's `tls`, and
 /// `global.tls_client.key_exchange` / `RPROXY_TLS_CLIENT_KEY_EXCHANGE` for what
 /// they leave out (ACME, OIDC, CrowdSec, the self-update and the targets).
-/// As a server rproxy offers every group of [`KX_GROUPS`] and follows the client.
+/// As a server rproxy offers every group of [`KX_GROUPS`] and follows the client
+/// ([`follow_client_key_exchange`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum KeyExchange {
@@ -113,6 +114,105 @@ pub fn crypto_provider() -> rustls::crypto::CryptoProvider {
 	rustls::crypto::CryptoProvider { kx_groups: KX_GROUPS.to_vec(), ..rustls::crypto::aws_lc_rs::default_provider() }
 }
 
+/// [`crypto_provider`] for rproxy's TLS servers (TCP, HTTP/2, HTTP/3 and the control API):
+/// the groups of [`KX_GROUPS`], each made to follow the client ([`follow_client_key_exchange`]).
+/// A `ServerConfig` built on it gets [`follow_client_key_exchange`] too.
+pub fn server_crypto_provider() -> rustls::crypto::CryptoProvider {
+	rustls::crypto::CryptoProvider { kx_groups: SERVER_KX_GROUPS.to_vec(), ..crypto_provider() }
+}
+
+/// [`KX_GROUPS`] for a server, as [`FollowClient`]: the same groups, same names, same key exchange.
+static SERVER_KX_GROUPS: &[&dyn rustls::crypto::SupportedKxGroup] = &[
+	&FollowClient(rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768),
+	&FollowClient(rustls::crypto::aws_lc_rs::kx_group::X25519),
+	&FollowClient(rustls::crypto::aws_lc_rs::kx_group::SECP256R1),
+	&FollowClient(rustls::crypto::aws_lc_rs::kx_group::SECP384R1),
+];
+
+/// Makes a TLS server built on [`server_crypto_provider`] take the first group of the client's
+/// list that it has and that can be used with the version, as rustls did up to 0.23.48 and as
+/// rproxy did up to v0.5.5. rustls 0.23.49 ranks the groups on the server instead
+/// (post-quantum, then P-384, then X25519 / P-256, the client's order only among equals): a
+/// client offering X25519, P-256 and P-384 with a key share for X25519 only (OpenSSL before
+/// 3.5, Go before 1.24, Java, rproxy's own `key_exchange: classic`) would get a
+/// HelloRetryRequest for P-384, one more round trip, and a TLS 1.2 client P-384 instead of
+/// X25519.
+///
+/// rustls asks the certificate resolver first and chooses the group next, in the same call on
+/// the same thread, and the server's groups ask [`SERVER_KX_CHOICE`] whether they may be used:
+/// only the client's first one may. Nothing else of rustls asks a server group that (only the
+/// client side does, which never uses these groups).
+pub fn follow_client_key_exchange(config: &mut rustls::ServerConfig) {
+	config.cert_resolver = std::sync::Arc::new(FollowClientResolver(config.cert_resolver.clone()));
+}
+
+thread_local! {
+	/// The group the ClientHello being answered on this thread chose, for TLS 1.3 and for TLS
+	/// 1.2 (no post-quantum group there), set by [`FollowClientResolver`] just before rustls
+	/// chooses (`None` before the first ClientHello of the thread).
+	static SERVER_KX_CHOICE: std::cell::Cell<Option<[Option<rustls::NamedGroup>; 2]>> = const { std::cell::Cell::new(None) };
+}
+
+/// The first group of `offered` (the client's order) that is in `ours` and can be used with
+/// `version`.
+fn first_offered(offered: &[rustls::NamedGroup], ours: &[&'static dyn rustls::crypto::SupportedKxGroup], version: rustls::ProtocolVersion) -> Option<rustls::NamedGroup> {
+	offered.iter().copied().find(|name| ours.iter().any(|g| g.name() == *name && g.usable_for_version(version)))
+}
+
+#[derive(Debug)]
+struct FollowClientResolver(std::sync::Arc<dyn rustls::server::ResolvesServerCert>);
+
+impl rustls::server::ResolvesServerCert for FollowClientResolver {
+	fn resolve(&self, hello: rustls::server::ClientHello<'_>) -> Option<std::sync::Arc<rustls::sign::CertifiedKey>> {
+		let offered = hello.named_groups().unwrap_or_default();
+		let choice = [rustls::ProtocolVersion::TLSv1_3, rustls::ProtocolVersion::TLSv1_2].map(|v| first_offered(offered, KX_GROUPS, v));
+		SERVER_KX_CHOICE.set(Some(choice));
+		self.0.resolve(hello)
+	}
+
+	fn only_raw_public_keys(&self) -> bool {
+		self.0.only_raw_public_keys()
+	}
+}
+
+/// A group of [`KX_GROUPS`] that a server may use only when it is the client's first choice
+/// ([`follow_client_key_exchange`]).
+#[derive(Debug)]
+struct FollowClient(&'static dyn rustls::crypto::SupportedKxGroup);
+
+impl rustls::crypto::SupportedKxGroup for FollowClient {
+	fn start(&self) -> Result<Box<dyn rustls::crypto::ActiveKeyExchange>, rustls::Error> {
+		self.0.start()
+	}
+
+	fn start_and_complete(&self, peer_pub_key: &[u8]) -> Result<rustls::crypto::CompletedKeyExchange, rustls::Error> {
+		self.0.start_and_complete(peer_pub_key)
+	}
+
+	fn ffdhe_group(&self) -> Option<rustls::ffdhe_groups::FfdheGroup<'static>> {
+		self.0.ffdhe_group()
+	}
+
+	fn name(&self) -> rustls::NamedGroup {
+		self.0.name()
+	}
+
+	fn fips(&self) -> bool {
+		self.0.fips()
+	}
+
+	fn usable_for_version(&self, version: rustls::ProtocolVersion) -> bool {
+		if !self.0.usable_for_version(version) {
+			return false;
+		}
+		let i = usize::from(version != rustls::ProtocolVersion::TLSv1_3);
+		match SERVER_KX_CHOICE.get() {
+			Some(choice) => choice[i] == Some(self.0.name()),
+			None => true,
+		}
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -170,7 +270,9 @@ mod tests {
 	/// `ring` feature again (as the webrtc-rs `dtls` crate did up to v0.5.2, #196) fails here.
 	#[test]
 	fn rustls_has_one_provider_built_in() {
-		// rustls' own way of choosing the default (the one call here that does not name a provider)
+		// rustls' own way of choosing the default (the one call here that does not name a provider;
+		// deprecated since rustls 0.23.49, but libraries built on rustls may still call it)
+		#[allow(deprecated)]
 		let config = rustls::ClientConfig::builder();
 		assert!(config.crypto_provider().cipher_suites.iter().any(|s| format!("{:?}", s.suite()) == "TLS13_AES_256_GCM_SHA384"));
 	}

@@ -726,3 +726,113 @@ async fn http3_closes_quic_for_an_overlays_passthrough_names() {
 	assert_eq!(h3_request(&mut send, "GET", "https://a.test/", b"").await.1["tag"], "A");
 	assert_eq!(quic_close(port, "other.test").await, (0x0100, b"passthrough name".to_vec()));
 }
+
+/// [`h3_connect`], with the QUIC connection too, for request streams written by hand.
+async fn h3_connect_raw(pki: &Pki, port: u16) -> (H3Send, quinn::Connection, quinn::Endpoint) {
+	let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(rproxy_api::tls::crypto_provider()))
+		.with_protocol_versions(&[&rustls::version::TLS13])
+		.unwrap()
+		.with_root_certificates(pki.roots())
+		.with_no_client_auth();
+	tls.alpn_protocols = vec![b"h3".to_vec()];
+	let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
+	let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+	endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(crypto)));
+	let conn = endpoint.connect(SocketAddr::from(([127, 0, 0, 1], port)), "a.test").unwrap().await.unwrap();
+	// the h3 client sends the control stream and its SETTINGS
+	let (mut driver, send) = h3::client::new(h3_quinn::Connection::new(conn.clone())).await.unwrap();
+	tokio::spawn(async move { std::future::poll_fn(|cx| driver.poll_close(cx)).await });
+	(send, conn, endpoint)
+}
+
+/// A HEADERS frame of `fields`, QPACK without the dynamic table: `(Some(i), None)` is the
+/// static table's line `i`, `(Some(i), Some(v))` its name `i` with `v`, `(None, ..)` a literal
+/// name (`name: value`). Everything shorter than 7 bytes per string.
+fn headers_frame(fields: &[(Option<u8>, &str)]) -> Vec<u8> {
+	let mut block = vec![0u8, 0];
+	for (index, text) in fields {
+		match (index, text.split_once(": ")) {
+			(Some(i), None) => block.push(0xc0 | i),
+			(Some(i), Some((_, v))) => {
+				block.push(0x50 | i);
+				block.push(v.len() as u8);
+				block.extend_from_slice(v.as_bytes());
+			}
+			(None, Some((n, v))) => {
+				block.push(0x20 | n.len() as u8);
+				block.extend_from_slice(n.as_bytes());
+				block.push(v.len() as u8);
+				block.extend_from_slice(v.as_bytes());
+			}
+			(None, None) => unreachable!(),
+		}
+	}
+	let mut frame = vec![0x01, block.len() as u8];
+	frame.extend_from_slice(&block);
+	frame
+}
+
+/// h3 0.0.9 (#469): a request with two `Host` fields (or a pseudo-header twice) is malformed
+/// (RFC 9114 §4.3.1): the stream is reset with H3_MESSAGE_ERROR and nothing reaches the
+/// backend. Up to h3 0.0.8 the second `Host` went through unchecked.
+#[tokio::test]
+async fn http3_refuses_requests_with_two_hosts_or_repeated_pseudo_headers() {
+	let pki = Pki::new("h3-hosts");
+	let cert = pki.server("front", &["a.test", "b.test"]);
+	let (a, mut hits) = counting_backend().await;
+	let h = harness().await;
+	let port = free_tcp_udp_port();
+	assert_eq!(h.post(h3_rule(port, &cert, a)).await.0, StatusCode::CREATED);
+	let (_send, conn, _ep) = h3_connect_raw(&pki, port).await;
+	const GET: Option<u8> = Some(17);
+	const HTTPS: Option<u8> = Some(23);
+	const ROOT: Option<u8> = Some(1);
+	const AUTHORITY: Option<u8> = Some(0);
+	let ask = |fields: Vec<(Option<u8>, &'static str)>| {
+		let conn = conn.clone();
+		async move {
+			let (mut tx, mut rx) = conn.open_bi().await.unwrap();
+			tx.write_all(&headers_frame(&fields)).await.unwrap();
+			tx.finish().unwrap();
+			let mut buf = vec![0u8; 4096];
+			let mut got = vec![];
+			loop {
+				match tokio::time::timeout(Duration::from_secs(5), rx.read(&mut buf)).await.expect("an answer") {
+					Ok(Some(n)) => got.extend_from_slice(&buf[..n]),
+					Ok(None) => return Ok(got),
+					Err(quinn::ReadError::Reset(code)) => return Err(code.into_inner()),
+					Err(e) => panic!("{e}"),
+				}
+			}
+		}
+	};
+	// the same request with one Host is answered
+	let ok = ask(vec![(GET, ""), (HTTPS, ""), (ROOT, ""), (AUTHORITY, ":authority: a.test"), (None, "host: a.test")]).await;
+	assert!(ok.as_ref().is_ok_and(|b| !b.is_empty()), "{ok:?}");
+	assert_eq!(hits.recv().await, Some(()));
+	const H3_MESSAGE_ERROR: u64 = 0x10e;
+	for (what, fields) in [
+		("two Host fields", vec![(GET, ""), (HTTPS, ""), (ROOT, ""), (AUTHORITY, ":authority: a.test"), (None, "host: a.test"), (None, "host: b.test")]),
+		("two :path", vec![(GET, ""), (HTTPS, ""), (ROOT, ""), (Some(1), ""), (AUTHORITY, ":authority: a.test")]),
+		("a pseudo-header after a field", vec![(GET, ""), (HTTPS, ""), (None, "x-a: b"), (ROOT, ""), (AUTHORITY, ":authority: a.test")]),
+	] {
+		assert_eq!(ask(fields).await, Err(H3_MESSAGE_ERROR), "{what}");
+	}
+	assert!(tokio::time::timeout(Duration::from_millis(300), hits.recv()).await.is_err(), "nothing reached the backend");
+}
+
+/// A backend that answers 200 and tells each request it got.
+async fn counting_backend() -> (SocketAddr, tokio::sync::mpsc::UnboundedReceiver<()>) {
+	let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+	let app = axum::Router::new().fallback(move || {
+		let tx = tx.clone();
+		async move {
+			let _ = tx.send(());
+			"ok"
+		}
+	});
+	let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+	let addr = listener.local_addr().unwrap();
+	tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+	(addr, rx)
+}
