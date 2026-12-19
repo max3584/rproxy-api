@@ -85,7 +85,7 @@ English: [PERFORMANCE.md](en/PERFORMANCE.md)
 - **残したもの**：起動時の試験の枠組み・`--check-kernel`・`offload-verify` は AF_XDP（#260 の 3）と DPDK（#261）で使う。4 つの癖の直し方も、ソケットを渡す速い道を試すときの参考になる。
 
 ### AF_XDP で L4 の UDP を受け渡す（#260、#266、途中で止めた）
-- **入れたもの**：ルールの UDP のポートだけを AF_XDP のソケットへ振り分ける XDP のプログラム（`bpf/xdp-redirect/`、aya-ebpf。ビルド済みのオブジェクトをコミット）、UMEM と 4 つの ring（`src/net/offload/xdp/`、xdpilone）、フレームの解析と返信の組み立て、起動時の試験（`--check-kernel`）。cargo の機能 `kernel-offload`（既定のビルドとリリースには入らない）。
+- **入れたもの**：ルールの UDP のポートだけを AF_XDP のソケットへ振り分ける XDP のプログラム（`bpf/xdp-redirect/`、aya-ebpf。ビルド済みのオブジェクトをコミット。CI の `bpf object (reproducible)` が、固定したツールチェーンでソースから同じバイトに作り直せることを確かめる）、UMEM と 4 つの ring（`src/net/offload/xdp/`、xdpilone）、フレームの解析と返信の組み立て、起動時の試験（`--check-kernel`）。cargo の機能 `kernel-offload`（既定のビルドとリリースには入らない）。
 - **入れていないもの**：UDP のデータプレーン（`l4/udp.rs`）を AF_XDP に乗せる部分。試験に通っても起動時には使わず、`GET /capabilities` の `performance.xdp` は `active: false`（理由に「試験は通過、転送の処理はこのビルドにない」）。
 - **止めた理由**（オーナーの決め）：効果を出すにはカーネルと NIC の調整が前提で、実機で測れる環境がない。転送の処理まで作っても、CI では正しさしか確かめられず、速さが上がるかは分からないまま本体の複雑さが増える。チューニングは別の機会にする。
 - **本番で使うのに要る調整**（再開するときの前提）：

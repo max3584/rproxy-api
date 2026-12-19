@@ -1,0 +1,110 @@
+name: BPF object
+
+# コミットしてある BPF のオブジェクト（src/net/offload/bpf_obj/xdp_redirect.bpf.o）が、bpf/xdp-redirect/ の
+# ソースから同じバイトで作り直せることを確かめる（2026-12-19 にオーナーが承認。それまでは「BPF の組み立ては
+# CI に入れない」）。ツールチェーンは固定：nightly は bpf/rust-toolchain.toml、bpf-linker は下の env の版と
+# SHA-256（公式のリリースの musl の静的リンクのバイナリなので Alpine でそのまま動く。LLVM はその中にある）。
+# 違えば失敗し、作り直したオブジェクトを artifact に上げる。手順と、nightly・bpf-linker を上げるときの決まりは
+# bpf/README.md。必須のチェックではない。
+on:
+  pull_request:
+    paths:
+      - bpf/**
+      - src/net/offload/bpf_obj/**
+      - .github/workflows/bpf.yml
+  push:
+    branches: [master]
+    paths:
+      - bpf/**
+      - src/net/offload/bpf_obj/**
+      - .github/workflows/bpf.yml
+  schedule:
+    # 毎週月曜 12:41（JST）
+    - cron: "41 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bpf-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  reproducible:
+    name: bpf object (reproducible)
+    runs-on: ubuntu-latest
+    container: alpine:3.25
+    timeout-minutes: 30
+    env:
+      BPF_LINKER_VERSION: 0.11.1
+      # sha256 of bpf-linker-x86_64-unknown-linux-musl.tar.zst of the release above
+      BPF_LINKER_SHA256: e058a6aecc9e65fa4c977b298a8e4b738424d7629769fd352eed409fb57e16e8
+      COMMITTED: src/net/offload/bpf_obj/xdp_redirect.bpf.o
+      REBUILT: bpf/xdp-redirect/target/bpfel-unknown-none/release/xdp-redirect
+    steps:
+      # rustup: rustup-init (the toolchain itself comes from bpf/rust-toolchain.toml)
+      # gcc, musl-dev: the host build scripts (aya-ebpf) are linked with cc
+      - name: packages
+        run: apk add --no-cache bash git tar zstd curl gcc musl-dev rustup
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # the pinned nightly and bpf-linker; the key changes with either version or the checksum
+      - id: tools
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.rustup
+            ~/bpf-linker
+          key: bpf-tools-${{ env.BPF_LINKER_VERSION }}-${{ env.BPF_LINKER_SHA256 }}-${{ hashFiles('bpf/rust-toolchain.toml') }}
+      - name: nightly (bpf/rust-toolchain.toml)
+        shell: bash
+        run: |
+          rustup-init -y --no-modify-path --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' bpf/rust-toolchain.toml)
+          cd bpf/xdp-redirect
+          # installs the channel and the components of bpf/rust-toolchain.toml
+          rustup toolchain install
+          # Swatinem/rust-cache reads rustc -vV at the top of the repository
+          rustup default "$channel"
+          rustc -vV
+      - name: bpf-linker ${{ env.BPF_LINKER_VERSION }}
+        shell: bash
+        run: |
+          if [ ! -x "$HOME/bpf-linker/bpf-linker" ]; then
+            mkdir -p "$HOME/bpf-linker"
+            curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/bpf-linker.tar.zst" \
+              "https://github.com/aya-rs/bpf-linker/releases/download/v${BPF_LINKER_VERSION}/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
+            echo "$BPF_LINKER_SHA256  $RUNNER_TEMP/bpf-linker.tar.zst" | sha256sum -c -
+            tar --zstd -xf "$RUNNER_TEMP/bpf-linker.tar.zst" -C "$HOME/bpf-linker" bpf-linker
+          fi
+          echo "$HOME/bpf-linker" >> "$GITHUB_PATH"
+          "$HOME/bpf-linker/bpf-linker" --version | grep -Fx "bpf-linker $BPF_LINKER_VERSION"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: bpf/xdp-redirect
+      - name: build (bpf/README.md)
+        working-directory: bpf/xdp-redirect
+        run: cargo build --locked --release --target bpfel-unknown-none -Z build-std=core
+      - name: compare with the committed object
+        shell: bash
+        run: |
+          sha256sum "$COMMITTED" "$REBUILT"
+          if ! cmp "$COMMITTED" "$REBUILT"; then
+            echo "::error file=$COMMITTED::the committed BPF object differs from a rebuild of bpf/xdp-redirect with the pinned toolchain; rebuild it (bpf/README.md) and commit it, or download the artifact xdp_redirect.bpf.o of this run"
+            exit 1
+          fi
+      - name: keep the rebuilt object
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f "$REBUILT" ]; then mkdir -p rebuilt && cp "$REBUILT" rebuilt/xdp_redirect.bpf.o; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: xdp_redirect.bpf.o
+          path: rebuilt/xdp_redirect.bpf.o
+          if-no-files-found: ignore
