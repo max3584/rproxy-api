@@ -85,7 +85,10 @@ if [ -n "${RPROXY_GATEWAY:-}" ]; then
 	gw=$(realpath "$RPROXY_GATEWAY")
 else
 	# the linux/amd64 image of the pinned index; blobs are checked by their digests
-	token=$(curl -fsSL "https://ghcr.io/token?scope=repository:$RPROXY_GATEWAY_IMAGE:pull" | node -e 'process.stdin.on("data",d=>process.stdout.write(JSON.parse(d).token))')
+	# an anonymous pull token (JSON). Read from a variable, not piped into node: nothing downloaded is run
+	# (Scorecard's Pinned-Dependencies reads `curl … | node` as download-then-run)
+	token_json=$(curl -fsSL --retry 3 "https://ghcr.io/token?scope=repository:$RPROXY_GATEWAY_IMAGE:pull")
+	token=$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).token)' "$token_json")
 	registry() { # <path> <accept> <file>
 		curl -fsSL --retry 3 -H "Authorization: Bearer $token" -H "Accept: $2" -o "$3" "https://ghcr.io/v2/$RPROXY_GATEWAY_IMAGE/$1"
 	}
