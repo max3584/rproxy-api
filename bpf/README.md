@@ -15,7 +15,8 @@ the pinned toolchain:
 
 - **nightly `nightly-2026-10-17`** with `rust-src` — pinned in
   `bpf/rust-toolchain.toml`, which rustup picks up when you run cargo inside
-  `bpf/` (`rustc 1.101.0-nightly (8006091eb 2026-10-17)`);
+  `bpf/` (`rustc 1.101.0-nightly (5d8fec066 2026-10-16)`; the object was
+  first built with a later nightly, `8006091eb`, which gives the same bytes);
 - **`bpf-linker` 0.11.1** — the release binary
   `bpf-linker-x86_64-unknown-linux-musl.tar.zst` (statically linked, LLVM
   inside; sha256 of the archive
