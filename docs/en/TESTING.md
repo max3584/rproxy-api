@@ -18,16 +18,16 @@
 
 ## CI environment
 
-GitHub's runners are Ubuntu VMs only, so the jobs run inside Alpine containers (`container: alpine:3.24`: musl, the same libc as the release binaries and the .deb) (#191). Packages come from apk, Rust is rustup's stable (nightly for fuzzing, and the nightly pinned in `bpf/rust-toolchain.toml` for the BPF object).
+GitHub's runners are Ubuntu VMs only, so the jobs run inside Alpine containers (`container: alpine:3.25`: musl, the same libc as the release binaries and the .deb) (#191). Packages come from apk, Rust is rustup's stable (nightly for fuzzing, and the nightly pinned in `bpf/rust-toolchain.toml` for the BPF object).
 
 | Workflow / job | Environment |
 |---|---|
-| CI `test`, `package` and `config-page`, Pages (config), Benchmarks, Integrity, Soak, Fuzz, Dependencies (cargo-deny), BPF object (`bpf.yml`; bpf-linker is the official release's statically linked musl binary with LLVM inside), Milestone, Interop `build`, `mail` and `media` | `alpine:3.24` |
-| CI `transparent` | `alpine:3.24` (privileged: namespaces, veth, nft / iptables) |
-| Load | `alpine:3.24` (privileged: namespaces, veth, tc netem; `sch_netem` is loaded from the host's `/lib/modules`) |
+| CI `test`, `package` and `config-page`, Pages (config), Benchmarks, Integrity, Soak, Fuzz, Dependencies (cargo-deny), BPF object (`bpf.yml`; bpf-linker is the official release's statically linked musl binary with LLVM inside), Milestone, Interop `build`, `mail` and `media` | `alpine:3.25` |
+| CI `transparent` | `alpine:3.25` (privileged: namespaces, veth, nft / iptables) |
+| Load | `alpine:3.25` (privileged: namespaces, veth, tc netem; `sch_netem` is loaded from the host's `/lib/modules`) |
 | Interop `crowdsec` | `crowdsecurity/crowdsec` (CrowdSec's official image, Alpine-based; Alpine has no CrowdSec package), privileged |
-| Cross build and Release `build` | `alpine:3.24`. x86_64 musl natively, the others cross-built with cargo-zigbuild (zig); gnu is linked against glibc 2.17 (`scripts/build-release.sh`) |
-| CI `check-32bit` (`32-bit check (armv7-unknown-linux-gnueabihf)`, #462) | `alpine:3.24`. Only `cargo check` of armv7 gnu (glibc 2.17) with the same cargo-zigbuild as Cross build, on pull requests and pushes that change `src/`, `crates/`, `Cargo.toml` or `Cargo.lock` (changes whose types only break on 32 bits, such as `rlim_t` being u32 in armv7's glibc; Cross build runs only for pull requests that change `Cargo.toml` and the like); otherwise it passes without doing anything |
+| Cross build and Release `build` | `alpine:3.25`. x86_64 musl natively, the others cross-built with cargo-zigbuild (zig); gnu is linked against glibc 2.17 (`scripts/build-release.sh`) |
+| CI `check-32bit` (`32-bit check (armv7-unknown-linux-gnueabihf)`, #462) | `alpine:3.25`. Only `cargo check` of armv7 gnu (glibc 2.17) with the same cargo-zigbuild as Cross build, on pull requests and pushes that change `src/`, `crates/`, `Cargo.toml` or `Cargo.lock` (changes whose types only break on 32 bits, such as `rlim_t` being u32 in armv7's glibc; Cross build runs only for pull requests that change `Cargo.toml` and the like); otherwise it passes without doing anything |
 | Release `apt` and Cross build `apt (dry run)` | `debian:13-slim` (apt-ftparchive, which builds the apt repository, is a Debian tool) |
 | CI `deb` and `install` | Directly on the runner VM (Ubuntu). They check installing the .deb, upgrading from an apt repository and purging, and install.sh (which requires systemd), so systemd has to run as PID 1, which a container cannot do. They build no Rust: they check the musl binary and .deb made by the `package` job (Alpine). `deb` installs apt-utils (apt-ftparchive) to build the signed apt repository (the ubuntu-26.04 image does not have it) |
 | DPDK (`dpdk.yml`, #261) | Directly on the runner VM (Ubuntu). DPDK comes from Ubuntu's packages (`libdpdk-dev`); hugepages and `net_tap` (TAP devices) need the host kernel and sudo. See "The DPDK data plane" below |
@@ -705,7 +705,7 @@ The control API with TLS enabled and reloading tokens and certificates via SIGHU
 
 Results for a 10000-port range rule (UDP) (GitHub Ubuntu runner, 2026-09): creation about 0.2 seconds, file descriptors +10000 (back to the original after deletion), RSS about +94 MiB.
 
-They all run as root inside a throwaway container (`alpine:3.24` for mail, media and webrtc, CrowdSec's official image for crowdsec), and the scripts configure and start the servers themselves. Do not run them on your own machine.
+They all run as root inside a throwaway container (`alpine:3.25` for mail, media and webrtc, CrowdSec's official image for crowdsec), and the scripts configure and start the servers themselves. Do not run them on your own machine.
 
 ## Long-running load test (Soak workflow)
 
