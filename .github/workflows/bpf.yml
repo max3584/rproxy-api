@@ -50,14 +50,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # the pinned nightly and bpf-linker; the key changes with either version
+      # the pinned nightly and bpf-linker; the key changes with either version or the checksum
       - id: tools
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.rustup
             ~/bpf-linker
-          key: bpf-tools-${{ env.BPF_LINKER_VERSION }}-${{ hashFiles('bpf/rust-toolchain.toml') }}
+          key: bpf-tools-${{ env.BPF_LINKER_VERSION }}-${{ env.BPF_LINKER_SHA256 }}-${{ hashFiles('bpf/rust-toolchain.toml') }}
       - name: nightly (bpf/rust-toolchain.toml)
         shell: bash
         run: |
