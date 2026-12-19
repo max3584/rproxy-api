@@ -18,16 +18,16 @@ English: [TESTING.md](en/TESTING.md)
 
 ## CI の実行環境
 
-GitHub のランナーは Ubuntu の VM だけなので、ジョブは Alpine のコンテナ（`container: alpine:3.24`。musl で、リリースのバイナリ・.deb と同じ libc）の中で動かす（#191）。パッケージは apk で入れ、Rust は rustup の stable（fuzz は nightly、BPF のオブジェクトは `bpf/rust-toolchain.toml` で固定した nightly）。
+GitHub のランナーは Ubuntu の VM だけなので、ジョブは Alpine のコンテナ（`container: alpine:3.25`。musl で、リリースのバイナリ・.deb と同じ libc）の中で動かす（#191）。パッケージは apk で入れ、Rust は rustup の stable（fuzz は nightly、BPF のオブジェクトは `bpf/rust-toolchain.toml` で固定した nightly）。
 
 | ワークフロー / ジョブ | 環境 |
 |---|---|
-| CI の `test`・`package`・`config-page`、Pages (config)、Benchmarks、Integrity、Soak、Fuzz、Dependencies（cargo-deny）、BPF object（`bpf.yml`。bpf-linker は公式のリリースの musl の静的リンクのバイナリで、LLVM を中に持つ）、Milestone、Interop の `build`・`mail`・`media` | `alpine:3.24` |
-| CI の `transparent` | `alpine:3.24`（特権つき。名前空間・veth・nft / iptables） |
-| Load | `alpine:3.24`（特権つき。名前空間・veth・tc netem。`sch_netem` はホストの `/lib/modules` から読む） |
+| CI の `test`・`package`・`config-page`、Pages (config)、Benchmarks、Integrity、Soak、Fuzz、Dependencies（cargo-deny）、BPF object（`bpf.yml`。bpf-linker は公式のリリースの musl の静的リンクのバイナリで、LLVM を中に持つ）、Milestone、Interop の `build`・`mail`・`media` | `alpine:3.25` |
+| CI の `transparent` | `alpine:3.25`（特権つき。名前空間・veth・nft / iptables） |
+| Load | `alpine:3.25`（特権つき。名前空間・veth・tc netem。`sch_netem` はホストの `/lib/modules` から読む） |
 | Interop の `crowdsec` | `crowdsecurity/crowdsec`（CrowdSec の公式のイメージ。Alpine。Alpine のパッケージに CrowdSec がない）、特権つき |
-| Cross build・Release の `build` | `alpine:3.24`。musl の x86_64 はそのまま、ほかは cargo-zigbuild（zig）でクロスビルドし、gnu は glibc 2.17 向けにリンクする（`scripts/build-release.sh`） |
-| CI の `check-32bit`（`32-bit check (armv7-unknown-linux-gnueabihf)`、#462） | `alpine:3.24`。Cross build と同じ cargo-zigbuild で armv7 の gnu（glibc 2.17）を `cargo check` だけ。`src/`・`crates/`・`Cargo.toml`・`Cargo.lock` を変える PR と push で（32 ビットでだけ型の合わない変更、armv7 の glibc の `rlim_t` が u32 など。Cross build は `Cargo.toml` などを変える PR だけなので）、ほかは何もせずに通る |
+| Cross build・Release の `build` | `alpine:3.25`。musl の x86_64 はそのまま、ほかは cargo-zigbuild（zig）でクロスビルドし、gnu は glibc 2.17 向けにリンクする（`scripts/build-release.sh`） |
+| CI の `check-32bit`（`32-bit check (armv7-unknown-linux-gnueabihf)`、#462） | `alpine:3.25`。Cross build と同じ cargo-zigbuild で armv7 の gnu（glibc 2.17）を `cargo check` だけ。`src/`・`crates/`・`Cargo.toml`・`Cargo.lock` を変える PR と push で（32 ビットでだけ型の合わない変更、armv7 の glibc の `rlim_t` が u32 など。Cross build は `Cargo.toml` などを変える PR だけなので）、ほかは何もせずに通る |
 | Release の `apt`・Cross build の `apt (dry run)` | `debian:13-slim`（apt リポジトリを作る apt-ftparchive が Debian の道具） |
 | CI の `deb`・`install` | ランナーの VM（Ubuntu）で直接。.deb のインストール・apt リポジトリからの更新・purge と、install.sh（systemd が前提）を確かめるので、systemd が PID 1 で動いている必要がある（コンテナではできない）。Rust はビルドせず、`package` ジョブ（Alpine）が作った musl のバイナリと .deb を確かめる。`deb` は署名した apt リポジトリを作るために apt-utils（apt-ftparchive）を入れる（ubuntu-26.04 のイメージにはない） |
 | DPDK（`dpdk.yml`、#261） | ランナーの VM（Ubuntu）で直接。DPDK は Ubuntu のパッケージ（`libdpdk-dev`）から入れ、ヒュージページと `net_tap`（TAP のデバイス）にホストのカーネルと sudo が要る。下の「DPDK のデータプレーン」 |
@@ -705,7 +705,7 @@ TLS を有効にした制御 API と、SIGHUP によるトークン・証明書�
 
 10000 ポートの範囲ルール（UDP）の結果（GitHub の Ubuntu ランナー、2026-09）: 作成 約 0.2 秒、ファイル記述子 +10000（削除で元に戻る）、RSS 約 +94 MiB。
 
-どれも使い捨てのコンテナ（mail・media・webrtc は `alpine:3.24`、crowdsec は CrowdSec の公式のイメージ）の中で root で動かし、サーバをスクリプトが設定して起動する。手元の機械では実行しない。
+どれも使い捨てのコンテナ（mail・media・webrtc は `alpine:3.25`、crowdsec は CrowdSec の公式のイメージ）の中で root で動かし、サーバをスクリプトが設定して起動する。手元の機械では実行しない。
 
 ## 長時間の負荷テスト（Soak ワークフロー）
 
