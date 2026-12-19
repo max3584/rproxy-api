@@ -1,1 +1,207 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" contentStyleType="text/css" data-diagram-type="STATE" height="519px" preserveAspectRatio="none" style="width:1036px;height:519px;background:#FFFFFF;" version="1.1" viewBox="0 0 1036 519" width="1036px" zoomAndPan="magnify"><title>&#12523;&#12540;&#12523;&#12398;&#29366;&#24907;&#65288;rproxy &#12392; UI&#65289;</title><defs/><g><g class="title" data-source-line="2"><text fill="#000000" font-family="sans-serif" font-size="14" font-weight="bold" lengthAdjust="spacing" textLength="203.9291" x="253.7854" y="22.9951">&#12523;&#12540;&#12523;&#12398;&#29366;&#24907;&#65288;rproxy &#12392; UI&#65289;</text></g><g><rect fill="#F1F1F1" height="50.2656" rx="12.5" ry="12.5" style="stroke:#181818;stroke-width:0.5;" width="171.946" x="115.1248" y="49.2969"/><line style="stroke:#181818;stroke-width:0.5;" x1="115.1248" x2="287.0708" y1="75.5938" y2="75.5938"/><text fill="#000000" font-family="sans-serif" font-size="14" lengthAdjust="spacing" textLength="96.1405" x="153.0276" y="67.292">missing&#65288;UI&#65289;</text><text fill="#000000" font-family="sans-serif" font-size="12" lengthAdjust="spacing" textLength="151.946" x="120.1248" y="91.7324">DB &#12395;&#12354;&#12427;&#12364; rproxy &#12395;&#12394;&#12356;</text></g><g><rect fill="#F1F1F1" height="50.2656" rx="12.5" ry="12.5" style="stroke:#181818;stroke-width:0.5;" width="182.8447" x="638.6248" y="49.2969"/><line style="stroke:#181818;stroke-width:0.5;" x1="638.6248" x2="821.4695" y1="75.5938" y2="75.5938"/><text fill="#000000" font-family="sans-serif" font-size="14" lengthAdjust="spacing" textLength="105.9911" x="677.0516" y="67.292">unknown&#65288;UI&#65289;</text><text fill="#000000" font-family="sans-serif" font-size="12" lengthAdjust="spacing" textLength="162.8447" x="643.6248" y="91.7324">rproxy &#12395;&#21839;&#12356;&#21512;&#12431;&#12379;&#12391;&#12365;&#12394;&#12356;</text></g><ellipse cx="610.1248" cy="72.2969" fill="#222222" rx="10" ry="10" style="stroke:#222222;stroke-width:1;"/><g><rect fill="#F1F1F1" height="50" rx="12.5" ry="12.5" style="stroke:#181818;stroke-width:0.5;" width="74.0244" x="267.1248" y="154.2969"/><line style="stroke:#181818;stroke-width:0.5;" x1="267.1248" x2="341.1492" y1="180.5938" y2="180.5938"/><text fill="#000000" font-family="sans-serif" font-size="14" lengthAdjust="spacing" textLength="54.0244" x="277.1248" y="172.292">running</text></g><g><rect fill="#F1F1F1" height="50" rx="12.5" ry="12.5" style="stroke:#181818;stroke-width:0.5;" width="58.7871" x="429.6248" y="274.2969"/><line style="stroke:#181818;stroke-width:0.5;" x1="429.6248" x2="488.4119" y1="300.5938" y2="300.5938"/><text fill="#000000" font-family="sans-serif" font-size="14" lengthAdjust="spacing" textLength="38.7871" x="439.6248" y="292.292">failed</text></g><g><rect fill="#F1F1F1" height="50" rx="12.5" ry="12.5" style="stroke:#181818;stroke-width:0.5;" width="71.1328" x="163.6248" y="274.2969"/><line style="stroke:#181818;stroke-width:0.5;" x1="163.6248" x2="234.7576" y1="300.5938" y2="300.5938"/><text fill="#000000" font-family="sans-serif" font-size="14" lengthAdjust="spacing" textLength="51.1328" x="173.6248" y="292.292">paused</text></g><ellipse cx="319.1248" cy="390.2969" fill="none" rx="11" ry="11" style="stroke:#222222;stroke-width:1;"/><ellipse cx="319.1248" cy="390.2969" fill="#222222" rx="6" ry="6" style="stroke:#222222;stroke-width:1;"/><g class="link" data-entity-1="ent0002" data-entity-2="ent0003" data-link-type="dependency" id="lnk4"><polygon fill="#181818" points="341.3339,172.296,350.9245,174.5369,346.2452,171.3582,349.4239,166.6789,341.3339,172.296" style="stroke:#181818;stroke-width:1;"/><path d="M600.122,77.4141 C578.0761,82.3302 524.0171,95.7668 483.1248,117.2969 C470.776,123.7986 470.642,130.1255 458.1248,136.2969 C420.4684,154.8629 379.3409,165.0382 347.2274,171.1706" fill="none" style="stroke:#181818;stroke-width:1;"/><text fill="#000000" font-family="sans-serif" font-size="13" x="485.1248" y="131.3638">作成（API / 設定ファイル / ルールの組 / DB の復元）</text></g><g class="link" data-entity-1="ent0002" data-entity-2="ent0005" data-link-type="dependency" id="lnk6"><polygon fill="#181818" points="488.9177,297.0054,498.1212,300.512,493.9103,296.7345,497.6878,292.5237,488.9177,297.0054" style="stroke:#181818;stroke-width:1;"/><path d="M617.0227,86.6071 C620.4094,91.2328 624.8917,96.2122 630.1248,99.2969 C666.7693,120.8971 697.0224,84.5121 724.1248,117.2969 C751.89,150.8833 836.9421,122.8639 696.1248,256.2969 C666.7024,284.1764 551.7602,293.5957 494.9089,296.6804" fill="none" style="stroke:#181818;stroke-width:1;"/><text fill="#000000" font-family="sans-serif" font-size="13" lengthAdjust="spacing" textLength="78.0001" x="862.6911" y="176.3638">&#20316;&#25104;&#26178;&#12398;&#22833;&#25943;</text><text fill="#000000" font-family="sans-serif" font-size="13" lengthAdjust="spacing" textLength="251.1326" x="776.1248" y="191.4966">&#65288;&#12509;&#12540;&#12488;&#20351;&#29992;&#20013;&#12539;&#21517;&#21069;&#35299;&#27770;&#12391;&#12365;&#12394;&#12356; &#12394;&#12393;&#65289;</text></g><g class="link" data-entity-1="ent0003" data-entity-2="ent0003" data-link-type="dependency" id="lnk7"><polygon fill="#181818" points="341.1401,188.9874,350.3142,192.5703,346.1349,188.758,349.9472,184.5787,341.1401,188.9874" style="stroke:#181818;stroke-width:1;"/><path d="M341.1401,169.6064 C351.3345,170.0745 359.1248,173.3047 359.1248,179.2969 C359.1248,185.2891 357.3282,188.244 347.1338,188.7121" fill="none" style="stroke:#181818;stroke-width:1;"/><text fill="#000000" font-family="sans-serif" font-size="13" lengthAdjust="spacing" textLength="160.526" x="406.1298" y="176.3638">PATCH&#65288;&#26032;&#12375;&#12356;&#25509;&#32154;&#12363;&#12425;&#65289;</text><text fill="#000000" font-family="sans-serif" font-size="13" lengthAdjust="spacing" textLength="250.5359" x="361.1248" y="191.4966">&#35388;&#26126;&#26360;&#12398;&#35501;&#12415;&#30452;&#12375;&#12539;&#26399;&#38480;&#20999;&#12428;&#12398; 1 &#26522;&#12434;&#22806;&#12377;</text></g><g class="link" data-entity-1="ent0003" data-entity-2="ent0005" data-link-type="dependency" id="lnk8"><polygon fill="#181818" points="488.7554,273.9958,497.689,269.8496,492.045,270.2303,491.6642,264.5863,488.7554,273.9958" style="stroke:#181818;stroke-width:1;"/><path d="M341.3395,182.8364 C392.5199,187.1921 480.5439,198.0755 500.1248,222.2969 C509.6248,234.0483 505.8234,242.3014 500.1248,256.2969 C497.5118,262.7144 497.3415,264.1675 492.7029,269.4772" fill="none" style="stroke:#181818;stroke-width:1;"/><text fill="#000000" font-family="sans-serif" font-size="13" lengthAdjust="spacing" textLength="117.8062" x="540.2218" y="236.3638">listener &#12398;&#30064;&#24120;&#32066;&#20102;</text><text fill="#000000" font-family="sans-serif" font-size="13" lengthAdjust="spacing" textLength="182.0002" x="508.1248" y="251.4966">&#12469;&#12540;&#12496;&#35388;&#26126;&#26360;&#12364;&#12377;&#12409;&#12390;&#26399;&#38480;&#20999;&#12428;</text></g><g class="link" data-entity-1="ent0005" data-entity-2="ent0003" data-link-type="dependency" id="lnk9"><polygon fill="#181818" points="319.4337,204.6146,320.757,214.3741,322.0599,208.8694,327.5647,210.1723,319.4337,204.6146" style="stroke:#181818;stroke-width:1;"/><path d="M429.6134,292.8597 C405.648,287.1787 372.1643,276.2192 349.1248,256.2969 C336.0307,244.9744 338.905,237.2154 330.1248,222.2969 C326.732,216.5321 326.1444,215.4869 322.5851,209.7203" fill="none" style="stroke:#181818;stroke-width:1;"/><text fill="#000000" font-family="sans-serif" font-size="13" lengthAdjust="spacing" textLength="143.0002" x="351.1248" y="236.3638">&#20877;&#35430;&#34892;&#12539;&#21517;&#21069;&#35299;&#27770;&#12398;&#25104;&#21151;</text><text fill="#000000" font-family="sans-serif" font-size="13" lengthAdjust="spacing" textLength="78.0001" x="383.6249" y="251.4966">&#35388;&#26126;&#26360;&#12398;&#26356;&#26032;</text></g><g class="link" data-entity-1="ent0003" data-entity-2="ent0010" data-link-type="dependency" id="lnk11"><polygon fill="#181818" points="163.502,295.941,154.877,291.1862,158.5203,295.5135,154.193,299.1569,163.502,295.941" style="stroke:#181818;stroke-width:1;"/><path d="M266.8712,179.9505 C196.2929,180.1751 47.261,185.1528 15.1248,222.2969 C-28.5758,272.8076 92.5753,289.8544 157.524,295.428" fill="none" style="stroke:#181818;stroke-width:1;"/><text fill="#000000" font-family="sans-serif" font-size="13" lengthAdjust="spacing" textLength="82.4815" x="77.6879" y="236.3638">UI &#12391;&#19968;&#26178;&#20572;&#27490;</text><text fill="#000000" font-family="sans-serif" font-size="13" lengthAdjust="spacing" textLength="203.6076" x="17.1248" y="251.4966">&#65288;DB &#12395;&#27531;&#12375;&#12390; rproxy &#12363;&#12425;&#21066;&#38500;&#65289;</text></g><g class="link" data-entity-1="ent0010" data-entity-2="ent0003" data-link-type="dependency" id="lnk12"><polygon fill="#181818" points="266.9709,203.2297,257.3541,205.3549,262.9477,206.1985,262.1041,211.7921,266.9709,203.2297" style="stroke:#181818;stroke-width:1;"/><path d="M212.4185,273.978 C223.0072,255.0823 237.3077,230.7181 245.1248,222.2969 C251.5404,215.3856 254.4329,212.4815 262.143,206.7922" fill="none" style="stroke:#181818;stroke-width:1;"/><text fill="#000000" font-family="sans-serif" font-size="13" lengthAdjust="spacing" textLength="56.4815" x="247.1248" y="243.8638">UI &#12391;&#20877;&#38283;</text></g><g class="link" data-entity-1="ent0003" data-entity-2="ent0013" data-link-type="dependency" id="lnk14"><polygon fill="#181818" points="318.3057,378.8292,321.6543,369.5671,317.9495,373.8419,313.6746,370.137,318.3057,378.8292" style="stroke:#181818;stroke-width:1;"/><path d="M305.8455,204.3865 C309.0776,249.6352 315.5154,339.7644 317.8782,372.8444" fill="none" style="stroke:#181818;stroke-width:1;"/><text fill="#000000" font-family="sans-serif" font-size="13" lengthAdjust="spacing" textLength="26" x="317.1248" y="303.8638">&#21066;&#38500;</text></g><g class="link" data-entity-1="ent0005" data-entity-2="ent0013" data-link-type="dependency" id="lnk15"><polygon fill="#181818" points="330.2494,383.1454,339.983,381.6433,334.4553,380.4416,335.657,374.9138,330.2494,383.1454" style="stroke:#181818;stroke-width:1;"/><path d="M429.4344,319.3836 C398.4521,339.3008 356.5352,366.2473 335.2965,379.9008" fill="none" style="stroke:#181818;stroke-width:1;"/><text fill="#000000" font-family="sans-serif" font-size="13" lengthAdjust="spacing" textLength="26" x="396.1248" y="356.3638">&#21066;&#38500;</text></g><g class="link" data-entity-1="ent0010" data-entity-2="ent0013" data-link-type="dependency" id="lnk16"><polygon fill="#181818" points="308.0655,389.2909,299.5094,384.413,303.0904,388.7921,298.7113,392.3731,308.0655,389.2909" style="stroke:#181818;stroke-width:1;"/><path d="M193.0696,324.3412 C191.4447,336.639 191.9932,351.1185 200.1248,361.2969 C213.663,378.2427 275.2208,385.9978 302.0954,388.6923" fill="none" style="stroke:#181818;stroke-width:1;"/><text fill="#000000" font-family="sans-serif" font-size="13" lengthAdjust="spacing" textLength="101.0611" x="202.1248" y="356.3638">&#21066;&#38500;&#65288;DB &#12384;&#12369;&#65289;</text></g><g class="link" data-entity-1="ent0003" data-entity-2="ent0002" data-link-type="dependency" id="lnk17"><polygon fill="#181818" points="233.0431,99.4434,237.4592,108.2467,236.9069,102.6169,242.5367,102.0646,233.0431,99.4434" style="stroke:#181818;stroke-width:1;"/><path d="M285.7682,154.1854 C276.4829,142.5692 264.7398,128.7168 253.1248,117.2969 C246.9186,111.1949 244.5223,108.8715 237.6797,103.2516" fill="none" style="stroke:#181818;stroke-width:1;"/><text fill="#000000" font-family="sans-serif" font-size="13" lengthAdjust="spacing" textLength="180.5465" x="272.1248" y="131.3638">rproxy &#12398;&#20877;&#36215;&#21205;&#12391;&#28040;&#12360;&#12383; &#12394;&#12393;</text></g><g class="link" data-entity-1="ent0002" data-entity-2="ent0003" data-link-type="dependency" id="lnk18"><polygon fill="#181818" points="267.115,174.9929,258.5932,170.0555,262.1436,174.4595,257.7396,178.0098,267.115,174.9929" style="stroke:#181818;stroke-width:1;"/><path d="M140.2632,99.5801 C123.7405,109.7306 113.0997,122.403 124.1248,136.2969 C141.6281,158.3544 213.7624,169.2677 261.1493,174.3528" fill="none" style="stroke:#181818;stroke-width:1;"/><text fill="#000000" font-family="sans-serif" font-size="13" lengthAdjust="spacing" textLength="121.4816" x="126.1248" y="131.3638">UI &#12398;&#22793;&#26356;&#12391;&#20316;&#12426;&#30452;&#12377;</text></g><g class="entity"><path d="M20,410 L20,509 L1016,509 L1016,420 L1006,410 L20,410" fill="#FEFFDD" style="stroke:#181818;stroke-width:0.5;"/><path d="M1006,410 L1006,420 L1016,420 L1006,410" fill="#FEFFDD" style="stroke:#181818;stroke-width:0.5;"/><text fill="#000000" font-family="sans-serif" font-size="13" x="28" y="429">ルールの組（PUT /rulesets/{name}）のルールは、組の PUT / DELETE で作る・変える・消す（個別の PATCH / DELETE は 409 owned）。</text><text fill="#000000" font-family="sans-serif" font-size="13" x="28" y="446">DB の復元は forward_rules（UI のルール）の後に rproxy_rules（persist のトークンで API から作ったルール）。</text><text fill="#000000" font-family="sans-serif" font-size="13" x="28" y="463">conditions（Accepted・Programmed・ResolvedRefs・BackendsHealthy）は、この状態と失敗の code から作る。</text><text fill="#000000" font-family="sans-serif" font-size="13" x="28" y="480">dry_run は状態を変えない。引き継ぎ（SIGUSR2・POST /admin/upgrade）では、ルールを同じ状態のまま新しいプロセスへ渡す。</text><text fill="#000000" font-family="sans-serif" font-size="13" x="28" y="497">DB の復元で検証に通らないルールも failed（保存されていた本文と理由。ポートは持たずキーは持つ。PATCH で直す・DELETE で消す、#327）。</text></g></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1500 1010" width="1500" height="1010" role="img" aria-label="ルールは running か failed（rproxy）、UI では paused・missing・unknown も見える。戻したが検証に通らないルールは failed（invalid）として残り、PATCH で直すか DELETE で消す。PATCH と DELETE は持ち主（作ったトークンか同じ group、admin、allow_restored）を確かめ、If-Match があればルールの etag と比べ、合わなければ 412。変えたトークンは updated_by に残る。固定ルールは 409 static で、API は重ねる分だけを持ち、重ねる分は applied か not_applied。" font-family="sans-serif">
+<title>ルールの状態と持ち主（rproxy と UI、v0.5.5）</title>
+<rect width="100%" height="100%" fill="#FFFFFF"/>
+<text x="750" y="23" font-size="14" font-weight="bold" text-anchor="middle" fill="#000000">ルールの状態と持ち主（rproxy と UI、v0.5.5）</text>
+<path d="M22.5,40 L367.2200000000001,40 A3.75,3.75 0 0 1 369.7200000000001,42.5 L376.7200000000001,62 L747.5,62 A2.5,2.5 0 0 1 750,64.5 L750,637.5 A2.5,2.5 0 0 1 747.5,640 L22.5,640 A2.5,2.5 0 0 1 20,637.5 L20,42.5 A2.5,2.5 0 0 1 22.5,40" fill="none" stroke="#000000" stroke-width="1.5"/>
+<line x1="20" y1="62" x2="376.7200000000001" y2="62" stroke="#000000" stroke-width="1.5"/>
+<text x="25" y="56" font-size="14" fill="#000000" font-weight="bold">ルールの状態（GET /rules の state、UI の表示）</text>
+<path d="M772.5,40 L1198.0,40 A3.75,3.75 0 0 1 1200.5,42.5 L1207.5,62 L1477.5,62 A2.5,2.5 0 0 1 1480,64.5 L1480,637.5 A2.5,2.5 0 0 1 1477.5,640 L772.5,640 A2.5,2.5 0 0 1 770,637.5 L770,42.5 A2.5,2.5 0 0 1 772.5,40" fill="none" stroke="#000000" stroke-width="1.5"/>
+<line x1="770" y1="62" x2="1207.5" y2="62" stroke="#000000" stroke-width="1.5"/>
+<text x="775" y="56" font-size="14" fill="#000000" font-weight="bold">変えられるか：PATCH・DELETE /rules/{key}（dry_run も）</text>
+<path d="M22.5,660 L341.03999999999996,660 A3.75,3.75 0 0 1 343.53999999999996,662.5 L350.53999999999996,682 L747.5,682 A2.5,2.5 0 0 1 750,684.5 L750,987.5 A2.5,2.5 0 0 1 747.5,990 L22.5,990 A2.5,2.5 0 0 1 20,987.5 L20,662.5 A2.5,2.5 0 0 1 22.5,660" fill="none" stroke="#000000" stroke-width="1.5"/>
+<line x1="20" y1="682" x2="350.53999999999996" y2="682" stroke="#000000" stroke-width="1.5"/>
+<text x="25" y="676" font-size="14" fill="#000000" font-weight="bold">固定ルールに重ねる分（/rules/{key}/overlay）</text>
+<path d="M772.5,660 L977.5,660 A3.75,3.75 0 0 1 980.0,662.5 L987.0,682 L1477.5,682 A2.5,2.5 0 0 1 1480,684.5 L1480,987.5 A2.5,2.5 0 0 1 1477.5,990 L772.5,990 A2.5,2.5 0 0 1 770,987.5 L770,662.5 A2.5,2.5 0 0 1 772.5,660" fill="none" stroke="#000000" stroke-width="1.5"/>
+<line x1="770" y1="682" x2="987.0" y2="682" stroke="#000000" stroke-width="1.5"/>
+<text x="775" y="676" font-size="14" fill="#000000" font-weight="bold">どこから来たか・持ち主・保存</text>
+<ellipse cx="390" cy="90" rx="10" ry="10" fill="#222222"/>
+<rect x="40" y="75" width="176.36" height="53" rx="12.5" ry="12.5" fill="#F1F1F1" stroke="#181818" stroke-width="0.5"/>
+<line x1="40" y1="101" x2="216.36" y2="101" stroke="#181818" stroke-width="0.5"/>
+<text x="128.18" y="94" font-size="14" fill="#000000" text-anchor="middle">missing（UI）</text>
+<text x="48" y="116" font-size="12" fill="#000000">DB にあるが rproxy にない</text>
+<rect x="300" y="230" width="180" height="53" rx="12.5" ry="12.5" fill="#F1F1F1" stroke="#181818" stroke-width="0.5"/>
+<line x1="300" y1="256" x2="480" y2="256" stroke="#181818" stroke-width="0.5"/>
+<text x="390" y="249" font-size="14" fill="#000000" text-anchor="middle">running</text>
+<text x="308" y="271" font-size="12" fill="#000000">listener が動いている</text>
+<rect x="40" y="400" width="176.36" height="53" rx="12.5" ry="12.5" fill="#F1F1F1" stroke="#181818" stroke-width="0.5"/>
+<line x1="40" y1="426" x2="216.36" y2="426" stroke="#181818" stroke-width="0.5"/>
+<text x="128.18" y="419" font-size="14" fill="#000000" text-anchor="middle">paused（UI）</text>
+<text x="48" y="441" font-size="12" fill="#000000">DB に残し rproxy から削除</text>
+<rect x="520" y="400" width="220" height="83" rx="12.5" ry="12.5" fill="#F1F1F1" stroke="#181818" stroke-width="0.5"/>
+<line x1="520" y1="426" x2="740" y2="426" stroke="#181818" stroke-width="0.5"/>
+<text x="630" y="419" font-size="14" fill="#000000" text-anchor="middle">failed</text>
+<text x="528" y="441" font-size="12" fill="#000000">listener の異常終了</text>
+<text x="528" y="456" font-size="12" fill="#000000">名前解決を待つ（retry_start）</text>
+<text x="528" y="471" font-size="12" fill="#000000">サーバ証明書がすべて期限切れ</text>
+<rect x="40" y="530" width="230" height="83" rx="12.5" ry="12.5" fill="#F1F1F1" stroke="#181818" stroke-width="0.5"/>
+<line x1="40" y1="556" x2="270" y2="556" stroke="#181818" stroke-width="0.5"/>
+<text x="155" y="549" font-size="14" fill="#000000" text-anchor="middle">failed（invalid）</text>
+<text x="48" y="571" font-size="12" fill="#000000">戻したが検証に通らない（#327）</text>
+<text x="48" y="586" font-size="12" fill="#000000">Registry.invalid：保存されていた</text>
+<text x="48" y="601" font-size="12" fill="#000000">本文と理由。ポートは持たない</text>
+<rect x="590" y="545" width="128.64" height="53" rx="12.5" ry="12.5" fill="#F1F1F1" stroke="#181818" stroke-width="0.5"/>
+<line x1="590" y1="571" x2="718.64" y2="571" stroke="#181818" stroke-width="0.5"/>
+<text x="654.32" y="564" font-size="14" fill="#000000" text-anchor="middle">unknown（UI）</text>
+<text x="598" y="586" font-size="12" fill="#000000">問い合わせできない</text>
+<ellipse cx="390" cy="600" rx="11" ry="11" fill="none" stroke="#222222" stroke-width="1"/><ellipse cx="390" cy="600" rx="6" ry="6" fill="#222222"/>
+<ellipse cx="150" cy="500" rx="10" ry="10" fill="#222222"/>
+<path d="M390,100 L390,230" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="390.0,230.0 386.0,221.0 390.0,224.0 394.0,221.0 390.0,230.0" fill="#181818" stroke="#181818" stroke-width="1"/>
+<path d="M400,90 L700,90 L700,400" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="700.0,400.0 696.0,391.0 700.0,394.0 704.0,391.0 700.0,400.0" fill="#181818" stroke="#181818" stroke-width="1"/>
+<path d="M455,230 L455,212 L478,212 L478,228" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="478.0,230.0 474.0,221.0 478.0,224.0 482.0,221.0 478.0,230.0" fill="#181818" stroke="#181818" stroke-width="1"/>
+<text x="484" y="214" font-size="12" fill="#000000" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">PATCH・証明書の読み直し</text>
+<path d="M480,262 L600,262 L600,400" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="600.0,400.0 596.0,391.0 600.0,394.0 604.0,391.0 600.0,400.0" fill="#181818" stroke="#181818" stroke-width="1"/>
+<path d="M520,430 L440,430 L440,281" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="440.0,281.0 444.0,290.0 440.0,287.0 436.0,290.0 440.0,281.0" fill="#181818" stroke="#181818" stroke-width="1"/>
+<path d="M320,230 L320,105 L216,105" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="216.0,105.0 225.0,101.0 222.0,105.0 225.0,109.0 216.0,105.0" fill="#181818" stroke="#181818" stroke-width="1"/>
+<path d="M100,126 L100,240 L300,240" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="300.0,240.0 291.0,244.0 294.0,240.0 291.0,236.0 300.0,240.0" fill="#181818" stroke="#181818" stroke-width="1"/>
+<path d="M300,262 L170,262 L170,400" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="170.0,400.0 166.0,391.0 170.0,394.0 174.0,391.0 170.0,400.0" fill="#181818" stroke="#181818" stroke-width="1"/>
+<path d="M216,425 L320,425 L320,281" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="320.0,281.0 324.0,290.0 320.0,287.0 316.0,290.0 320.0,281.0" fill="#181818" stroke="#181818" stroke-width="1"/>
+<path d="M270,555 L355,555 L355,281" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="355.0,281.0 359.0,290.0 355.0,287.0 351.0,290.0 355.0,281.0" fill="#181818" stroke="#181818" stroke-width="1"/>
+<path d="M150,510 L150,530" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="150.0,530.0 146.0,521.0 150.0,524.0 154.0,521.0 150.0,530.0" fill="#181818" stroke="#181818" stroke-width="1"/>
+<path d="M390,281 L390,589" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="390.0,589.0 386.0,580.0 390.0,583.0 394.0,580.0 390.0,589.0" fill="#181818" stroke="#181818" stroke-width="1"/>
+<path d="M270,600 L379,600" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="379.0,600.0 370.0,604.0 373.0,600.0 370.0,596.0 379.0,600.0" fill="#181818" stroke="#181818" stroke-width="1"/>
+<path d="M540,481 L540,600 L401,600" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="401.0,600.0 410.0,596.0 407.0,600.0 410.0,604.0 401.0,600.0" fill="#181818" stroke="#181818" stroke-width="1"/>
+<path d="M40,440 L30,440 L30,632 L390,632 L390,611" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="390.0,611.0 394.0,620.0 390.0,617.0 386.0,620.0 390.0,611.0" fill="#181818" stroke="#181818" stroke-width="1"/>
+<rect x="810" y="85" width="420" height="46.6" rx="2.5" ry="2.5" fill="#F1F1F1" stroke="#181818" stroke-width="0.5"/>
+<text x="820" y="105" font-size="13" fill="#000000">キー：404・origin static は 409 static</text>
+<text x="820" y="120.3" font-size="12" fill="#000000">組のルールは 409 owned（組の PUT で直す）</text>
+<rect x="810" y="161.6" width="420" height="61.9" rx="2.5" ry="2.5" fill="#F1F1F1" stroke="#181818" stroke-width="0.5"/>
+<text x="820" y="181.6" font-size="13" fill="#000000">持ち主：Registry::rule_owner → Principal::may_change</text>
+<text x="820" y="196.9" font-size="12" fill="#000000">admin・作ったトークンか同じ group（same_owner）</text>
+<text x="820" y="212.2" font-size="12" fill="#000000">Owner::Restored は allow_restored のトークンだけ</text>
+<rect x="810" y="253.5" width="420" height="61.9" rx="2.5" ry="2.5" fill="#F1F1F1" stroke="#181818" stroke-width="0.5"/>
+<text x="820" y="273.5" font-size="13" fill="#000000">If-Match（任意、v0.5.5）：ルールの etag と比べる</text>
+<text x="820" y="288.8" font-size="12" fill="#000000">etag = config::plan::etag（本文の shape の SHA-256、r-…）</text>
+<text x="820" y="304.1" font-size="12" fill="#000000">読んだ後に変わった（base）・ルールがない → 412</text>
+<rect x="810" y="345.4" width="420" height="46.6" rx="2.5" ry="2.5" fill="#F1F1F1" stroke="#181818" stroke-width="0.5"/>
+<text x="820" y="365.4" font-size="13" fill="#000000">ポート・ファイル・上限</text>
+<text x="820" y="380.7" font-size="12" fill="#000000">allow_listen_ports・rule_files・quota</text>
+<rect x="810" y="422" width="420" height="46.6" rx="2.5" ry="2.5" fill="#F1F1F1" stroke="#181818" stroke-width="0.5"/>
+<text x="820" y="442" font-size="13" fill="#000000">apply_as・take：鍵の中で変える</text>
+<text x="820" y="457.3" font-size="12" fill="#000000">updated_by・updated_at を書く（Made、rproxy_rules）</text>
+<path d="M1230,108.3 L1270,108.3" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="1270.0,108.3 1261.0,112.3 1264.0,108.3 1261.0,104.3 1270.0,108.3" fill="#181818" stroke="#181818" stroke-width="1"/>
+<text x="1274" y="112.3" font-size="12" fill="#000000">404・409</text>
+<path d="M1230,192.55 L1270,192.55" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="1270.0,192.6 1261.0,196.6 1264.0,192.6 1261.0,188.6 1270.0,192.6" fill="#181818" stroke="#181818" stroke-width="1"/>
+<text x="1274" y="196.55" font-size="12" fill="#000000">403 not_owner</text>
+<path d="M1230,284.45 L1270,284.45" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="1270.0,284.4 1261.0,288.4 1264.0,284.4 1261.0,280.4 1270.0,284.4" fill="#181818" stroke="#181818" stroke-width="1"/>
+<text x="1274" y="288.45" font-size="12" fill="#000000">412 precondition_failed</text>
+<path d="M1230,368.7 L1270,368.7" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="1270.0,368.7 1261.0,372.7 1264.0,368.7 1261.0,364.7 1270.0,368.7" fill="#181818" stroke="#181818" stroke-width="1"/>
+<text x="1274" y="372.7" font-size="12" fill="#000000">403・409（file_in_use・limit）</text>
+<path d="M850,131.6 L850,161.6" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="850.0,161.6 846.0,152.6 850.0,155.6 854.0,152.6 850.0,161.6" fill="#181818" stroke="#181818" stroke-width="1"/>
+<path d="M850,223.5 L850,253.5" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="850.0,253.5 846.0,244.5 850.0,247.5 854.0,244.5 850.0,253.5" fill="#181818" stroke="#181818" stroke-width="1"/>
+<path d="M850,315.4 L850,345.4" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="850.0,345.4 846.0,336.4 850.0,339.4 854.0,336.4 850.0,345.4" fill="#181818" stroke="#181818" stroke-width="1"/>
+<path d="M850,392 L850,422" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="850.0,422.0 846.0,413.0 850.0,416.0 854.0,413.0 850.0,422.0" fill="#181818" stroke="#181818" stroke-width="1"/>
+<path d="M810,486.6 L1220,486.6 L1230,496.6 L1230,532.2 L810,532.2 Z" fill="#FEFFDD" stroke="#181818" stroke-width="0.5"/><path d="M1220,486.6 L1220,496.6 L1230,496.6" fill="none" stroke="#181818" stroke-width="0.5"/>
+<text x="820" y="505.6" font-size="12" fill="#000000">k2・k3 は api.rs で先に（dry_run も）、変えるときは</text>
+<text x="820" y="520.9" font-size="12" fill="#000000">ルールの表の鍵の中でもう一度（ChangeCheck：owner → if_match）</text>
+<ellipse cx="60" cy="735" rx="10" ry="10" fill="#222222"/>
+<rect x="170" y="705" width="230" height="68" rx="12.5" ry="12.5" fill="#F1F1F1" stroke="#181818" stroke-width="0.5"/>
+<line x1="170" y1="731" x2="400" y2="731" stroke="#181818" stroke-width="0.5"/>
+<text x="285" y="724" font-size="14" fill="#000000" text-anchor="middle">applied</text>
+<text x="178" y="746" font-size="12" fill="#000000">ファイルの分 + 重ねる分で動く</text>
+<text x="178" y="761" font-size="12" fill="#000000">ファイルと重なる名前は shadowed</text>
+<rect x="500" y="705" width="230" height="98" rx="12.5" ry="12.5" fill="#F1F1F1" stroke="#181818" stroke-width="0.5"/>
+<line x1="500" y1="731" x2="730" y2="731" stroke="#181818" stroke-width="0.5"/>
+<text x="615" y="724" font-size="14" fill="#000000" text-anchor="middle">not_applied</text>
+<text x="508" y="746" font-size="12" fill="#000000">ファイルの分だけで動く</text>
+<text x="508" y="761" font-size="12" fill="#000000">重ねる分は消さずに残す</text>
+<text x="508" y="776" font-size="12" fill="#000000">reason：no_static_rule・shape</text>
+<text x="508" y="791" font-size="12" fill="#000000">invalid・failed</text>
+<ellipse cx="450" cy="950" rx="11" ry="11" fill="none" stroke="#222222" stroke-width="1"/><ellipse cx="450" cy="950" rx="6" ry="6" fill="#222222"/>
+<path d="M70,735 L170,735" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="170.0,735.0 161.0,739.0 164.0,735.0 161.0,731.0 170.0,735.0" fill="#181818" stroke="#181818" stroke-width="1"/>
+<path d="M400,722 L500,722" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="500.0,722.0 491.0,726.0 494.0,722.0 491.0,718.0 500.0,722.0" fill="#181818" stroke="#181818" stroke-width="1"/>
+<path d="M500,755 L400,755" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="400.0,755.0 409.0,751.0 406.0,755.0 409.0,759.0 400.0,755.0" fill="#181818" stroke="#181818" stroke-width="1"/>
+<path d="M380,771 L380,950 L439,950" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="439.0,950.0 430.0,954.0 433.0,950.0 430.0,946.0 439.0,950.0" fill="#181818" stroke="#181818" stroke-width="1"/>
+<path d="M615,801 L615,950 L461,950" fill="none" stroke="#181818" stroke-width="1"/>
+<polygon points="461.0,950.0 470.0,946.0 467.0,950.0 470.0,954.0 461.0,950.0" fill="#181818" stroke="#181818" stroke-width="1"/>
+<text x="40" y="815" font-size="12" fill="#000000">持ち主：作ったトークン・同じ group・admin</text>
+<text x="40" y="832" font-size="12" fill="#000000">updated_by は最後に変えたトークン</text>
+<text x="40" y="849" font-size="12" fill="#000000">PUT は If-Match（ETag o-…）</text>
+<text x="40" y="866" font-size="12" fill="#000000">作るときは If-None-Match: *</text>
+<text x="40" y="883" font-size="12" fill="#000000">保存は persist に従う（rproxy_rule_overlays）</text>
+<text x="40" y="900" font-size="12" fill="#000000">http のルールにも passthrough の tls.routes（v0.5.5）</text>
+<text x="796" y="718" font-size="12" fill="#000000" font-weight="bold">origin</text>
+<text x="876" y="718" font-size="12" fill="#000000" font-weight="bold">どこで作る</text>
+<text x="1046" y="718" font-size="12" fill="#000000" font-weight="bold">持ち主（protected::Owner）</text>
+<text x="1276" y="718" font-size="12" fill="#000000" font-weight="bold">保存</text>
+<line x1="790" y1="726" x2="1460" y2="726" stroke="#181818" stroke-width="0.5"/>
+<text x="796" y="746" font-size="12" fill="#000000">static</text>
+<text x="876" y="746" font-size="12" fill="#000000">設定ファイル</text>
+<text x="1046" y="746" font-size="12" fill="#000000">Static（API は 409 static）</text>
+<text x="1276" y="746" font-size="12" fill="#000000">ファイル</text>
+<text x="796" y="774" font-size="12" fill="#000000">api</text>
+<text x="876" y="774" font-size="12" fill="#000000">POST /rules（persist）</text>
+<text x="1046" y="774" font-size="12" fill="#000000">Token（created_by）</text>
+<text x="1276" y="774" font-size="12" fill="#000000">rproxy_rules</text>
+<text x="796" y="802" font-size="12" fill="#000000">dynamic</text>
+<text x="876" y="802" font-size="12" fill="#000000">POST /rules</text>
+<text x="1046" y="802" font-size="12" fill="#000000">Token（Registry.owners）</text>
+<text x="1276" y="802" font-size="12" fill="#000000">メモリ・引き継ぎ</text>
+<text x="796" y="830" font-size="12" fill="#000000">dynamic</text>
+<text x="876" y="830" font-size="12" fill="#000000">forward_rules から戻す</text>
+<text x="1046" y="830" font-size="12" fill="#000000">Restored</text>
+<text x="1276" y="830" font-size="12" fill="#000000">UI の DB</text>
+<text x="796" y="858" font-size="12" fill="#000000">（組）</text>
+<text x="876" y="858" font-size="12" fill="#000000">PUT /rulesets</text>
+<text x="1046" y="858" font-size="12" fill="#000000">組の owner（409 owned）</text>
+<text x="1276" y="858" font-size="12" fill="#000000">rproxy_rule_sets</text>
+<text x="796" y="890" font-size="12" fill="#000000">表示：etag（v0.5.5）、api と API で作った dynamic は created_by・updated_by。</text>
+<text x="796" y="908" font-size="12" fill="#000000">conditions（Accepted・Programmed・ResolvedRefs・BackendsHealthy）はこの状態と失敗の code から。</text>
+<text x="796" y="926" font-size="12" fill="#000000">dry_run は状態を変えない。引き継ぎ（SIGUSR2・POST /admin/upgrade）は owners・invalid・</text>
+<text x="796" y="944" font-size="12" fill="#000000">overlays ごと同じ状態で新しいプロセスへ（RuleOwner・InvalidSnapshot・OverlaySnapshot）。</text>
+<text x="398" y="130" font-size="12" fill="#000000" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">作る：POST /rules・設定ファイル</text>
+<text x="398" y="145" font-size="12" fill="#000000" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">PUT /rulesets・DB の復元・引き継ぎ</text>
+<text x="692" y="170" font-size="12" fill="#000000" text-anchor="end" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">作るときの失敗（ポート使用中など）</text>
+<text x="594" y="310" font-size="12" fill="#000000" text-anchor="end" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">異常終了・期限切れ</text>
+<text x="446" y="370" font-size="12" fill="#000000" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">再試行・名前解決</text>
+<text x="446" y="385" font-size="12" fill="#000000" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">証明書の更新</text>
+<text x="314" y="150" font-size="12" fill="#000000" text-anchor="end" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">rproxy の再起動で</text>
+<text x="314" y="165" font-size="12" fill="#000000" text-anchor="end" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">消えた など</text>
+<text x="106" y="234" font-size="12" fill="#000000" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">UI の変更で作り直す</text>
+<text x="176" y="280" font-size="12" fill="#000000" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">UI で一時停止</text>
+<text x="176" y="295" font-size="12" fill="#000000" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">（DELETE）</text>
+<text x="314" y="380" font-size="12" fill="#000000" text-anchor="end" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">UI で再開（POST）</text>
+<text x="349" y="470" font-size="12" fill="#000000" text-anchor="end" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">PATCH で直す</text>
+<text x="349" y="485" font-size="12" fill="#000000" text-anchor="end" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">（create_spec_in）</text>
+<text x="160" y="505" font-size="12" fill="#000000" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">DB・引き継ぎから戻す</text>
+<text x="396" y="520" font-size="12" fill="#000000" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">DELETE（take_checked）</text>
+<text x="290" y="594" font-size="12" fill="#000000" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">DELETE</text>
+<text x="546" y="545" font-size="12" fill="#000000" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">DELETE</text>
+<text x="200" y="628" font-size="12" fill="#000000" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">削除（DB だけ）</text>
+<text x="856" y="150.6" font-size="12" fill="#000000" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">通る</text>
+<text x="856" y="242.5" font-size="12" fill="#000000" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">通る</text>
+<text x="856" y="334.4" font-size="12" fill="#000000" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">通る</text>
+<text x="856" y="411" font-size="12" fill="#000000" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">通る</text>
+<text x="100" y="728" font-size="12" fill="#000000" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">PUT</text>
+<text x="450" y="700" font-size="12" fill="#000000" text-anchor="middle" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">読み直しで消えた・形が変わった</text>
+<text x="450" y="774" font-size="12" fill="#000000" text-anchor="middle" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">ファイルが戻る</text>
+<text x="386" y="930" font-size="12" fill="#000000" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">DELETE（持ち主・If-Match）</text>
+<text x="621" y="900" font-size="12" fill="#000000" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round" paint-order="stroke">DELETE</text>
+</svg>
