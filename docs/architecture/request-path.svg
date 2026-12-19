@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 340" role="img" aria-label="接続は待ち受け、入口の確かめ、limits、TLS の順に通り、L4 のルールは宛先を選んで転送し、HTTP のルールはルートの照合、ミドルウェア、サービスへ進む。udp の DTLS の終端は tls.dtls_engine で実装を選び、dtls13 では状態を持たない cookie を確かめてから受け入れ、セッションを作る。" font-family="IBM Plex Sans JP, Hiragino Sans, Noto Sans JP, sans-serif" font-size="12">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 362" role="img" aria-label="接続は待ち受け、入口の確かめ、limits、TLS の順に通り、L4 のルールは宛先を選んで転送し、HTTP のルールは pre_routing の後のルートの照合（ファイルのルートが先、重ねる分が後）、ミドルウェア、サービスへ進む。terminate の http のルールに passthrough の route（重ねる分も）があれば ClientHello を先に読み、ファイルの名前でない passthrough の名前は L4 で流す。udp の DTLS の終端は crates.io の dtls13 だけで、状態を持たない cookie を確かめてから受け入れ、セッションを作る。" font-family="IBM Plex Sans JP, Hiragino Sans, Noto Sans JP, sans-serif" font-size="12">
 <rect width="100%" height="100%" fill="#ffffff"/>
         <defs>
           <marker id="b-data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" style="fill:#1f6feb"/></marker>
@@ -7,12 +7,13 @@
         <g fill="none" stroke="currentColor" style="color:#1d232b">
           <text x="20" y="28" stroke="none" font-size="11" letter-spacing="1" style="fill:#5b6573">すべてのルール</text>
           <text x="700" y="28" stroke="none" font-size="11" letter-spacing="1" style="fill:#5b6573">L4（tcp・udp）のルール</text>
-          <text x="612" y="168" stroke="none" font-size="11" letter-spacing="1" style="fill:#5b6573">http のルール（L7）</text>
+          <text x="680" y="168" stroke="none" font-size="11" letter-spacing="1" style="fill:#5b6573">http のルール（L7）</text>
 
           <rect x="20" y="40" width="140" height="84" rx="4" style="fill:#ffffff"/>
           <text x="90" y="64" text-anchor="middle" fill="currentColor" stroke="none" font-weight="500">待ち受け</text>
           <text x="90" y="84" text-anchor="middle" stroke="none" font-size="11" style="fill:#5b6573">ポート・範囲</text>
           <text x="90" y="100" text-anchor="middle" stroke="none" font-size="11" style="fill:#5b6573">UDP は shard ごと</text>
+          <text x="90" y="116" text-anchor="middle" stroke="none" font-size="11" style="fill:#5b6573">fd の枠（Ticket）</text>
           <rect x="190" y="40" width="140" height="84" rx="4" style="fill:#ffffff"/>
           <text x="260" y="64" text-anchor="middle" fill="currentColor" stroke="none" font-weight="500">入口の確かめ</text>
           <text x="260" y="84" text-anchor="middle" stroke="none" font-size="11" style="fill:#5b6573">PROXY の受け取り</text>
@@ -24,7 +25,7 @@
           <text x="430" y="100" text-anchor="middle" stroke="none" font-size="11" style="fill:#5b6573">UDP のセッション上限</text>
           <rect x="530" y="40" width="140" height="84" rx="4" style="fill:#ffffff"/>
           <text x="600" y="64" text-anchor="middle" fill="currentColor" stroke="none" font-weight="500">TLS</text>
-          <text x="600" y="84" text-anchor="middle" stroke="none" font-size="11" style="fill:#5b6573">passthrough・SNI</text>
+          <text x="600" y="84" text-anchor="middle" stroke="none" font-size="11" style="fill:#5b6573">SNI・passthrough</text>
           <text x="600" y="100" text-anchor="middle" stroke="none" font-size="11" style="fill:#5b6573">終端・STARTTLS</text>
           <text x="600" y="116" text-anchor="middle" stroke="none" font-size="11" style="fill:#5b6573">DTLS・QUIC の名前</text>
           <rect x="700" y="40" width="130" height="84" rx="4" style="fill:#e3edfd;stroke:#1f6feb"/>
@@ -39,8 +40,9 @@
 
           <rect x="530" y="180" width="140" height="84" rx="4" style="fill:#ffffff"/>
           <text x="600" y="204" text-anchor="middle" fill="currentColor" stroke="none" font-weight="500">ルートの照合</text>
-          <text x="600" y="224" text-anchor="middle" stroke="none" font-size="11" style="fill:#5b6573">正規化した path</text>
-          <text x="600" y="240" text-anchor="middle" stroke="none" font-size="11" style="fill:#5b6573">Host・ヘッダ</text>
+          <text x="600" y="224" text-anchor="middle" stroke="none" font-size="11" style="fill:#5b6573">pre_routing の後</text>
+          <text x="600" y="240" text-anchor="middle" stroke="none" font-size="11" style="fill:#5b6573">正規化した path・Host</text>
+          <text x="600" y="256" text-anchor="middle" stroke="none" font-size="11" style="fill:#5b6573">ファイル → 重ねる分</text>
           <rect x="700" y="180" width="130" height="84" rx="4" style="fill:#ffffff"/>
           <text x="765" y="204" text-anchor="middle" fill="currentColor" stroke="none" font-weight="500">ミドルウェア</text>
           <text x="765" y="224" text-anchor="middle" stroke="none" font-size="11" style="fill:#5b6573">認証・rate_limit</text>
@@ -56,6 +58,7 @@
           <line x1="670" y1="82" x2="696" y2="82" stroke-width="2" marker-end="url(#b-data)" style="stroke:#1f6feb"/>
           <line x1="830" y1="82" x2="856" y2="82" stroke-width="2" marker-end="url(#b-data)" style="stroke:#1f6feb"/>
           <line x1="600" y1="124" x2="600" y2="176" stroke-width="2" marker-end="url(#b-data)" style="stroke:#1f6feb"/>
+          <text x="606" y="146" stroke="none" font-size="11" style="fill:#1f6feb">終端（http）</text>
           <line x1="670" y1="222" x2="696" y2="222" stroke-width="2" marker-end="url(#b-data)" style="stroke:#1f6feb"/>
           <line x1="830" y1="222" x2="856" y2="222" stroke-width="2" marker-end="url(#b-data)" style="stroke:#1f6feb"/>
           <text x="110" y="168" stroke="none" font-size="11" letter-spacing="1" style="fill:#5b6573">udp の DTLS の終端（dtls13。v0.5.0 から既定、v0.5.3 からだけ）</text>
@@ -71,12 +74,15 @@
           <rect x="360" y="180" width="140" height="84" rx="4" style="fill:#ffffff"/>
           <text x="430" y="204" text-anchor="middle" fill="currentColor" stroke="none" font-weight="500">セッション</text>
           <text x="430" y="224" text-anchor="middle" stroke="none" font-size="11" style="fill:#5b6573">ハンドシェイク 1.3 / 1.2</text>
-          <text x="430" y="240" text-anchor="middle" stroke="none" font-size="11" style="fill:#5b6573">→ 宛先（平文 / DTLS）・中継</text>
+          <text x="430" y="240" text-anchor="middle" stroke="none" font-size="11" style="fill:#5b6573">宛先へ平文か DTLS で中継</text>
           <text x="430" y="256" text-anchor="middle" stroke="none" font-size="11" style="fill:#5b6573">宛先の DTLS も dtls13</text>
           <line x1="160" y1="222" x2="186" y2="222" stroke-width="2" marker-end="url(#b-data)" style="stroke:#1f6feb"/>
           <line x1="330" y1="222" x2="356" y2="222" stroke-width="2" marker-end="url(#b-data)" style="stroke:#1f6feb"/>
           <path d="M540 124 L540 148 L90 148 L90 176" stroke-dasharray="3 3" style="stroke:#5b6573"/>
-          <text x="20" y="320" stroke="none" font-size="11" style="fill:#5b6573">dtls_engine: webrtc（非推奨、v0.5.3）は読めるが dtls13 で動き、警告 rule.deprecated</text>
+          <text x="470" y="142" text-anchor="end" stroke="none" font-size="11" style="fill:#5b6573">udp の terminate</text>
+          <text x="20" y="320" stroke="none" font-size="11" style="fill:#5b6573">terminate の http のルールに passthrough の route（重ねる分も、v0.5.5）があれば ClientHello を先に読み、passthrough の名前は L4 で流す。</text>
+          <text x="20" y="336" stroke="none" font-size="11" style="fill:#5b6573">ファイルの名前（Routes.file_names の Host・ACME と証明書の名前）は重ねる分に取られない（Runtime::select）。HTTP/3 は passthrough の名前を閉じる。</text>
+          <text x="20" y="352" stroke="none" font-size="11" style="fill:#5b6573">DTLS は crates.io の dtls13 0.1.0（v0.5.4 から）。dtls_engine: webrtc（非推奨、v0.5.3）は読めるが dtls13 で動き、警告 rule.deprecated</text>
           <path d="M765 264 C 765 290, 700 290, 700 290" stroke-dasharray="3 3" style="stroke:#5b6573"/>
           <text x="694" y="294" text-anchor="end" stroke="none" font-size="11" style="fill:#5b6573">cache の HIT はここで答え、サービスへ行かない</text>
         </g>
