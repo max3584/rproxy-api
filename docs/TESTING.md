@@ -13,15 +13,16 @@ English: [TESTING.md](en/TESTING.md)
 | `scripts/test-freebind.sh` | `listen_freebind` の実経路：まだないアドレス（VIP）で待ち受け、後から足すと届く。同じポートの 2 つの VIP（ネットワーク名前空間。root 不要） | `transparent` |
 | `cargo bench --bench '*'` | 性能のベンチマーク（`benches/`、criterion）。`cargo test` では各ベンチマークを 1 回だけ動かして壊れていないことを確かめる | `test`（1 回だけ）、`Benchmarks`（比較） |
 | `cargo +nightly fuzz run <ターゲット>` | 自前のパーサーのファジング（下の「ファジング」） | Fuzz ワークフローの `fuzz` |
+| `cd bpf/xdp-redirect && cargo build --locked --release --target bpfel-unknown-none -Z build-std=core` | コミットしてある BPF のオブジェクト（`src/net/offload/bpf_obj/xdp_redirect.bpf.o`）がソースから同じバイトで作り直せるか（固定した nightly と bpf-linker で作り、`cmp` で比べる。手順は `bpf/README.md`） | BPF object ワークフローの `bpf object (reproducible)`（`bpf.yml`） |
 | `scripts/load/run.sh` | 大きな通信を流し続ける負荷・soak のテスト（転送効率。下の「負荷・soak のテスト」） | Load ワークフロー（手動だけ） |
 
 ## CI の実行環境
 
-GitHub のランナーは Ubuntu の VM だけなので、ジョブは Alpine のコンテナ（`container: alpine:3.24`。musl で、リリースのバイナリ・.deb と同じ libc）の中で動かす（#191）。パッケージは apk で入れ、Rust は rustup の stable（fuzz は nightly）。
+GitHub のランナーは Ubuntu の VM だけなので、ジョブは Alpine のコンテナ（`container: alpine:3.24`。musl で、リリースのバイナリ・.deb と同じ libc）の中で動かす（#191）。パッケージは apk で入れ、Rust は rustup の stable（fuzz は nightly、BPF のオブジェクトは `bpf/rust-toolchain.toml` で固定した nightly）。
 
 | ワークフロー / ジョブ | 環境 |
 |---|---|
-| CI の `test`・`package`・`config-page`、Pages (config)、Benchmarks、Integrity、Soak、Fuzz、Dependencies（cargo-deny）、Milestone、Interop の `build`・`mail`・`media` | `alpine:3.24` |
+| CI の `test`・`package`・`config-page`、Pages (config)、Benchmarks、Integrity、Soak、Fuzz、Dependencies（cargo-deny）、BPF object（`bpf.yml`。bpf-linker は公式のリリースの musl の静的リンクのバイナリで、LLVM を中に持つ）、Milestone、Interop の `build`・`mail`・`media` | `alpine:3.24` |
 | CI の `transparent` | `alpine:3.24`（特権つき。名前空間・veth・nft / iptables） |
 | Load | `alpine:3.24`（特権つき。名前空間・veth・tc netem。`sch_netem` はホストの `/lib/modules` から読む） |
 | Interop の `crowdsec` | `crowdsecurity/crowdsec`（CrowdSec の公式のイメージ。Alpine。Alpine のパッケージに CrowdSec がない）、特権つき |

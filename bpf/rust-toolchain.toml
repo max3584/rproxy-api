@@ -1,0 +1,7 @@
+# The toolchain that builds the committed BPF object (src/net/offload/bpf_obj/xdp_redirect.bpf.o).
+# CI (.github/workflows/bpf.yml) rebuilds the object with it and compares the bytes; bump this only
+# together with a rebuilt object in the same PR (bpf/README.md).
+[toolchain]
+channel = "nightly-2026-10-17"
+components = ["rust-src"]
+profile = "minimal"

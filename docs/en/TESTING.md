@@ -13,15 +13,16 @@
 | `scripts/test-freebind.sh` | The real path of `listen_freebind`: listening on addresses (VIPs) not on the host yet, which arrive once they are added; the same port on two VIPs (network namespaces; no root required) | `transparent` |
 | `cargo bench --bench '*'` | Performance benchmarks (`benches/`, criterion). `cargo test` runs each benchmark once to check that it still works | `test` (once), `Benchmarks` (comparison) |
 | `cargo +nightly fuzz run <target>` | Fuzzing the hand-written parsers (see "Fuzzing" below) | `fuzz` in the Fuzz workflow |
+| `cd bpf/xdp-redirect && cargo build --locked --release --target bpfel-unknown-none -Z build-std=core` | Whether the committed BPF object (`src/net/offload/bpf_obj/xdp_redirect.bpf.o`) can be rebuilt byte for byte from its source (built with the pinned nightly and bpf-linker and compared with `cmp`; steps in `bpf/README.md`) | `bpf object (reproducible)` in the BPF object workflow (`bpf.yml`) |
 | `scripts/load/run.sh` | Load and soak tests with large, long transfers (transfer efficiency; see "Load and soak tests" below) | Load workflow (manual only) |
 
 ## CI environment
 
-GitHub's runners are Ubuntu VMs only, so the jobs run inside Alpine containers (`container: alpine:3.24`: musl, the same libc as the release binaries and the .deb) (#191). Packages come from apk, Rust is rustup's stable (nightly for fuzzing).
+GitHub's runners are Ubuntu VMs only, so the jobs run inside Alpine containers (`container: alpine:3.24`: musl, the same libc as the release binaries and the .deb) (#191). Packages come from apk, Rust is rustup's stable (nightly for fuzzing, and the nightly pinned in `bpf/rust-toolchain.toml` for the BPF object).
 
 | Workflow / job | Environment |
 |---|---|
-| CI `test`, `package` and `config-page`, Pages (config), Benchmarks, Integrity, Soak, Fuzz, Dependencies (cargo-deny), Milestone, Interop `build`, `mail` and `media` | `alpine:3.24` |
+| CI `test`, `package` and `config-page`, Pages (config), Benchmarks, Integrity, Soak, Fuzz, Dependencies (cargo-deny), BPF object (`bpf.yml`; bpf-linker is the official release's statically linked musl binary with LLVM inside), Milestone, Interop `build`, `mail` and `media` | `alpine:3.24` |
 | CI `transparent` | `alpine:3.24` (privileged: namespaces, veth, nft / iptables) |
 | Load | `alpine:3.24` (privileged: namespaces, veth, tc netem; `sch_netem` is loaded from the host's `/lib/modules`) |
 | Interop `crowdsec` | `crowdsecurity/crowdsec` (CrowdSec's official image, Alpine-based; Alpine has no CrowdSec package), privileged |
