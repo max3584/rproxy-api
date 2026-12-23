@@ -1,0 +1,51 @@
+# Prometheus alert rules for rproxy-api
+# Install: add `rule_files: [/etc/prometheus/rproxy-alerts.yml]` to prometheus.yml,
+# or drop this file into the directory Prometheus watches.
+# See docs/GUIDE.md §14 / docs/en/GUIDE.md §14 for setup and explanations.
+groups:
+  - name: rproxy
+    rules:
+      - alert: RproxyRuleFailed
+        expr: rproxy_rules{state="failed"} > 0
+        for: 5m
+        annotations:
+          summary: 'A rule is not running (state and error in GET /rules)'
+
+      - alert: RproxyAllTargetsDown
+        expr: rproxy_rule_all_targets_down == 1 or rproxy_http_service_down == 1
+        for: 2m
+
+      - alert: RproxyLimited
+        expr: >
+          sum by (protocol, listen, reason) (
+            rate(rproxy_rule_limited_total{reason!="fd_budget"}[5m])
+          ) > 1
+        for: 10m
+        annotations:
+          summary: '{{ $labels.listen }} keeps refusing by {{ $labels.reason }}'
+
+      - alert: RproxyFdBudgetRefusing
+        expr: sum(rate(rproxy_rule_limited_total{reason="fd_budget"}[5m])) > 0
+        annotations:
+          summary: 'The descriptor budget is full and connections or sessions are refused (raise LimitNOFILE)'
+
+      - alert: RproxyFdBudgetHigh
+        expr: >
+          rproxy_session_budget_limit > 0
+          and rproxy_session_budget_in_use / rproxy_session_budget_limit > 0.8
+        for: 10m
+
+      - alert: RproxyCertExpiring
+        expr: rproxy_cert_expiry_seconds < 7 * 86400
+
+      - alert: RproxyCrowdsecDisconnected
+        expr: rproxy_crowdsec_connected == 0
+        for: 5m
+
+      - alert: RproxyTaskRestarted
+        expr: increase(rproxy_task_restarts_total[15m]) > 0
+        annotations:
+          summary: 'A background task crashed and was restarted (part in the degraded log)'
+
+      - alert: RproxyLogDropped
+        expr: increase(rproxy_log_dropped_total[5m]) > 0

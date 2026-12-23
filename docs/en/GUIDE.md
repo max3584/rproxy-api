@@ -1547,9 +1547,13 @@ Some notes on these values:
 - `rproxy_log_dropped_total` is the number of log lines dropped because writing could not keep up.
 - `rproxy_build_info` is the version of the running binary. It shows whether the version changed after a handoff.
 
-### 14.3 Example alerts
+### 14.3 Example alerts and the Grafana dashboard
 
-This file is an example of Prometheus alerts built on the values above.
+`contrib/rproxy-alerts.yml` is a ready-made Prometheus alert rule file built on the values above. The `.deb` package installs it to `/usr/share/rproxy-api/prometheus/rproxy-alerts.yml`. To use it, add its path to `rule_files:` in `prometheus.yml`, or copy it into the directory Prometheus watches.
+
+`contrib/grafana/rproxy-dashboard.json` is a Grafana dashboard. The `.deb` package installs it to `/usr/share/rproxy-api/grafana/rproxy-dashboard.json`. Import it in Grafana ("Import" → upload the JSON file) to get panels for per-rule connections, throughput, HTTP status codes, TLS failures, refusals, certificate expiry and target health all at once.
+
+**Alert rules (content of `contrib/rproxy-alerts.yml`)**:
 
 ```yaml
 # rproxy-alerts.yml
