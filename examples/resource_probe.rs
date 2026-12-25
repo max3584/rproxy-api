@@ -14,6 +14,8 @@
 //!   socket carries a PROXY v2 DGRAM header naming its own client (198.18.0.0/15,
 //!   the benchmarking range), so each socket is a session of its header client.
 //!   Skipped for builds whose `/capabilities` lacks `features.proxy_protocol_in_udp`
+//! - `udp-mtu`: the same as `udp` with 1200-byte datagrams (near the size of a full
+//!   QUIC / DTLS datagram), to see what the copying of a full datagram costs
 //! - `tcp`: `--conns` idle connections (memory per connection), `--churn`
 //!   connections that echo 1 KiB and close (CPU per connection), and `--mib` MiB
 //!   uploaded over 4 connections to a discarding backend (CPU per MiB)
@@ -22,8 +24,12 @@
 //! median. Prints a Markdown table (and writes it to `--markdown`), the raw numbers
 //! to `--json`, and a GitHub Actions `::warning::` line for every figure of the last
 //! build that is worse than the first by more than the threshold (`--cpu-threshold`,
-//! `--mem-threshold` in %). Always exits 0 unless a build fails to run: a
-//! regression is a warning, as for the criterion benchmarks.
+//! `--mem-threshold`, `--lat-threshold` in %): a regression is a warning, as for the
+//! criterion benchmarks. A build that does not carry the stated amount (a lost
+//! datagram beyond 0.1 %, a reply of the wrong size, a connection that fails, a
+//! short upload) fails the run (exit 1): the figures per unit mean nothing then.
+//! A workload whose window of CPU time is under a second is reported as too light to
+//! compare (/proc counts in 10 ms ticks).
 //!
 //!     cargo build --release --bin rproxy-api --example resource_probe
 //!     target/release/examples/resource_probe --rproxy base=/path/to/old --rproxy pr=target/release/rproxy-api
@@ -43,11 +49,43 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
+/// The small datagram (a DNS query, a game tick, a metric), and one near the size of a full QUIC / DTLS datagram.
 const PAYLOAD: usize = 64;
+const PAYLOAD_MTU: usize = 1200;
+/// A window of CPU time shorter than this is too short for the 10 ms ticks of /proc (1 % per tick).
+const MIN_WINDOW_MS: f64 = 1000.0;
+/// Integrity of 99.99999 %: at most 1e-7 of the datagrams (1e-5 %) may be lost on loopback before the workload counts
+/// as failed. With under 10 million datagrams a single loss is already over that, so it means none. Bytes of a TCP
+/// stream may not be lost or changed at all.
+const MAX_LOSS_PCT: f64 = 0.00001;
 /// UDP sessions that do their round trips at the same time.
 const UDP_PARALLEL: usize = 64;
 const CHURN_WORKERS: usize = 16;
 const UPLOAD_STREAMS: usize = 4;
+/// The period of the byte pattern of the uploads (prime, so no buffer size lines up with it).
+const PERIOD: usize = 251;
+/// Sizes of the writes of an upload, in turn: one byte, a few, under and over a segment, around the 32 KiB buffers of
+/// the relay and over its 4 full reads before splice: the data reaches rproxy split at every kind of boundary.
+const SPLITS: [usize; 7] = [1, 7, 1460, 4093, 32767, 32769, 65537];
+/// Where the first write of an echo is cut (the rest follows as a segment of its own).
+const ECHO_CUT: usize = 301;
+/// How long the interrupted workload runs (the process is stopped 20 ms in every 100 ms).
+const INTERRUPT_SECS: u64 = 6;
+
+/// The bytes of datagram / message number `seq`: the number, then a pattern that depends on it (so a reply that is
+/// the echo of another datagram, a shorter or a changed one, is found by comparing).
+fn fill(seq: u64, buf: &mut [u8]) {
+	let n = buf.len().min(8);
+	buf[..n].copy_from_slice(&seq.to_le_bytes()[..n]);
+	for (i, b) in buf.iter_mut().enumerate().skip(8) {
+		*b = (seq as u8).wrapping_add((i as u8).wrapping_mul(7));
+	}
+}
+
+/// The pattern of the uploads (byte `i` of the stream is `i % PERIOD`), long enough to cut any write out of it.
+fn pattern() -> Arc<Vec<u8>> {
+	Arc::new((0..PERIOD + (256 << 10)).map(|i| (i % PERIOD) as u8).collect())
+}
 
 struct Args {
 	builds: Vec<(String, String)>,
@@ -59,6 +97,7 @@ struct Args {
 	mib: usize,
 	cpu_threshold: f64,
 	mem_threshold: f64,
+	lat_threshold: f64,
 	markdown: Option<String>,
 	json: Option<String>,
 }
@@ -70,10 +109,11 @@ fn args() -> Args {
 		sessions: 1000,
 		datagrams: 100,
 		conns: 1000,
-		churn: 2000,
-		mib: 1024,
+		churn: 20000,
+		mib: 8192,
 		cpu_threshold: 15.0,
 		mem_threshold: 15.0,
+		lat_threshold: 50.0,
 		markdown: None,
 		json: None,
 	};
@@ -96,6 +136,7 @@ fn args() -> Args {
 			"--mib" => a.mib = num(&v).max(1),
 			"--cpu-threshold" => a.cpu_threshold = v.parse().unwrap(),
 			"--mem-threshold" => a.mem_threshold = v.parse().unwrap(),
+			"--lat-threshold" => a.lat_threshold = v.parse().unwrap(),
 			"--markdown" => a.markdown = Some(v),
 			"--json" => a.json = Some(v),
 			other => panic!("unknown option {other}"),
@@ -288,21 +329,31 @@ async fn tcp_echo() -> SocketAddr {
 }
 
 /// Reads until EOF, then answers with the number of bytes it got (u64 LE).
+/// Reads a stream to its end, compares it with the pattern, and answers (bytes read, bytes that differ) as 2 u64.
 async fn tcp_discard() -> SocketAddr {
 	let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
 	let addr = l.local_addr().unwrap();
+	let pat = pattern();
 	tokio::spawn(async move {
 		while let Ok((mut c, _)) = l.accept().await {
+			let pat = pat.clone();
 			tokio::spawn(async move {
 				let mut buf = vec![0u8; 256 << 10];
-				let mut n = 0u64;
+				let (mut n, mut bad, mut phase) = (0u64, 0u64, 0usize);
 				while let Ok(k) = c.read(&mut buf).await {
 					if k == 0 {
 						break;
 					}
+					if buf[..k] != pat[phase..phase + k] {
+						bad += buf[..k].iter().zip(&pat[phase..phase + k]).filter(|(x, y)| x != y).count() as u64;
+					}
+					phase = (phase + k) % PERIOD;
 					n += k as u64;
 				}
-				let _ = c.write_all(&n.to_le_bytes()).await;
+				let mut reply = [0u8; 16];
+				reply[..8].copy_from_slice(&n.to_le_bytes());
+				reply[8..].copy_from_slice(&bad.to_le_bytes());
+				let _ = c.write_all(&reply).await;
 			});
 		}
 	});
@@ -331,24 +382,25 @@ fn proxy_v2_dgram(i: usize, dst: SocketAddr) -> Vec<u8> {
 	h
 }
 
-/// Sends `msg` and waits for its echo (PAYLOAD bytes) up to `wait`; false when nothing came back in time.
-async fn ping(s: &UdpSocket, msg: &[u8], buf: &mut [u8], wait: Duration, bad: &AtomicU64) -> bool {
+/// Sends `msg` and waits for its echo, which must be `expect` byte for byte (with proxy_protocol rproxy has to
+/// strip the header); `None` when nothing came back in time. A reply that differs is counted in `bad`.
+async fn ping(s: &UdpSocket, msg: &[u8], expect: &[u8], buf: &mut [u8], wait: Duration, bad: &AtomicU64) -> Option<Duration> {
+	let t = Instant::now();
 	if s.send(msg).await.is_err() {
-		return false;
+		return None;
 	}
 	match tokio::time::timeout(wait, s.recv(buf)).await {
 		Ok(Ok(n)) => {
-			// the echo of the payload only: with proxy_protocol rproxy must have stripped the header
-			if n != PAYLOAD {
+			if &buf[..n] != expect {
 				bad.fetch_add(1, Ordering::Relaxed);
 			}
-			true
+			Some(t.elapsed())
 		}
-		_ => false,
+		_ => None,
 	}
 }
 
-async fn udp(binary: &str, b: &Backends, a: &Args, pp: bool) -> Metrics {
+async fn udp(binary: &str, b: &Backends, a: &Args, pp: bool, size: usize) -> Metrics {
 	let rp = Rproxy::start(binary).await;
 	let port = free_udp_port();
 	let listen: SocketAddr = ([127, 0, 0, 1], port).into();
@@ -366,7 +418,7 @@ async fn udp(binary: &str, b: &Backends, a: &Args, pp: bool) -> Metrics {
 		let s = UdpSocket::bind("127.0.0.1:0").await.unwrap();
 		s.connect(listen).await.unwrap();
 		let mut msg = if pp { proxy_v2_dgram(i, listen) } else { Vec::new() };
-		msg.extend_from_slice(&[0x5a; PAYLOAD]);
+		msg.extend_from_slice(&vec![0x5a; size]);
 		socks.push((Arc::new(s), Arc::new(msg)));
 	}
 	let bad = Arc::new(AtomicU64::new(0));
@@ -378,7 +430,7 @@ async fn udp(binary: &str, b: &Backends, a: &Args, pp: bool) -> Metrics {
 			set.spawn(async move {
 				let mut buf = [0u8; 2048];
 				for _ in 0..5 {
-					if ping(&s, &msg, &mut buf, Duration::from_millis(500), &bad).await {
+					if ping(&s, &msg, &msg[msg.len() - size..], &mut buf, Duration::from_millis(500), &bad).await.is_some() {
 						return true;
 					}
 				}
@@ -395,27 +447,56 @@ async fn udp(binary: &str, b: &Backends, a: &Args, pp: bool) -> Metrics {
 	let cpu0 = rp.cpu_us();
 	let t0 = Instant::now();
 	let mut set = JoinSet::new();
-	for (s, msg) in &socks {
+	for (i, (s, msg)) in socks.iter().enumerate() {
 		let (s, msg, sem, lost, bad, n) = (s.clone(), msg.clone(), sem.clone(), lost.clone(), bad.clone(), a.datagrams);
 		set.spawn(async move {
 			let _permit = sem.acquire().await.unwrap();
 			let mut buf = [0u8; 2048];
-			for _ in 0..n {
-				if !ping(&s, &msg, &mut buf, Duration::from_millis(200), &bad).await {
-					lost.fetch_add(1, Ordering::Relaxed);
+			// every datagram has its own bytes (the header of proxy_protocol first, then `size` bytes)
+			let (mut m, head) = ((*msg).clone(), msg.len() - size);
+			// the round trip times in µs, and the sum of |difference of two replies in a row| (jitter)
+			let (mut rtts, mut diffs, mut prev) = (Vec::with_capacity(n), 0.0f64, None::<f64>);
+			for k in 0..n {
+				fill(((i as u64) << 32) | k as u64, &mut m[head..]);
+				match ping(&s, &m, &m[head..], &mut buf, Duration::from_millis(200), &bad).await {
+					Some(d) => {
+						let us = d.as_secs_f64() * 1e6;
+						if let Some(p) = prev {
+							diffs += (us - p).abs();
+						}
+						prev = Some(us);
+						rtts.push(us);
+					}
+					None => {
+						lost.fetch_add(1, Ordering::Relaxed);
+						prev = None;
+					}
 				}
 			}
+			(rtts, diffs)
 		});
 	}
-	set.join_all().await;
+	let (mut rtts, mut diffs) = (Vec::new(), 0.0);
+	for (r, d) in set.join_all().await {
+		rtts.extend(r);
+		diffs += d;
+	}
 	let secs = t0.elapsed().as_secs_f64();
 	let cpu = rp.cpu_us() - cpu0;
 	let total = (a.sessions * a.datagrams) as f64;
 	let lost = lost.load(Ordering::Relaxed) as f64;
 	let done = (total - lost).max(1.0);
 	let n = up.max(1) as f64;
+	let pairs = rtts.len().saturating_sub(a.sessions).max(1) as f64;
+	let [p50, p99, p999] = [0.5, 0.99, 0.999].map(|q| percentile(&mut rtts, q));
 	BTreeMap::from([
+		("rtt_p50_us", p50),
+		("rtt_p99_us", p99),
+		("rtt_p999_us", p999),
+		("jitter_us", diffs / pairs),
 		("sessions", up as f64),
+		("sessions_missing", (a.sessions - up.min(a.sessions)) as f64),
+		("window_ms", cpu / 1000.0),
 		("kib_per_session", (rss1 - rss0) / n),
 		("fds_per_session", (fd1 - fd0) / n),
 		("cpu_us_per_rt", cpu / done),
@@ -448,7 +529,7 @@ async fn tcp(binary: &str, b: &Backends, a: &Args) -> Metrics {
 				c.write_all(b"x").await.ok()?;
 				let mut one = [0u8; 1];
 				tokio::time::timeout(Duration::from_secs(5), c.read_exact(&mut one)).await.ok()?.ok()?;
-				Some(c)
+				(one[0] == b'x').then_some(c)
 			});
 		}
 		held.extend(set.join_all().await.into_iter().flatten());
@@ -460,30 +541,36 @@ async fn tcp(binary: &str, b: &Backends, a: &Args) -> Metrics {
 
 	// churn: connect, echo 1 KiB, close
 	let failed = Arc::new(AtomicU64::new(0));
+	let corrupt = Arc::new(AtomicU64::new(0));
 	let next = Arc::new(AtomicU64::new(0));
 	let cpu0 = rp.cpu_us();
 	let t0 = Instant::now();
 	let mut set = JoinSet::new();
 	for _ in 0..CHURN_WORKERS {
-		let (failed, next, total) = (failed.clone(), next.clone(), a.churn as u64);
+		let (failed, corrupt, next, total) = (failed.clone(), corrupt.clone(), next.clone(), a.churn as u64);
 		set.spawn(async move {
-			let msg = [0x33u8; 1024];
-			let mut back = [0u8; 1024];
-			while next.fetch_add(1, Ordering::Relaxed) < total {
-				let ok = async {
-					let mut c = TcpStream::connect(echo).await.ok()?;
-					c.write_all(&msg).await.ok()?;
-					tokio::time::timeout(Duration::from_secs(5), c.read_exact(&mut back)).await.ok()?.ok()?;
-					Some(())
+			let mut times = Vec::new();
+			loop {
+				let id = next.fetch_add(1, Ordering::Relaxed);
+				if id >= total {
+					break;
 				}
-				.await;
-				if ok.is_none() {
-					failed.fetch_add(1, Ordering::Relaxed);
+				let t = Instant::now();
+				// connect + first echo, in µs
+				match echo_once(echo, id).await {
+					Some(true) => times.push(t.elapsed().as_secs_f64() * 1e6),
+					Some(false) => {
+						corrupt.fetch_add(1, Ordering::Relaxed);
+					}
+					None => {
+						failed.fetch_add(1, Ordering::Relaxed);
+					}
 				}
 			}
+			times
 		});
 	}
-	set.join_all().await;
+	let mut conn_times: Vec<f64> = set.join_all().await.into_iter().flatten().collect();
 	let churn_secs = t0.elapsed().as_secs_f64();
 	let churn_cpu = rp.cpu_us() - cpu0;
 	let churned = (a.churn as f64 - failed.load(Ordering::Relaxed) as f64).max(1.0);
@@ -492,29 +579,28 @@ async fn tcp(binary: &str, b: &Backends, a: &Args) -> Metrics {
 	let per = (a.mib << 20) / UPLOAD_STREAMS;
 	let cpu0 = rp.cpu_us();
 	let t0 = Instant::now();
+	let pat = pattern();
 	let mut set = JoinSet::new();
 	for _ in 0..UPLOAD_STREAMS {
-		set.spawn(async move {
-			let mut c = TcpStream::connect(sink).await.ok()?;
-			let chunk = vec![0xa5u8; 256 << 10];
-			let mut left = per;
-			while left > 0 {
-				let k = left.min(chunk.len());
-				c.write_all(&chunk[..k]).await.ok()?;
-				left -= k;
-			}
-			c.shutdown().await.ok()?;
-			let mut n = [0u8; 8];
-			c.read_exact(&mut n).await.ok()?;
-			Some(u64::from_le_bytes(n))
-		});
+		set.spawn(upload(sink, per, pat.clone()));
 	}
-	let got: u64 = set.join_all().await.into_iter().map(|n| n.unwrap_or(0)).sum();
+	let (mut got, mut upload_bad) = (0u64, 0u64);
+	for r in set.join_all().await {
+		let (n, bad) = r.unwrap_or((0, 0));
+		got += n;
+		upload_bad += bad;
+	}
 	let up_secs = t0.elapsed().as_secs_f64();
 	let up_cpu = rp.cpu_us() - cpu0;
 	let mib = got as f64 / (1 << 20) as f64;
+	let [c50, c99] = [0.5, 0.99].map(|q| percentile(&mut conn_times, q));
 	BTreeMap::from([
+		("conn_p50_us", c50),
+		("conn_p99_us", c99),
 		("conns", conns),
+		("conns_missing", a.conns as f64 - conns.min(a.conns as f64)),
+		("window_ms", churn_cpu / 1000.0),
+		("upload_window_ms", up_cpu / 1000.0),
 		("kib_per_conn", (rss1 - rss0) / conns),
 		("fds_per_conn", (fd1 - fd0) / conns),
 		("cpu_us_per_conn", churn_cpu / churned),
@@ -522,16 +608,123 @@ async fn tcp(binary: &str, b: &Backends, a: &Args) -> Metrics {
 		("churn_failed", failed.load(Ordering::Relaxed) as f64),
 		("cpu_us_per_mib", if mib > 0.0 { up_cpu / mib } else { f64::NAN }),
 		("gbps", got as f64 * 8.0 / 1e9 / up_secs),
-		("upload_short_mib", ((a.mib << 20) as f64 - got as f64) / (1 << 20) as f64),
+		("upload_short_bytes", (per * UPLOAD_STREAMS) as f64 - got as f64),
+		("upload_corrupt", upload_bad as f64),
+		("echo_corrupt", corrupt.load(Ordering::Relaxed) as f64),
 		("rss_idle_mib", rss0 / 1024.0),
 		("rss_hwm_mib", status_kib(rp.pid, "VmHWM") / 1024.0),
+	])
+}
+
+/// Correctness under interruption (no figures are compared): while the process is stopped (SIGSTOP) for 20 ms in every
+/// 100 ms and continued, UDP round trips, split echoes and an upload of the pattern go through it. The stops leave
+/// reads short, writes partial and the socket buffers full, and rproxy has to carry every byte unchanged all the same.
+async fn interrupted(binary: &str, b: &Backends) -> Metrics {
+	let rp = Rproxy::start(binary).await;
+	let (uport, tport) = (free_udp_port(), free_port());
+	rp.add(json!({"protocol": "udp", "listen_addr": "127.0.0.1", "listen_port": uport,
+		"remote_addr": "127.0.0.1", "remote_port": b.uecho.port(), "udp_idle_secs": 600}));
+	rp.add(json!({"protocol": "tcp", "listen_addr": "127.0.0.1", "listen_port": tport,
+		"remote_addr": "127.0.0.1", "remote_port": b.discard.port()}));
+	let echo_port = free_port();
+	rp.add(json!({"protocol": "tcp", "listen_addr": "127.0.0.1", "listen_port": echo_port,
+		"remote_addr": "127.0.0.1", "remote_port": b.echo.port()}));
+	let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+	let pulses = Arc::new(AtomicU64::new(0));
+	let pulser = {
+		let (stop, pulses, pid) = (stop.clone(), pulses.clone(), rp.pid as libc::pid_t);
+		tokio::spawn(async move {
+			while !stop.load(Ordering::Relaxed) {
+				tokio::time::sleep(Duration::from_millis(80)).await;
+				unsafe { libc::kill(pid, libc::SIGSTOP) };
+				tokio::time::sleep(Duration::from_millis(20)).await;
+				// always continued again, also when the run ends
+				unsafe { libc::kill(pid, libc::SIGCONT) };
+				pulses.fetch_add(1, Ordering::Relaxed);
+			}
+		})
+	};
+
+	// all three at the same time until the deadline, so the stops fall in the middle of every kind of transfer
+	let deadline = Instant::now() + Duration::from_secs(INTERRUPT_SECS);
+	let listen: SocketAddr = ([127, 0, 0, 1], uport).into();
+	let echo: SocketAddr = ([127, 0, 0, 1], echo_port).into();
+	let sink: SocketAddr = ([127, 0, 0, 1], tport).into();
+	let (sent, lost, bad) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+	let (failed, corrupt) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+	let (expected, got, upload_bad) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+	let mut set = JoinSet::new();
+	// UDP: every datagram has its own bytes; a reply may be late by a stop but must come
+	for i in 0..20u64 {
+		let (sent, lost, bad) = (sent.clone(), lost.clone(), bad.clone());
+		set.spawn(async move {
+			let s = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+			s.connect(listen).await.unwrap();
+			let (mut m, mut buf) = ([0u8; PAYLOAD_MTU], [0u8; 2048]);
+			let mut k = 0u64;
+			while Instant::now() < deadline {
+				fill((i << 32) | k, &mut m);
+				k += 1;
+				sent.fetch_add(1, Ordering::Relaxed);
+				if ping(&s, &m, &m, &mut buf, Duration::from_secs(2), &bad).await.is_none() {
+					lost.fetch_add(1, Ordering::Relaxed);
+				}
+			}
+		});
+	}
+	// TCP echoes cut in two
+	for w in 0..8u64 {
+		let (failed, corrupt) = (failed.clone(), corrupt.clone());
+		set.spawn(async move {
+			let mut k = 0u64;
+			while Instant::now() < deadline {
+				match echo_once(echo, (w << 32) | k).await {
+					Some(true) => {}
+					Some(false) => {
+						corrupt.fetch_add(1, Ordering::Relaxed);
+					}
+					None => {
+						failed.fetch_add(1, Ordering::Relaxed);
+					}
+				}
+				k += 1;
+			}
+		});
+	}
+	// uploads cut at every kind of boundary, 64 MiB at a time
+	let (per, pat) = (64usize << 20, pattern());
+	for _ in 0..UPLOAD_STREAMS {
+		let (expected, got, upload_bad, pat) = (expected.clone(), got.clone(), upload_bad.clone(), pat.clone());
+		set.spawn(async move {
+			while Instant::now() < deadline {
+				expected.fetch_add(per as u64, Ordering::Relaxed);
+				let (n, d) = upload(sink, per, pat.clone()).await.unwrap_or((0, 0));
+				got.fetch_add(n, Ordering::Relaxed);
+				upload_bad.fetch_add(d, Ordering::Relaxed);
+			}
+		});
+	}
+	set.join_all().await;
+	stop.store(true, Ordering::Relaxed);
+	let _ = pulser.await;
+	unsafe { libc::kill(rp.pid as libc::pid_t, libc::SIGCONT) };
+	BTreeMap::from([
+		("loss_pct", 100.0 * lost.load(Ordering::Relaxed) as f64 / sent.load(Ordering::Relaxed).max(1) as f64),
+		("bad_replies", bad.load(Ordering::Relaxed) as f64),
+		("churn_failed", failed.load(Ordering::Relaxed) as f64),
+		("echo_corrupt", corrupt.load(Ordering::Relaxed) as f64),
+		("upload_short_bytes", expected.load(Ordering::Relaxed) as f64 - got.load(Ordering::Relaxed) as f64),
+		("upload_corrupt", upload_bad.load(Ordering::Relaxed) as f64),
+		("datagrams", sent.load(Ordering::Relaxed) as f64),
+		("upload_mib", got.load(Ordering::Relaxed) as f64 / (1 << 20) as f64),
+		("stops", pulses.load(Ordering::Relaxed) as f64),
 	])
 }
 
 // ---------------------------------------------------------------- report
 
 /// (metric, label, format precision, kind): kind "cpu" / "mem" are compared with their threshold
-/// (lower is better), "info" is shown without a verdict.
+/// (lower is better), "lat" (latency, jitter) with `--lat-threshold` (tails are noisy on a shared runner, so a wider one), "info" is shown without a verdict.
 type Shown = (&'static str, &'static str, usize, &'static str);
 
 /// (workload, title, metrics)
@@ -544,6 +737,26 @@ const SHOWN: &[(&str, &str, &[Shown])] = &[
 			("kib_per_session", "KiB / session", 2, "mem"),
 			("fds_per_session", "FDs / session", 2, "info"),
 			("rss_hwm_mib", "peak RSS MiB", 1, "mem"),
+			("rtt_p50_us", "round trip p50 µs", 0, "lat"),
+			("rtt_p99_us", "round trip p99 µs", 0, "lat"),
+			("rtt_p999_us", "round trip p99.9 µs", 0, "lat"),
+			("jitter_us", "jitter µs (mean change between replies in a row)", 1, "lat"),
+			("rt_per_s", "round trips / s", 0, "info"),
+			("loss_pct", "loss %", 3, "info"),
+		],
+	),
+	(
+		"udp-mtu",
+		"UDP (plain, 1200-byte datagrams)",
+		&[
+			("cpu_us_per_rt", "CPU µs / round trip (2 datagrams)", 2, "cpu"),
+			("kib_per_session", "KiB / session", 2, "mem"),
+			("fds_per_session", "FDs / session", 2, "info"),
+			("rss_hwm_mib", "peak RSS MiB", 1, "mem"),
+			("rtt_p50_us", "round trip p50 µs", 0, "lat"),
+			("rtt_p99_us", "round trip p99 µs", 0, "lat"),
+			("rtt_p999_us", "round trip p99.9 µs", 0, "lat"),
+			("jitter_us", "jitter µs (mean change between replies in a row)", 1, "lat"),
 			("rt_per_s", "round trips / s", 0, "info"),
 			("loss_pct", "loss %", 3, "info"),
 		],
@@ -556,6 +769,10 @@ const SHOWN: &[(&str, &str, &[Shown])] = &[
 			("kib_per_session", "KiB / session", 2, "mem"),
 			("fds_per_session", "FDs / session", 2, "info"),
 			("rss_hwm_mib", "peak RSS MiB", 1, "mem"),
+			("rtt_p50_us", "round trip p50 µs", 0, "lat"),
+			("rtt_p99_us", "round trip p99 µs", 0, "lat"),
+			("rtt_p999_us", "round trip p99.9 µs", 0, "lat"),
+			("jitter_us", "jitter µs (mean change between replies in a row)", 1, "lat"),
 			("rt_per_s", "round trips / s", 0, "info"),
 			("loss_pct", "loss %", 3, "info"),
 		],
@@ -569,11 +786,56 @@ const SHOWN: &[(&str, &str, &[Shown])] = &[
 			("kib_per_conn", "KiB / idle connection", 2, "mem"),
 			("fds_per_conn", "FDs / connection", 2, "info"),
 			("rss_hwm_mib", "peak RSS MiB", 1, "mem"),
+			("conn_p50_us", "connect + 1 KiB echo p50 µs", 0, "lat"),
+			("conn_p99_us", "connect + 1 KiB echo p99 µs", 0, "lat"),
 			("conns_per_s", "connections / s", 0, "info"),
 			("gbps", "upload Gbit/s", 2, "info"),
 		],
 	),
 ];
+
+/// Connects, sends message `id` in two pieces (cut at `ECHO_CUT`, the second as a segment of its own) and
+/// compares the echo: `None` when the connection or the echo failed, `Some(false)` when the echo differs.
+async fn echo_once(addr: SocketAddr, id: u64) -> Option<bool> {
+	let mut msg = [0u8; 1024];
+	fill(id, &mut msg);
+	let mut back = [0u8; 1024];
+	let mut c = TcpStream::connect(addr).await.ok()?;
+	c.set_nodelay(true).ok()?;
+	c.write_all(&msg[..ECHO_CUT]).await.ok()?;
+	tokio::task::yield_now().await;
+	c.write_all(&msg[ECHO_CUT..]).await.ok()?;
+	tokio::time::timeout(Duration::from_secs(10), c.read_exact(&mut back)).await.ok()?.ok()?;
+	Some(back == msg)
+}
+
+/// Uploads `per` bytes of the pattern in writes of the sizes of `SPLITS` and returns what the sink counted
+/// (bytes, bytes that differ); `None` when the stream failed.
+async fn upload(sink: SocketAddr, per: usize, pat: Arc<Vec<u8>>) -> Option<(u64, u64)> {
+	let mut c = TcpStream::connect(sink).await.ok()?;
+	c.set_nodelay(true).ok()?;
+	let (mut left, mut phase, mut i) = (per, 0usize, 0usize);
+	while left > 0 {
+		let k = left.min(SPLITS[i % SPLITS.len()]);
+		c.write_all(&pat[phase..phase + k]).await.ok()?;
+		phase = (phase + k) % PERIOD;
+		left -= k;
+		i += 1;
+	}
+	c.shutdown().await.ok()?;
+	let mut r = [0u8; 16];
+	c.read_exact(&mut r).await.ok()?;
+	Some((u64::from_le_bytes(r[..8].try_into().unwrap()), u64::from_le_bytes(r[8..].try_into().unwrap())))
+}
+
+/// The `q` quantile (nearest rank) of the values, NaN for none. Sorts in place.
+fn percentile(v: &mut [f64], q: f64) -> f64 {
+	if v.is_empty() {
+		return f64::NAN;
+	}
+	v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+	v[((v.len() as f64 * q).ceil() as usize).clamp(1, v.len()) - 1]
+}
 
 fn median(mut v: Vec<f64>) -> Option<f64> {
 	v.retain(|x| x.is_finite());
@@ -612,14 +874,20 @@ async fn main() {
 			for &i in &order {
 				let path = &a.builds[i].1;
 				let m = match *workload {
-					"udp" => udp(path, &b, &a, false).await,
-					"udp-pp" if pp_ok[i] => udp(path, &b, &a, true).await,
+					"udp" => udp(path, &b, &a, false, PAYLOAD).await,
+					"udp-mtu" => udp(path, &b, &a, false, PAYLOAD_MTU).await,
+					"udp-pp" if pp_ok[i] => udp(path, &b, &a, true, PAYLOAD).await,
 					"udp-pp" => continue,
 					_ => tcp(path, &b, &a).await,
 				};
 				eprintln!("round {} {workload} {}: {m:?}", round + 1, a.builds[i].0);
 				raw.entry(workload).or_insert_with(|| vec![Vec::new(); a.builds.len()])[i].push(m);
 			}
+		}
+		for &i in &order {
+			let m = interrupted(&a.builds[i].1, &b).await;
+			eprintln!("round {} interrupted {}: {m:?}", round + 1, a.builds[i].0);
+			raw.entry("interrupted").or_insert_with(|| vec![Vec::new(); a.builds.len()])[i].push(m);
 		}
 	}
 	let secs = started.elapsed().as_secs_f64();
@@ -636,10 +904,10 @@ async fn main() {
 		format!(
 			"rproxy-api as its own process on loopback, a fresh process per workload; median of {} rounds (the builds take turns). \
 			 CPU = utime + stime of the process, memory = VmRSS after the sessions / connections − before, per one; peak RSS = VmHWM. \
-			 Lower is better; ⚠️ marks a figure worse than `{}` by more than {} % (CPU) / {} % (memory). \
+			 Lower is better; ⚠️ marks a figure worse than `{}` by more than {} % (CPU) / {} % (memory) / {} % (latency, jitter). \
 			 {} UDP sessions × {} round trips of {PAYLOAD} B ({UDP_PARALLEL} sessions at a time), {} idle TCP connections, \
 			 {} TCP connections churned ({CHURN_WORKERS} workers), {} MiB uploaded over {UPLOAD_STREAMS} connections. {:.0} s in all.",
-			a.rounds, labels[0], a.cpu_threshold, a.mem_threshold, a.sessions, a.datagrams, a.conns, a.churn, a.mib, secs
+			a.rounds, labels[0], a.cpu_threshold, a.mem_threshold, a.lat_threshold, a.sessions, a.datagrams, a.conns, a.churn, a.mib, secs
 		),
 		String::new(),
 		format!(
@@ -661,6 +929,7 @@ async fn main() {
 						let limit = match *kind {
 							"cpu" => Some(a.cpu_threshold),
 							"mem" => Some(a.mem_threshold),
+							"lat" => Some(a.lat_threshold),
 							_ => None,
 						};
 						let mark = match limit {
@@ -694,21 +963,51 @@ async fn main() {
 			(pp - plain) / plain * 100.0
 		));
 	}
-	let mut anomalies = Vec::new();
+	// A build that does not carry the stated amount fails the run: its CPU and memory per unit mean nothing then.
+	let mut failures = Vec::new();
 	for (w, per) in &raw {
 		for (i, rounds) in per.iter().enumerate() {
-			for m in rounds {
-				let bad: f64 = ["bad_replies", "churn_failed", "upload_short_mib"].iter().filter_map(|k| m.get(k)).sum();
-				if bad > 0.0 {
-					anomalies.push(format!("{w} `{}`: {m:?}", labels[i]));
+			for (round, m) in rounds.iter().enumerate() {
+				let get = |k: &str| m.get(k).copied().unwrap_or(0.0);
+				let checks = [
+					(get("bad_replies") > 0.0, format!("{} replies of the wrong size", get("bad_replies"))),
+					(get("loss_pct") > MAX_LOSS_PCT, format!("{:.3} % of the datagrams lost (at most {MAX_LOSS_PCT} %)", get("loss_pct"))),
+					(get("sessions_missing") > 0.0, format!("{} UDP sessions never answered", get("sessions_missing"))),
+					(get("conns_missing") > 0.0, format!("{} idle connections not established", get("conns_missing"))),
+					(get("churn_failed") > 0.0, format!("{} connections failed", get("churn_failed"))),
+					(get("upload_short_bytes") > 0.0, format!("{} bytes of the upload missing", get("upload_short_bytes"))),
+					(get("upload_corrupt") > 0.0, format!("{} bytes of the upload changed", get("upload_corrupt"))),
+					(get("echo_corrupt") > 0.0, format!("{} echoes that differ", get("echo_corrupt"))),
+				];
+				for (bad, what) in checks {
+					if bad {
+						failures.push(format!("{w} `{}` round {}: {what}", labels[i], round + 1));
+					}
 				}
 			}
 		}
 	}
-	if !anomalies.is_empty() {
+	if !failures.is_empty() {
 		out.push(String::new());
-		out.push("Rounds with wrong replies, failed connections or a short upload:".into());
-		out.extend(anomalies.iter().map(|x| format!("- {x}")));
+		out.push("**Failed: the stated amount was not carried** (the figures above do not count):".into());
+		out.extend(failures.iter().map(|x| format!("- {x}")));
+	}
+	// A window of CPU time under MIN_WINDOW_MS is under 100 ticks of 10 ms: a change below a few % cannot show.
+	let mut short = Vec::new();
+	for (w, per) in &raw {
+		for key in ["window_ms", "upload_window_ms"] {
+			let least = per.iter().flatten().filter_map(|m| m.get(key)).copied().fold(f64::INFINITY, f64::min);
+			if least < MIN_WINDOW_MS {
+				short.push(format!("{w} {key}: {least:.0} ms"));
+			}
+		}
+	}
+	if !short.is_empty() {
+		out.push(String::new());
+		out.push(format!(
+			"Too light to compare (under {MIN_WINDOW_MS:.0} ms of CPU in the window; raise the amount): {}.",
+			short.join(", ")
+		));
 	}
 	if raw.get("udp-pp").is_some_and(|per| per.iter().any(Vec::is_empty)) {
 		out.push(String::new());
@@ -727,5 +1026,14 @@ async fn main() {
 	}
 	for w in warnings {
 		eprintln!("::warning title=Resource usage::{w}");
+	}
+	for x in &short {
+		eprintln!("::warning title=Resource usage (too light)::{x}");
+	}
+	if !failures.is_empty() {
+		for f in &failures {
+			eprintln!("::error title=Resource usage (not carried)::{f}");
+		}
+		std::process::exit(1);
 	}
 }
