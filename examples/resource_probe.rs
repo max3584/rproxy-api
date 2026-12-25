@@ -109,7 +109,7 @@ fn args() -> Args {
 		sessions: 1000,
 		datagrams: 100,
 		conns: 1000,
-		churn: 10000,
+		churn: 20000,
 		mib: 8192,
 		cpu_threshold: 15.0,
 		mem_threshold: 15.0,
