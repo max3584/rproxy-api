@@ -422,6 +422,34 @@ impl Drop for Mark {
 	}
 }
 
+/// The queues of sessions not replied to, without sockets, for `benches/udp_sessions.rs` (#367).
+/// Not part of the API: it only reaches `Unreplied::track`.
+#[doc(hidden)]
+pub mod bench_support {
+	use std::net::IpAddr;
+
+	use tokio_util::sync::CancellationToken;
+
+	/// A rule's queue (what `Runtime::udp_unreplied` is).
+	#[derive(Default)]
+	pub struct Rule(super::Unreplied);
+
+	/// A session in the queues; dropping it ends it, as a reply does.
+	pub struct Session(#[allow(dead_code)] super::Mark);
+
+	impl Rule {
+		/// A new session of `client`, in this rule's queue and in the process's (what `serve` does).
+		pub fn track(&self, client: IpAddr) -> Session {
+			Session(self.0.track(client, CancellationToken::new()))
+		}
+
+		/// The same in this rule's queue only (the DPDK path): no lock shared with other rules.
+		pub fn track_rule_only(&self, client: IpAddr) -> Session {
+			Session(self.0.track_without_descriptor(client))
+		}
+	}
+}
+
 /// What the shards of one port share: the sessions reading their server name
 /// (`SNI_MAX_PENDING` is for the port, not for each shard), and the size of each
 /// shard's receive batch.
