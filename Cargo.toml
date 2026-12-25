@@ -182,6 +182,10 @@ harness = false
 name = "dataplane"
 harness = false
 
+[[bench]]
+name = "udp_sessions"
+harness = false
+
 [profile.release]
 # smaller release binaries and .deb packages (no separate debug symbols)
 strip = true

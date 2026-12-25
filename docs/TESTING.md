@@ -667,6 +667,7 @@ mmdb はテストが作る（`tests/common/mmdb.rs`：IPv6 の木（IPv4 は ::/
 | `quic_initial/v1` / `v2` | RFC 9001 / 9369 の Initial（`tests/fixtures/quic`）から鍵を計算し、ヘッダの保護と AEAD を外してサーバ名を読む（`udp_sni::Sniffer`） |
 | `proxy_dgram/v4` / `v6` / `untrusted_plain` | `udp` のルールの `proxy_protocol`（#312）でデータグラムごとにする判断（`proxy_in::datagram`：信じる前段か、v2 の DGRAM のヘッダの解析、外す位置。割り当てなし）。`untrusted_plain` は `from` の外のヘッダのないデータグラム |
 | `balance/*` | 新しい L4 の接続・UDP のセッションごとの宛先の選び方（4 つの宛先の `Pool::order` と `Lease::take`。`round_robin`・`least_conn`・`failover` と、届かない `max_connections` つきの `_capped`。#341） |
+| `benches/udp_sessions.rs` の `udp_new_session/*` | UDP の新しいセッション 1 つを、確立していないセッションの列（ルールの列と、プロセス全体の列 `ALL_UNREPLIED`）に入れる時間（ソケットなし、#367）。1・2・4・8 スレッド（スレッドごとに別のルール）で、全体の Mutex が詰まらせるかを見る。`rule_only` は全体の列に入れない同じ処理（共有のロックのない基準） |
 | `benches/dataplane.rs` の `l4_tcp/*` | TCP の転送の 1 MiB の往復（スループット）と、新しい接続（接続 → 1 バイトの往復 → 切断） |
 | `l4_udp/*` | UDP の 1 KiB の往復と、新しいセッション（毎回新しい送信元ポート）。`roundtrip_1KiB_proxy_protocol` は同じ往復を `proxy_protocol` のルールに PROXY v2 のヘッダを付けて（#312） |
 | `tls_terminate/*` | TLS の終端の新しい接続（再開なしの完全なハンドシェイク）と、終端した接続での 1 MiB の往復 |
