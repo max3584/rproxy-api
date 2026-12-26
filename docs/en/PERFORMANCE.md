@@ -101,6 +101,16 @@ The work is tracked in the milestone "performance" with the label "area: perform
   - To find these, the self-test's failure reason includes the program's counters (UDP seen, port matched, redirect failed) and the socket's `XDP_STATISTICS`.
 - **Resuming**: on `perf/af-xdp`: (1) sockets on all RX queues, (2) `l4/udp.rs` receive/send over the XSK (falling back to the current path), (3) `offload-verify` checks (packet and byte counts, stalls, content), (4) the integrity / UDP tests over AF_XDP, (5) measuring on real hardware.
 
+### Splitting the queue of UDP sessions not replied to (`ALL_UNREPLIED`) into tables by prefix (#367, not adopted)
+- **What was measured**: `benches/udp_sessions.rs`. Putting one new session into the rule's queue and the process-wide queue (`ALL_UNREPLIED`, one Mutex), on 1, 2, 4 and 8 threads (a rule each; 12 cores, no sockets). `rule_only` (without the process-wide queue) is the baseline with no shared lock.
+- **The contention is real**: per session (wall time of all threads ÷ sessions), with the process-wide queue it is 0.60 µs on 1 thread → 1.12 on 2 → 1.41 on 4 → 1.48 µs on 8 (sessions per second fall from 1.66 million to 0.68 million as threads are added); `rule_only` scales linearly, 0.51 → 0.27 → 0.14 → 0.08 µs.
+- **The fix tried**: split the process-wide queue into `PROCESS_TABLES` tables by a hash of the source prefix (keyed per process). A prefix is always in one table, so what is kept by prefix is as before; the oldest of all and the prefix that holds the most are found only at a cap, one table at a time with no two locks held. Results (1 thread / 8 threads, µs): 1 table 0.64 / 1.60, 2 tables 0.72 / 1.03, 4 tables 0.84 / 0.70, 8 tables 0.85 / 0.53, 16 tables 0.88 / 0.47.
+- **Why it was not adopted**:
+  - It is over 3 times faster on 8 threads, but 20–40 % slower on 1 (the cause is not known: not the hash, the sessions spreading over the tables: with `index` always 0 it is back).
+  - A real new UDP session makes a UDP socket to the backend (`socket`, `connect`), over 10 µs each. The 0.1–1.5 µs spent in this queue is an order of magnitude less, and the contention would cap the process only above about 600,000 sessions per second, where making the sockets caps it first. An end-to-end difference is not expected to be measurable.
+  - The decision about the oldest of all and the prefix that holds the most becomes an approximation across tables. That is the core of the protection against a flood of spoofed sources (#354, #366), a high price for something that cannot be measured.
+- **When to look again**: if in an end-to-end flood (hundreds of thousands of sessions per second from new sources) the process-wide lock shows near the top of a profile. The experiment is on the branch `perf/unreplied-shards` (not submitted).
+
 ### Researched but not tried
 - **io_uring:** Google disabled it on production servers; little published data.
 - **XDP, busy poll:** hard to verify on GitHub runners.

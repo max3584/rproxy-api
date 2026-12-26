@@ -17,7 +17,7 @@ use criterion::{criterion_group, criterion_main, Criterion};
 use rproxy_api::l4::udp::bench_support::{Rule, Session};
 
 /// Sessions of a thread alive at the same time (those not replied to yet).
-const ALIVE: usize = 4096;
+const ALIVE: usize = 5000;
 
 fn timed(threads: usize, iters: u64, shared: bool) -> Duration {
 	let per = iters.div_ceil(threads as u64);
