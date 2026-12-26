@@ -1547,9 +1547,13 @@ rproxy の側では、制御 API を監視の網に開きます。loopback の�
 - `rproxy_log_dropped_total` は、ログの書き込みが追いつかずに捨てた行の数です。
 - `rproxy_build_info` は、動いているバイナリの版です。引き継ぎの後に版が変わったかを確かめられます。
 
-### 14.3 アラートの例
+### 14.3 アラートと Grafana のダッシュボード
 
-次のファイルは、上の値を使った Prometheus のアラートの例です。
+`contrib/rproxy-alerts.yml` は、上の値を使った Prometheus のアラートのルールです。.deb では `/usr/share/rproxy-api/prometheus/rproxy-alerts.yml` に入ります。Prometheus が読むには、`prometheus.yml` の `rule_files:` にそのパスを加えるか、Prometheus が監視するディレクトリにコピーします。
+
+`contrib/grafana/rproxy-dashboard.json` は Grafana のダッシュボードです。.deb では `/usr/share/rproxy-api/grafana/rproxy-dashboard.json` に入ります。Grafana の「Import」からこのファイルを読み込むと、ルールごとの接続・通信量・HTTP の状態コード・TLS の失敗・拒否・証明書の期限・宛先の状態などのパネルが一度に揃います。
+
+**アラートのルール（`contrib/rproxy-alerts.yml` の内容）**：
 
 ```yaml
 # rproxy-alerts.yml
