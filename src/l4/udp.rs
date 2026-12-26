@@ -177,11 +177,24 @@ impl Drop for Registered {
 /// flood from one network pushes out its own: a prefix holds at most `per_prefix` of the
 /// rule's (past that, its own oldest goes for the new one), and at a cap the new session's
 /// prefix gives up its own oldest unless the oldest of all is of a prefix that holds more.
-#[derive(Default)]
 pub struct Unreplied {
 	/// Which of a session's counts (`Waiting::live`) is of this queue: 0 the rule's, 1 the process's.
 	slot: usize,
-	table: Mutex<UnrepliedTable>,
+	/// A rule's queue is one table. The process's (`ALL_UNREPLIED`) is `PROCESS_TABLES` of them, split by
+	/// the source prefix (#367): every new session of every rule and shard takes a lock of it, and one lock
+	/// for all of them held the threads up (the time per session grew with the threads, 610 ns on 1 to
+	/// 2.4 µs on 8). A prefix is always in the same table, so what is kept by prefix is exact; only what
+	/// looks at all of them (the oldest of all, the prefix that holds the most) goes through the tables one
+	/// at a time, never holding two locks, and only when a cap is reached (`evict_for`).
+	tables: Box<[Mutex<UnrepliedTable>]>,
+	/// Which table a prefix is in is keyed per process, so that a source cannot choose a table to crowd.
+	seed: u64,
+}
+
+impl Default for Unreplied {
+	fn default() -> Self {
+		Unreplied::new(0, 1)
+	}
 }
 
 #[derive(Default)]
@@ -203,6 +216,8 @@ struct PrefixQueue {
 }
 
 struct Waiting {
+	/// When it was made: the oldest of all the tables is the one with the earliest.
+	born: Instant,
 	/// Replied, ended or evicted: no longer one to evict.
 	done: AtomicBool,
 	evicted: AtomicBool,
@@ -240,7 +255,10 @@ impl Waiting {
 
 /// Every rule's sessions not replied to yet, oldest first: the process's descriptors
 /// (`core::budget`) are shared by all rules, so one of all makes room there.
-static ALL_UNREPLIED: std::sync::LazyLock<Unreplied> = std::sync::LazyLock::new(|| Unreplied { slot: 1, table: Mutex::default() });
+static ALL_UNREPLIED: std::sync::LazyLock<Unreplied> = std::sync::LazyLock::new(|| Unreplied::new(1, PROCESS_TABLES));
+
+/// The tables the process's queue is split in (#367): more than the cores that make new sessions at once.
+const PROCESS_TABLES: usize = 16;
 
 /// One source prefix holds at most this share of a rule's sessions not replied to (of
 /// `MAX_SESSIONS`, or of the process's descriptors when that is 0), and at least
@@ -307,8 +325,52 @@ impl UnrepliedTable {
 }
 
 impl Unreplied {
+	fn new(slot: usize, tables: usize) -> Unreplied {
+		Unreplied {
+			slot,
+			tables: (0..tables).map(|_| Mutex::default()).collect(),
+			seed: std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), 0u8),
+		}
+	}
+
+	/// The table `prefix` is in.
+	fn index(&self, prefix: IpAddr) -> usize {
+		let n = self.tables.len();
+		if n == 1 {
+			return 0;
+		}
+		// a multiply-shift of the address, not a SipHash: this is on the path of every new session
+		let bits = match prefix {
+			IpAddr::V4(a) => u64::from(u32::from(a)),
+			IpAddr::V6(a) => {
+				let v = u128::from(a);
+				(v as u64) ^ ((v >> 64) as u64)
+			}
+		};
+		(((bits ^ self.seed).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) % n as u64) as usize
+	}
+
+	fn lock_at(&self, i: usize) -> std::sync::MutexGuard<'_, UnrepliedTable> {
+		self.tables[i].lock().unwrap_or_else(|e| e.into_inner())
+	}
+
+	/// The only table of a rule's queue (what the tests look into).
+	#[cfg(test)]
 	fn lock(&self) -> std::sync::MutexGuard<'_, UnrepliedTable> {
-		self.table.lock().unwrap_or_else(|e| e.into_inner())
+		self.lock_at(0)
+	}
+
+	/// The oldest session not done yet of all the tables (one lock at a time).
+	fn oldest_of_all(&self) -> Option<Arc<Waiting>> {
+		let mut oldest: Option<Arc<Waiting>> = None;
+		for i in 0..self.tables.len() {
+			if let Some(w) = self.lock_at(i).oldest() {
+				if oldest.as_ref().is_none_or(|o| w.born < o.born) {
+					oldest = Some(w.clone());
+				}
+			}
+		}
+		oldest
 	}
 
 	/// A new session of `client`, in its rule's queue and in the process's (`ALL_UNREPLIED`).
@@ -326,8 +388,8 @@ impl Unreplied {
 
 	fn track_in(&self, client: IpAddr, stop: CancellationToken, descriptor: bool) -> Mark {
 		let prefix = limits::source_key(client, SOURCE_PREFIX_V4, SOURCE_PREFIX_V6);
-		let mut rule = self.lock();
-		let mut all = descriptor.then(|| ALL_UNREPLIED.lock());
+		let mut rule = self.lock_at(self.index(prefix));
+		let mut all = descriptor.then(|| ALL_UNREPLIED.lock_at(ALL_UNREPLIED.index(prefix)));
 		let live = [rule.live(prefix), all.as_mut().map_or_else(Arc::default, |all| all.live(prefix))];
 		if live[0].load(Ordering::Relaxed) >= unreplied_per_prefix() {
 			rule.evict_in(prefix);
@@ -335,7 +397,7 @@ impl Unreplied {
 		for live in &live {
 			live.fetch_add(1, Ordering::Relaxed);
 		}
-		let state = Arc::new(Waiting { done: AtomicBool::new(false), evicted: AtomicBool::new(false), stop, live });
+		let state = Arc::new(Waiting { born: Instant::now(), done: AtomicBool::new(false), evicted: AtomicBool::new(false), stop, live });
 		rule.push(prefix, &state.live[0], state.clone());
 		if let Some(all) = all.as_mut() {
 			all.push(prefix, &state.live[1], state.clone());
@@ -345,7 +407,7 @@ impl Unreplied {
 
 	/// Whether there may be one to evict (a quick look before spending a source's `limits`).
 	pub(crate) fn any(&self) -> bool {
-		self.lock().oldest().is_some()
+		(0..self.tables.len()).any(|i| self.lock_at(i).oldest().is_some())
 	}
 
 	/// Ends a session not replied to, to make room for a new one of `client`; false when there
@@ -356,21 +418,40 @@ impl Unreplied {
 	/// counts read, no walk over the prefixes.
 	pub(crate) fn evict_for(&self, client: IpAddr) -> bool {
 		let prefix = limits::source_key(client, SOURCE_PREFIX_V4, SOURCE_PREFIX_V6);
-		let mut t = self.lock();
-		let Some(oldest) = t.oldest().cloned() else { return false };
-		let own = t.by_prefix.get(&prefix).map_or(0, |q| q.live.load(Ordering::Relaxed));
-		let (heaviest, most) = t.heaviest.as_ref().map_or((prefix, 0), |(p, live)| (*p, live.load(Ordering::Relaxed)));
+		let own_at = self.index(prefix);
+		// one look at each table (no two locks at once): the oldest of all, the prefix that holds the most
+		// (the tables' hints), and the new one's own count
+		let (mut oldest, mut most, mut own): (Option<Arc<Waiting>>, (IpAddr, usize), usize) = (None, (prefix, 0), 0);
+		for i in 0..self.tables.len() {
+			let mut t = self.lock_at(i);
+			if let Some(w) = t.oldest() {
+				if oldest.as_ref().is_none_or(|o| w.born < o.born) {
+					oldest = Some(w.clone());
+				}
+			}
+			if let Some((p, live)) = &t.heaviest {
+				let n = live.load(Ordering::Relaxed);
+				if n > most.1 {
+					most = (*p, n);
+				}
+			}
+			if i == own_at {
+				own = t.by_prefix.get(&prefix).map_or(0, |q| q.live.load(Ordering::Relaxed));
+			}
+		}
+		let Some(oldest) = oldest else { return false };
+		let (heaviest, most) = most;
 		let first = oldest.live[self.slot].load(Ordering::Relaxed);
 		let evicted = if own > 0 && own >= most && own >= first {
-			t.evict_in(prefix)
+			self.lock_at(own_at).evict_in(prefix)
 		} else {
-			most > first && t.evict_in(heaviest)
+			most > first && self.lock_at(self.index(heaviest)).evict_in(heaviest)
 		};
 		if evicted || oldest.evict() {
 			return true;
 		}
 		// lost to a session finishing meanwhile: the next oldest, as long as there is one
-		while let Some(w) = t.oldest().cloned() {
+		while let Some(w) = self.oldest_of_all() {
 			if w.evict() {
 				return true;
 			}
@@ -380,7 +461,7 @@ impl Unreplied {
 
 	#[cfg(test)]
 	fn waiting(&self) -> usize {
-		self.lock().order.iter().filter(|w| !w.is_done()).count()
+		(0..self.tables.len()).map(|i| self.lock_at(i).order.iter().filter(|w| !w.is_done()).count()).sum()
 	}
 }
 
@@ -1659,6 +1740,36 @@ mod tests {
 		assert!(unreplied.evict_for(v4(0x0d00_0001)));
 		assert!(legit.stop().is_cancelled() && !other.stop().is_cancelled());
 		assert_eq!(unreplied.waiting(), 1);
+	}
+
+	// #367: the process's queue is split in tables by prefix; what looks at all of them (the oldest of
+	// all, the prefix that holds the most) answers as one table does, whichever tables the sessions are in
+	#[test]
+	fn split_tables_evict_like_one() {
+		let split = Unreplied::new(0, 16);
+		let table = |net: u32| split.index(limits::source_key(v4(net), SOURCE_PREFIX_V4, SOURCE_PREFIX_V6));
+		// a network that is in another table than all of `not`, found by trying (the spread is keyed per process)
+		let apart = |from: u32, not: &[usize]| (0..4096u32).map(|k| from + (k << 8)).find(|net| !not.contains(&table(*net))).unwrap();
+		assert!(!split.any());
+		let flood_net = 0xc000_0200u32;
+		let legit_net = apart(0x0a00_0001, &[table(flood_net)]);
+		// a client of another network, waiting for its reply since before the flood
+		let legit = split.track_without_descriptor(v4(legit_net));
+		let flood: Vec<Mark> = (0..10).map(|i| split.track_without_descriptor(v4(flood_net + i))).collect();
+		assert_ne!(table(legit_net), table(flood_net));
+		assert!(split.any());
+		// at the cap, a new session of the flood's /24 evicts the flood's oldest
+		assert!(split.evict_for(v4(flood_net + 0xff)));
+		assert!(flood[0].stop().is_cancelled() && !legit.stop().is_cancelled());
+		// a new client of a third network evicts the flood's oldest too (its prefix holds the most), from another table
+		assert!(split.evict_for(v4(0x0b00_0001)));
+		assert!(flood[1].stop().is_cancelled() && !legit.stop().is_cancelled());
+		// the prefixes as many as each other: the oldest of all goes, in whichever table it is
+		drop(flood);
+		let other = split.track_without_descriptor(v4(apart(0x0c00_0001, &[table(legit_net)])));
+		assert!(split.evict_for(v4(0x0d00_0001)));
+		assert!(legit.stop().is_cancelled() && !other.stop().is_cancelled());
+		assert_eq!(split.waiting(), 1);
 	}
 
 	// #366: one prefix holds at most `unreplied_per_prefix` of a rule's unreplied sessions; past that its own oldest goes
